@@ -8,6 +8,8 @@
   variant 的 q_key 会悬空。
 
 设计约束：
+- `--apply` 先强制 `db.backup_db`（与 retire_questions 同口径），被删题全文写入快照
+  dropped_pairs，回滚不再依赖操作者手工备份；
 - 新口径可能让同一文档的多条题落到同一个 q_norm_hash；按 extract 同款“答案最长”
   保留一条，其余删除，并在报告里列出。
 - label_facts 生产库当前为 0；若未来有标签，多个 old_hash 合并到同一 new_hash 时
@@ -48,22 +50,28 @@ def _load_questions(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def _plan_questions(rows: list[dict]) -> tuple[list[dict], list[dict], set[int], dict[str, str]]:
-    """返回 (updates, drops, drop_qids, old_hash -> new_hash)。"""
+def _plan_questions(rows: list[dict]) -> tuple[list[dict], list[dict], set[int], dict[str, str], int]:
+    """返回 (updates, drops, drop_qids, old_hash -> new_hash, mapping_conflicts)。"""
     updates: list[dict] = []
     drops: list[dict] = []
     drop_qids: set[int] = set()
     mapping: dict[str, str] = {}
+    mapping_conflicts = 0
     for r in rows:
         norm = normalize(r["q_text"] or "")
         h = _hash(norm)
         old = r["q_norm_hash"] or ""
         if old:
-            mapping.setdefault(old, h)
+            prev = mapping.setdefault(old, h)
+            # R6-42：旧 hash 只存 16 位，截断撞车时一个旧 hash 对多个新 hash——
+            # 标签归因按首条，冲突数必须进报告，不能静默。
+            if prev != h:
+                mapping_conflicts += 1
         updates.append({
             "qid": r["qid"],
             "doc_hash": r["doc_hash"],
             "seq": r["seq"],
+            "q_text": r["q_text"],
             "a_text": r["a_text"],
             "q_norm": norm,
             "q_norm_hash": h,
@@ -87,7 +95,7 @@ def _plan_questions(rows: list[dict]) -> tuple[list[dict], list[dict], set[int],
             if u["qid"] != keep["qid"]:
                 drops.append(u)
                 drop_qids.add(u["qid"])
-    return updates, drops, drop_qids, mapping
+    return updates, drops, drop_qids, mapping, mapping_conflicts
 
 
 def _load_labels(conn: sqlite3.Connection) -> list[dict]:
@@ -210,10 +218,11 @@ def run(db_path: Path, *, apply: bool = False, out: Path | None = None) -> dict:
         lock = nullcontext(None)
 
     with lock:
+        backup = db.backup_db(db_path) if apply else None   # R6-20：与 retire_questions 同口径强制备份
         conn = db.connect(db_path, readonly=not apply)
         try:
             questions = _load_questions(conn)
-            updates, drops, drop_qids, mapping = _plan_questions(questions)
+            updates, drops, drop_qids, mapping, mapping_conflicts = _plan_questions(questions)
             # 供 label_facts 回填 q_norm_sample：old hash 对应一条代表题。
             q_by_old_hash: dict[str, dict] = {}
             for u in updates:
@@ -240,7 +249,12 @@ def run(db_path: Path, *, apply: bool = False, out: Path | None = None) -> dict:
                 "questions_dropped": len(drops),
                 "drop_qids": sorted(drop_qids),
                 "dropped_pairs": [
-                    {"qid": d["qid"], "doc_hash": d["doc_hash"], "new_hash": d["q_norm_hash"]}
+                    # R6-20：被删行全文入快照，单靠快照即可 INSERT 复原
+                    {"qid": d["qid"], "doc_hash": d["doc_hash"], "new_hash": d["q_norm_hash"],
+                     "q_text": d.get("q_text"), "a_text": d.get("a_text"),
+                     "old_q_norm": d.get("old_q_norm"),
+                     "old_q_norm_hash": d.get("old_q_norm_hash"),
+                     "old_q_key": d.get("old_q_key"), "old_simhash": d.get("old_simhash")}
                     for d in drops
                 ],
                 "labels_total": labels_total,
@@ -263,6 +277,9 @@ def run(db_path: Path, *, apply: bool = False, out: Path | None = None) -> dict:
                 )
             }
             summary["old_to_new_count"] = len(plan["old_to_new"])
+            summary["hash_mapping_conflicts"] = mapping_conflicts
+            if backup is not None:
+                summary["backup"] = str(backup)
             summary["drop_qids"] = plan["drop_qids"]
             summary["dropped_pairs"] = plan["dropped_pairs"]
             summary["requires_canonical_rebuild"] = True

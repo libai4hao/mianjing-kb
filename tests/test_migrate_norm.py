@@ -90,3 +90,46 @@ def test_collision_keeps_longest_answer_and_drops_other(tmp_path):
     assert rows[0]["a_text"] == "a much longer answer"
     assert rows[0]["seq"] == 2
     conn.close()
+
+
+# ---------- 第六轮审查回归（候选 R6-20/42） ----------
+
+def test_apply_backups_db_and_snapshot_carries_dropped_fulltext(tmp_path):
+    """R6-20：--apply 删重复题、整表重写 label_facts，但既无工具级备份（retire 已强制
+    backup_db），快照里 dropped_pairs 也只有 qid/doc_hash/new_hash——回滚全靠手抖。
+    修复：apply 前 backup_db，被删行全文进快照。"""
+    from pathlib import Path
+    p = tmp_path / "kb.sqlite"
+    conn = db.connect(p)
+    _q(conn, 1, "㈱", "short", old_norm="")
+    _q(conn, 2, "株", "a much longer answer", old_norm="株")
+    conn.commit()
+    conn.close()
+
+    snap = tmp_path / "snap.json"
+    r = run(p, apply=True, out=snap)
+    assert r["questions_dropped"] == 1
+    assert Path(r["backup"]).is_file()          # 与 retire_questions 同口径的强制备份
+    data = json.loads(snap.read_text(encoding="utf-8"))
+    dropped = data["dropped_pairs"]
+    assert dropped and dropped[0]["qid"] == 1
+    assert dropped[0]["q_text"] == "㈱"          # 全文可直接 INSERT 复原
+    assert "old_q_norm_hash" in dropped[0] and "old_q_key" in dropped[0]
+
+
+def test_hash_mapping_conflict_is_visible(tmp_path):
+    """R6-42：旧 q_norm_hash 撞车（截断 16 位）时 mapping 首条胜出，标签归因会挂错；
+    当前 label_facts=0 暂无实害，但冲突数必须进报告，不能静默。"""
+    p = tmp_path / "kb.sqlite"
+    conn = db.connect(p)
+    clash = "dead" * 4
+    for seq, text in ((1, "i++"), (2, "j++")):
+        norm = "不同旧文" + str(seq)
+        conn.execute(
+            "INSERT INTO questions(doc_hash,seq,q_text,a_text,span_start,span_end,q_norm,"
+            "q_norm_hash,simhash,extracted_at,q_key) VALUES(?,?,?,?,0,1,?,?,?,?,?)",
+            ("doc", seq, text, "a", norm, clash, 0, "t", f"doc:{clash}:{seq}"))
+    conn.commit()
+    conn.close()
+    r = run(p, apply=False, out=tmp_path / "snap.json")
+    assert r["hash_mapping_conflicts"] == 1

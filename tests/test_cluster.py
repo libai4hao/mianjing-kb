@@ -246,3 +246,36 @@ def test_witness_content_mismatch_blocks_strong(tmp_path, monkeypatch):
     assert cl.main(["--no-cache", "--out", str(out2)]) == 0
     rec2 = {v["rel"]: v for v in json.loads(out2.read_text(encoding="utf-8"))["verdict_detail"]}["99d\\件.md"]
     assert rec2["verdict"] == "strong"
+
+
+# ---------- 第六轮审查回归（候选 R6-6/41） ----------
+
+def test_md_witness_skips_source_sha_byte_check(tmp_path):
+    """R6-6：md 产物登记的是源件 sha256，拿 md 字节复验必然 mismatch，
+    见证被系统性判 invalid。info 带 md_rel 时跳过字节复验（新鲜度归 gate md_hash）。"""
+    md = tmp_path / "20-题库MD" / "题库" / "x.md"
+    md.parent.mkdir(parents=True)
+    md.write_text("md 产物内容", encoding="utf-8")
+    info = {"status": "processed", "gate": None, "sha256": "0" * 64,
+            "md_rel": "题库/x.md"}
+    assert cl._witness_content_ok(info, md) is True
+    # 源件见证不受影响：sha 不符仍 invalid
+    src = tmp_path / "源.pdf"
+    src.write_bytes(b"real-bytes")
+    info2 = {"status": "processed", "gate": None, "sha256": "0" * 64}
+    assert cl._witness_content_ok(info2, src) is False
+
+
+def test_build_clusters_conflict_entries_name_both_sides():
+    """R6-41：check_answers 收到的是任意两下标，pool_idx/q99_idx 标签对
+    池-池 / 99-99 对不成立。冲突项必须用双侧无歧义键（idx_a/idx_b + rel）。"""
+    items = [("什么是a", 0, "pool/p.md"), ("什么是a", 0, "pool/q.md"),
+             ("什么是a", 0, "99/r.md")]
+    answers = ["答案一", "答案一", "答案二"]
+    _dsu, _pending, _strong, conflicts = cl.build_clusters(items, 0.92, 0.85, answers)
+    assert conflicts, "答案不同的强并对必须落 conflicts"
+    pairs = {(c["idx_a"], c["idx_b"]) for c in conflicts}
+    # (1,2) 在 (0,1)/(0,2) union 之后已同簇，不再触发检查——本测试只锁定条目的键口径
+    assert pairs == {(0, 2)}
+    assert all("pool_idx" not in c and "q99_idx" not in c for c in conflicts)
+    assert all(c.get("rel_a") and c.get("rel_b") for c in conflicts)

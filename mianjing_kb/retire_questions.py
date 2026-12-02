@@ -74,7 +74,7 @@ def plan(conn: sqlite3.Connection, doc_hashes: list[str]) -> dict:
             out["tables"]["vec_questions"] = conn.execute(
                 f"SELECT COUNT(*) FROM vec_questions WHERE rowid IN ({_ph(len(qids))})", qids).fetchone()[0] if qids else 0
         except sqlite3.OperationalError:
-            out["tables"]["vec_questions"] = None      # 未加载 sqlite-vec，按 rowid 删除仍会执行
+            out["tables"]["vec_questions"] = None      # 未加载 sqlite-vec：计数即失败，apply 删除会中止（R6-13）
     for t in ("canonical_dependents", "question_variants"):
         if t in tables:
             out["tables"][t] = conn.execute(
@@ -97,6 +97,21 @@ def plan(conn: sqlite3.Connection, doc_hashes: list[str]) -> dict:
     return out
 
 
+def _open_write(path: Path) -> sqlite3.Connection:
+    """写连接先加载 sqlite-vec（R6-13，仿 refresh.py）：vec0 虚表的 DELETE 需要
+    扩展在连接上注册，裸连接的删除必抛 OperationalError 而留下孤儿向量。"""
+    conn = sqlite3.connect(str(path))
+    conn.row_factory = sqlite3.Row
+    try:
+        import sqlite_vec
+        conn.enable_load_extension(True)
+        sqlite_vec.load(conn)
+        conn.enable_load_extension(False)
+    except Exception:
+        pass                                # 无扩展环境：vec 删除失败会在 retire 里中止
+    return conn
+
+
 def retire(conn: sqlite3.Connection, doc_hashes: list[str], apply: bool = False) -> dict:
     """按 doc_hash 退役题目；apply=False 只统计。调用方负责事务与写锁。"""
     res = plan(conn, doc_hashes)
@@ -114,8 +129,10 @@ def retire(conn: sqlite3.Connection, doc_hashes: list[str], apply: bool = False)
     if "vec_questions" in tables:
         try:
             conn.execute(f"DELETE FROM vec_questions WHERE rowid IN ({_ph(len(qids))})", qids)
-        except sqlite3.OperationalError:
-            pass                                    # 虚表模块没加载：refresh 会整表重建向量
+        except sqlite3.OperationalError as ex:
+            # R6-13：旧实现 pass 吞错还报 applied=True——孤儿向量留下后 refresh.copy_vec
+            # 的 orphan 检查（refresh.py:520）会拒绝拷贝。删除失败必须中止，整体回滚。
+            raise RuntimeError(f"vec_questions 删除失败（sqlite-vec 未加载？）：{ex}") from ex
     for t in ("canonical_dependents", "question_variants"):
         if t in tables:
             conn.execute(f"DELETE FROM {t} WHERE doc_hash IN ({_ph(len(hs))})", hs)
@@ -143,8 +160,15 @@ def retire(conn: sqlite3.Connection, doc_hashes: list[str], apply: bool = False)
                 f"DELETE FROM canonical_questions WHERE canonical_id IN ({_ph(len(empty_ids))})",
                 empty_ids).rowcount
         res["canonical_questions_removed"] = removed
-        if "witness" in columns:
-            for cid in sorted(affected - set(empty_ids)):
+        survivors = sorted(affected - set(empty_ids))
+        if survivors and "source_documents" in tables and "canonical_dependents" in tables:
+            # R6-18：统一走 canonical.recompute_canonical（topic 多数票 + witness），
+            # 旧实现只修 witness，簇上残留已消失成员的旧主题，检索/看板串味。
+            from mianjing_kb import canonical as canonical_mod
+            res["canonical_recomputed"] = canonical_mod.recompute_canonical(
+                conn, survivors).get("recomputed", 0)
+        elif survivors and "witness" in columns:
+            for cid in survivors:
                 witness = (conn.execute(
                     "SELECT COUNT(DISTINCT COALESCE(NULLIF(TRIM(collection),''),'doc:'||doc_hash)) "
                     "FROM canonical_dependents WHERE canonical_id=?", (cid,)).fetchone()[0]
@@ -176,8 +200,7 @@ def main(argv=None) -> int:
             with wlock.write_lock(lock_name, tool="retire_questions", build_dir=path.parent,
                                   wait_sec=30.0, target=path):
                 backup = kbdb.backup_db(path)
-                conn = sqlite3.connect(str(path))
-                conn.row_factory = sqlite3.Row
+                conn = _open_write(path)          # R6-13：写路径带 sqlite-vec
                 try:
                     with conn:
                         res = retire(conn, args.doc_hash, apply=True)

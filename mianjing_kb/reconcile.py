@@ -27,6 +27,19 @@ BUILD = Path(config.BUILD_DIR)
 MD_ROOT = Path(config.QUESTION_MD_DIR)
 
 
+def _ledger_lookup(sd_pair: dict[tuple[str, str], dict], sd_name: dict[str, list[dict]]):
+    """R6-19：台账按 (dir_path, file_name) 匹配，同名不同目录互不覆盖；
+    仅当该 file_name 全局只有一条时才退回名字兜底。"""
+    def lookup(rel: str) -> dict | None:
+        p = Path(rel)
+        rec = sd_pair.get((str(p.parent).replace("\\", "/"), p.name))
+        if rec:
+            return rec
+        rows = sd_name.get(p.name)
+        return rows[0] if rows and len(rows) == 1 else None
+    return lookup
+
+
 def main() -> int:
     log = json.loads((BUILD / "convert_log.json").read_text(encoding="utf-8"))
     ok = [r for r in log if r.get("ok")]
@@ -34,9 +47,20 @@ def main() -> int:
     by_stem: dict[str, list[str]] = {}
     for rel in actual_paths:
         by_stem.setdefault(Path(rel).stem, []).append(rel)
+    # R6-19：stem 对应多个来源目录时，"别的主题目录有同名 md"不能证明是本件的产物
+    stem_src_dirs: dict[str, set[str]] = {}
+    for r in ok:
+        stem_src_dirs.setdefault(Path(r["rel"]).stem, set()).add(
+            str(Path(r["rel"]).parent).replace("\\", "/"))
     conn = db.connect(config.DB_PATH, create=False, readonly=True)
-    sd = {r["file_name"]: dict(r) for r in conn.execute(
-        "SELECT file_name, status, dir_path, note FROM source_documents").fetchall()}
+    sd_pair: dict[tuple[str, str], dict] = {}
+    sd_name: dict[str, list[dict]] = {}
+    for r in conn.execute(
+            "SELECT file_name, status, dir_path, note FROM source_documents").fetchall():
+        rec = dict(r)
+        sd_pair[((r["dir_path"] or "").replace("\\", "/"), r["file_name"])] = rec
+        sd_name.setdefault(r["file_name"], []).append(rec)
+    ledger_for = _ledger_lookup(sd_pair, sd_name)
 
     del_log = set()
     try:
@@ -57,11 +81,15 @@ def main() -> int:
             matched += 1
             continue
         hits = by_stem.get(stem, [])
-        if hits:
+        if hits and len(stem_src_dirs[stem]) == 1:
             reason = "输出在别的主题目录（转换后被重分类/移动）：" + "; ".join(hits[:2])
-        else:
+        elif hits:
+            # R6-19：不同目录同名源共用一个 stem——同名 md 可能是别的源的产物，
+            # 不能拿它掩盖本件缺件，交下面台账链归因，兜不住再人工。
+            hits = []
+        if not hits:
             src_name = Path(r["rel"]).name
-            rec = sd.get(src_name)
+            rec = ledger_for(r["rel"])
             if rec and rec["status"] == status.SUPERSEDED:
                 reason = f"源件退役 superseded：{(rec['note'] or '')[:90]}"
             elif rec and (rec["dir_path"] or "").startswith("99-重复文件待删"):
@@ -70,6 +98,9 @@ def main() -> int:
                 reason = "源件在删除留痕（99_deletion_log/origin_deleted）"
             elif not (config.CORPUS_ROOT / r["rel"]).exists():
                 reason = "源件物理不存在（已移动/删除）"
+            elif by_stem.get(stem):
+                reason = ("需人工核对（同名源多目录，stem 命中无法归本件）："
+                          + "; ".join(by_stem[stem][:2]))
             else:
                 reason = "需人工核对"
         missing.append({"rel": r["rel"], "expected_md": expected, "reason": reason})

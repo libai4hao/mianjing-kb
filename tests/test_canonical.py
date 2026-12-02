@@ -522,3 +522,62 @@ def test_rollback_refuses_manifest_from_another_database(mini_db, tmp_path):
     assert out["ok"] is False and out["status"] == "db_mismatch"
     assert "另一个库" in out["why"]
     assert manifests.load("mA", build)["status"] == "prepared"   # 拒绝时不得改状态
+
+
+# ---------- 第六轮审查回归（候选 R6-7/17） ----------
+
+def test_incremental_known_set_includes_shadowed_cids(mini_db):
+    """R6-7：同 500 字前缀遮蔽的 cid 不在 known（by_norm.values 每前缀只留首个 cid）时，
+    新簇 _unique_cid 会确定性重算出已存在 ID → UNIQUE 撞主键，增量从此必崩。"""
+    import hashlib
+    prefix = "甲" * 250 + "乙" * 250                 # 恰好 TITLE_MAX=500 的截断前缀
+    new_norm = prefix + "丙" * 400
+    c1 = "c1" + "0" * 14
+    c2 = hashlib.sha256(new_norm.encode("utf-8")).hexdigest()[:16]   # 新题将重算出的 cid
+    mini_db.executemany(
+        "INSERT INTO canonical_questions (canonical_id, title_norm, topic, center_vec, "
+        "witness, created_at, updated_at) VALUES (?,?,NULL,NULL,0,'now','now')",
+        [(c1, prefix), (c2, prefix)])              # c1 先插：by_norm 只留 c1，c2 被遮蔽
+    # 已挂靠代表题（同前缀、不同全文 hash）→ 撞车守卫拦下 1.0 精确命中，走新建
+    mini_db.execute(
+        "INSERT INTO questions (qid, doc_hash, seq, q_text, a_text, qtype, conf, q_norm, "
+        "q_norm_hash, simhash, span_start, span_end, extracted_at) VALUES "
+        "(7, 'h1', 7, ?, '答', '八股', 'high', ?, 'OLDHASH7', 0, 0, 1, 'now')", (prefix, prefix))
+    mini_db.execute(
+        "INSERT INTO questions (qid, doc_hash, seq, q_text, a_text, qtype, conf, q_norm, "
+        "q_norm_hash, simhash, span_start, span_end, extracted_at) VALUES "
+        "(8, 'h1', 8, ?, '答', '八股', 'high', ?, 'NEWHASH8', 0, 0, 1, 'now')",
+        (new_norm, new_norm))
+    mini_db.execute("UPDATE questions SET q_key='h1:7' WHERE qid=7")
+    mini_db.execute("UPDATE questions SET q_key='h1:8' WHERE qid=8")
+    mini_db.execute(
+        "INSERT INTO question_variants (variant_id, canonical_id, doc_hash, question_no, "
+        "answering_text, collection, created_at, q_key) VALUES (?,?,?,?,?, 'c1','now','h1:7')",
+        (cn.variant_id("h1:7"), c1, "h1", "7", "答"))
+    mini_db.commit()
+    cn.attach_incremental(mini_db)              # 旧实现：UNIQUE constraint failed
+    ids = {r[0] for r in mini_db.execute("SELECT canonical_id FROM canonical_questions")}
+    assert c2 in ids                                   # 旧簇完好
+    attached = mini_db.execute(
+        "SELECT canonical_id FROM question_variants WHERE q_key='h1:8'").fetchone()[0]
+    assert attached not in (c1, c2) and attached in ids  # 另立新簇，不撞 c2 主键
+
+
+def test_write_all_keeps_candidates_on_surviving_old_cluster(mini_db):
+    """R6-17：旧簇 O 本轮重建后仍健在（new_ids 里有），少数派误认领 O→M 别名时
+    write_all 不得把指向 O 的 merge_candidates 改挂到 M——approved 后会挂错簇。"""
+    build_ids = ("O", "M")
+    for cid in build_ids:
+        mini_db.execute(
+            "INSERT INTO canonical_questions (canonical_id, title_norm, topic, center_vec, "
+            "witness, created_at, updated_at) VALUES (?,?,'t',NULL,0,'now','now')",
+            (cid, "题" + cid))
+    mini_db.execute(
+        "INSERT INTO merge_candidates (q_key, canonical_id, similarity, status, created_at, "
+        "updated_at) VALUES ('k1', 'O', 0.8, 'approved', 'now', 'now')")
+    mini_db.commit()
+    cn.write_all(mini_db, [("O", "题O", "t", None, 1, "now", "now"),
+                           ("M", "题M", "t", None, 1, "now", "now")],
+                 [], {"O": "M"})
+    row = mini_db.execute("SELECT canonical_id FROM merge_candidates WHERE q_key='k1'").fetchone()
+    assert row[0] == "O"                               # 旧实现被改写成 M

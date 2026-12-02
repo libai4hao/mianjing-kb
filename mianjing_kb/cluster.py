@@ -222,7 +222,9 @@ def build_clusters(items, auto: float, manual: float, answers=None):
             return
         if answers and _answer_conflict(answers[a], answers[b]):
             conflict_seen.add(pk)
-            conflicts.append({"pool_idx": pk[0], "q99_idx": pk[1],
+            # R6-41：对可能是 池-池 / 99-99 / 99-池 任意组合，pool_idx/q99_idx 标签不成立
+            conflicts.append({"idx_a": pk[0], "idx_b": pk[1],
+                              "rel_a": items[pk[0]][2], "rel_b": items[pk[1]][2],
                               "q": items[pk[0]][0][:120]})
 
     for cands in buckets.values():
@@ -311,11 +313,15 @@ def _witness_content_ok(info: dict | None, pool_path: Path) -> bool:
     """#11：见证文件当前字节须与台账登记的完整 sha256 一致。
 
     台账无 sha256（历史行）时退回旧行为（只信状态）；有登记则必须复验，
-    换件/改写后的池文件不得继续当"可删见证"。md 见证按源件 sha256 登记，
-    这里只对源文件路径复验；md 派生件的内容新鲜度由 gate md_hash（#27）负责。
+    换件/改写后的池文件不得继续当"可删见证"。
+    R6-6（2026-11-30 审核）：md 产物（info 带 md_rel）登记的是**源件** sha256，
+    拿 md 字节复验必然 mismatch、见证被系统性判 invalid——md 分支跳过字节比对，
+    内容新鲜度由 gate md_hash（#27）负责。
     """
     if not info or not info.get("sha256"):
         return True
+    if info.get("md_rel"):
+        return True                             # md 见证：登记口径是源件 sha，不对 md 字节复验
     import hashlib
     try:
         h = hashlib.sha256()

@@ -153,3 +153,87 @@ def test_main_preview_skips_lock_and_apply_uses_target_parent(tmp_path, monkeypa
     assert Path(out["backup"]).is_file()
     assert not (configured / "locks").exists()
     assert (target.parent / "locks" / "kb.lock").exists()
+
+
+# ---------- 第六轮审查回归（候选 R6-13/18） ----------
+
+def test_retire_vec_delete_failure_aborts(tmp_path):
+    """R6-13：vec0 虚表 DELETE 在扩展未加载时必抛 OperationalError——旧代码 pass 吞掉
+    却报 applied=True，留孤儿向量还谎报删除成功（refresh.copy_vec 的 orphan 检查会拒拷）。
+    修复后删除失败必须中止，事务整体回滚。"""
+    path = tmp_path / "kb.db"
+    con = sqlite3.connect(path)
+    con.executescript(
+        "CREATE TABLE questions(qid INTEGER PRIMARY KEY, doc_hash TEXT, q_key TEXT);"
+        "INSERT INTO questions VALUES(1,'gone','g:1'),(2,'keep','k:2');"
+        # 用无 INSTEAD OF 触发器的视图模拟 vec0 虚表：DELETE 必抛 OperationalError
+        "CREATE VIEW vec_questions AS SELECT 1 AS rowid;")
+    con.commit()
+    with pytest.raises(RuntimeError, match="vec_questions"):
+        rq.retire(con, ["gone"], apply=True)
+    left = [r[0] for r in con.execute("SELECT qid FROM questions")]
+    assert left == [1, 2]          # 中止即回滚，不得半删
+    con.close()
+
+
+def test_main_apply_opens_conn_with_vec_loader(tmp_path, monkeypatch):
+    """R6-13：写路径必须仿 refresh.py 先加载 sqlite-vec，否则删除永远静默失败。"""
+    import sys as _sys
+    import types
+    loaded = []
+    fake = types.SimpleNamespace(load=lambda c: loaded.append(c))
+    monkeypatch.setitem(_sys.modules, "sqlite_vec", fake)
+    calls = []
+
+    class FakeConn:
+        def enable_load_extension(self, flag):
+            calls.append(("ext", flag))
+
+        def close(self):
+            calls.append(("close",))
+
+    monkeypatch.setattr(rq.sqlite3, "connect", lambda _s: FakeConn())
+    conn = rq._open_write(tmp_path / "kb.db")
+    assert len(loaded) == 1                      # sqlite_vec.load 被调用
+    assert ("ext", True) in calls and ("ext", False) in calls
+    conn.close()
+
+
+def test_retire_recomputes_topic_after_member_removed(tmp_path):
+    """R6-18：退役整源后簇上不得残留已消失成员的旧主题——统一走
+    canonical.recompute_canonical（topic 多数票 + witness），而非只修 witness。"""
+    from mianjing_kb.kb import db as kbdb
+    path = tmp_path / "kb.sqlite"
+    conn = kbdb.connect(path)
+    for h, topic in (("gone", "并发"), ("keep", "Redis")):
+        conn.execute(
+            "INSERT INTO source_documents (doc_hash, sha256, file_name, ext, size_bytes, "
+            "src_path, dir_path, status, batch_id, first_seen_at, last_seen_at, topic) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (h, h + "0" * 48, f"{h}.pdf", ".pdf", 1, f"x/{h}.pdf", "02", "classified",
+             "t", "now", "now", topic))
+    conn.execute(
+        "INSERT INTO canonical_questions (canonical_id, title_norm, topic, center_vec, "
+        "witness, created_at, updated_at) VALUES ('c1', '持久化', '并发', NULL, 2, 'now', 'now')")
+    conn.executemany(
+        "INSERT INTO canonical_dependents (canonical_id, q_key, doc_hash, collection) "
+        "VALUES (?,?,?,?)",
+        [("c1", "gone:h", "gone", "c1"), ("c1", "keep:h", "keep", "c2")])
+    conn.execute(  # _recompute_topic 以 question_variants 为成员口径，两边都要有变体
+        "INSERT INTO question_variants (variant_id, canonical_id, doc_hash, question_no, "
+        "answering_text, collection, created_at) VALUES "
+        "('v-gone', 'c1', 'gone', '1', '答', 'c1', 'now'), "
+        "('v-keep', 'c1', 'keep', '1', '答', 'c2', 'now')")
+    conn.execute(
+        "INSERT INTO questions (qid, doc_hash, seq, q_text, a_text, qtype, conf, q_norm, "
+        "q_norm_hash, simhash, span_start, span_end, extracted_at) VALUES "
+        "(1, 'gone', 1, '持久化？', '答', '八股', 'high', '持久化', 'gone:h', 0, 0, 1, 'now')")
+    conn.commit()
+    res = rq.retire(conn, ["gone"], apply=True)
+    conn.commit()
+    row = conn.execute("SELECT topic, witness FROM canonical_questions WHERE canonical_id='c1'"
+                       ).fetchone()
+    assert res["applied"] is True
+    assert row["witness"] == 1
+    assert row["topic"] == "Redis"       # 旧实现：witness 修了，topic 仍残留"并发"
+    conn.close()

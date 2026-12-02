@@ -256,7 +256,9 @@ def write_all(conn, rows_c: list[tuple], rows_v: list[tuple],
     new_ids = {r[0] for r in rows_c}
     now = datetime.now().strftime(NOW_FMT)
     for old, new in (aliases or {}).items():
-        if old == new or new not in new_ids:
+        # R6-17：old 本轮重建后仍健在（在 new_ids 里）时跳过——claimed 是少数派
+        # setdefault 误认领，指向存活簇 O 的候选必须留在 O，否则 approved 后挂错簇。
+        if old == new or new not in new_ids or old in new_ids:
             continue
         conn.execute("UPDATE merge_candidates SET canonical_id=?, updated_at=? "
                      "WHERE canonical_id=?", (new, now, old))
@@ -374,7 +376,8 @@ def _best_existing(norm: str, by_norm, gram_sets, index, titles=None,
     if key in by_norm:
         # #4：q_norm 落库截断到 500 字——前缀相同但全文 hash 不同的长题不是同题。
         # 当前题全文 hash 与该前缀下已知 hash 不同 → 不给 1.0 精确命中，
-        # 落到 gram/Jaccard 路径（截断 gram 全等时降为 0.9999，走候选带人工复核）。
+        # 落到 gram/Jaccard 路径（截断 gram 全等时降到 FILTER_JAC 以下：
+        # 既不自动吸附也不进候选带，自建新簇——R6-40 口径更正，见下方降档处）。
         known_hashes = fullhash.get(key) if fullhash else None
         if not (known_hashes and q_norm_hash and q_norm_hash not in known_hashes):
             return by_norm[key], 1.0
@@ -454,7 +457,9 @@ def attach_incremental(conn, attach_jac: float = ATTACH_JAC,
         "SELECT canonical_id, title_norm FROM canonical_questions")]
     by_norm, gram_sets, index, titles = _rep_index(reps)
     fullhash = _fullhash_index(conn)
-    known = set(by_norm.values())
+    # R6-7：不能用 set(by_norm.values())——同 500 字前缀 setdefault 只留首个 cid，
+    # 被遮蔽的 cid 缺席 known 时 _unique_cid 会重算出已存在 ID，增量 INSERT 必撞主键。
+    known = {cid for cid, _ in reps}
     meta = doc_meta(conn)
     created: list[str] = []
     created_set: set[str] = set()
