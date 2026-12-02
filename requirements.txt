@@ -4,6 +4,8 @@
 # ---- 核心入库管线（intake / classify / gate / build_db / search）----
 PyYAML>=6.0
 pymupdf>=1.24            # PDF 文本层 + 页级渲染（OCR 前处理）
+pymupdf4llm>=0.0.17      # kb/convert_one 的 PDF→MD 结构化提取主路
+pypdf>=4.2               # convert_one 的纯文本兜底提取器
 
 # ---- 向量层（embed_questions / search --mode vec / classify --vec）----
 fastembed>=0.4           # 题向量（默认 bge 系模型，首次跑会下载）
