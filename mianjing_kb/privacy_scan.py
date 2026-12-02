@@ -4,7 +4,7 @@
 扫描对象是 **git 已跟踪文件**（默认）或 **暂存区**（--staged，供 pre-commit 调用），
 不扫未跟踪文件——工作区的临时产物不该挡住提交。
 `--staged` 读的是 index 里的 blob（`git show :path`），不是工作区当前内容：
-先写好、再"临时改回"的文件仍按将要提交的内容判定。
+先写好、再"临时改回"的文件仍按将要提交的内容判定；**工作区删掉这份文件也照样扫**（R6-1）。
 覆盖边界：只看**当前内容**；历史提交里的泄露需另用 gitleaks / trufflehog 扫 git log。
 
 规则（命中即失败）：
@@ -12,8 +12,10 @@
                 仓库文档只允许 `<CORPUS_ROOT>` 这类占位符；合成测试数据用行内 allow 豁免
   home_path     POSIX 家目录 / /home/<name>、/Users/<name>
   personal_mail 非 GitHub noreply 的个人邮箱（QQ/163/126/Gmail/Outlook/Foxmail…）
-  cn_mobile     中国大陆手机号
+  cn_mobile     中国大陆手机号（含 +86/0086 前缀与 -/空格 分组形态）
+  unc_path      UNC 网络路径 \\\\HOST\\share（无盘符，abs_path 覆盖不到）
   secret        sk-… / AKIA… / api_key=… 形态的字面量密钥
+  oversize      超过 512KB 的文本文件：直接命中阻断（填大文件不算绕过）
   corpus_meta   真实语料清单（meta/skip_log.json 等含来源文件名的文件）被跟踪
 
 用法：
@@ -33,8 +35,11 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 
-TEXT_EXT = {".py", ".md", ".txt", ".toml", ".yaml", ".yml", ".json", ".sql", ".ps1", ".bat",
-            ".cfg", ".ini", ".html", ".js", ".ts", ".css", ".gitignore", ""}
+TEXT_EXT = {".py", ".md", ".txt", ".toml", ".yaml", ".yml", ".json", ".jsonl", ".csv",
+            ".sql", ".ps1", ".bat", ".cfg", ".ini", ".html", ".js", ".ts", ".css",
+            ".gitignore", ""}
+# 超过此大小不再"静默跳过"而是命中（R6-2）：把文件填大不等于绕过全部规则。
+SIZE_LIMIT = 512 * 1024
 
 RULES = [
     # 任意 Windows 绝对路径：盘符 + 根分隔符，不限定第二级目录名。
@@ -46,7 +51,13 @@ RULES = [
     ("home_path", re.compile(r"/(?:home|Users)/[^\s/]+")),
     ("personal_mail", re.compile(r"[\w.+-]+@(?:qq|163|126|gmail|outlook|foxmail|sina|hotmail)\.com",
                                  re.IGNORECASE)),
-    ("cn_mobile", re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")),
+    # 手机号容忍 +86/0086 前缀与常见的 -/空格 分组写法（R6-28）：
+    # 旧 (?<!\d)1[3-9]\d{9} 会被 "+86138..." 的前导数字挡掉、漏检 138-1234-5678。
+    ("cn_mobile", re.compile(r"(?<!\d)(?:(?:\+?86|0086)[ -]?)?1[3-9](?:[ -]?\d){9}(?!\d)")),
+    # UNC 网络路径 \\HOST\SHARE：无盘符，abs_path 覆盖不到（R6-28）。
+    # 必须带 share 段才命中：源码里的转义路径（"...\\tools\\..."）、LaTeX（\\min\\right）
+    # 都是"双反斜杠+段"形态，靠 share 段把它们与真 UNC 区分开；主机名限 ASCII 防 CJK 相对路径误报。
+    ("unc_path", re.compile(r"(?<![A-Za-z0-9_.])\\\\[A-Za-z0-9][A-Za-z0-9_.-]*\\[A-Za-z0-9$]")),
     ("secret", re.compile(r"(?:sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|api[_-]?key\s*[=:]\s*"
                           r"[\"'][^\"'\s]{12,}[\"'])", re.IGNORECASE)),
 ]
@@ -91,23 +102,31 @@ def scan(files: list[str], *, staged: bool = False, stats: dict | None = None) -
         if rel in BLOCKED_FILES:
             hits.append({"file": rel, "line": 0, "rule": "corpus_meta", "text": rel})
             continue
-        if not p.is_file():
-            continue                       # 删除/改名：暂存区没有新内容
         if rel == SELF:
             _skip(rel, "规则字面量自我豁免")
             continue
-        if p.suffix.lower() not in TEXT_EXT:
+        if Path(rel).suffix.lower() not in TEXT_EXT:
             _skip(rel, "非文本扩展名")
             continue
-        if p.stat().st_size > 512 * 1024:
-            _skip(rel, f"超过 512KB（{p.stat().st_size}）")
-            continue
         if staged:
+            # R6-1/R6-2：暂存模式一切以 index blob 为准——工作区是否还有这份文件、
+            # 工作区多大，都不影响"将要提交的内容"是否被扫描。
             text = _staged_text(rel)
             if text is None:
-                _skip(rel, "暂存区读不到内容")
+                hits.append({"file": rel, "line": 0, "rule": "staged_unreadable", "text": rel})
+                continue
+            if len(text.encode("utf-8", "replace")) > SIZE_LIMIT:
+                hits.append({"file": rel, "line": 0, "rule": "oversize",
+                             "text": f"blob {len(text)} chars"})
                 continue
         else:
+            if not p.is_file():
+                _skip(rel, "工作区文件不存在（--staged 按 blob 判定）")
+                continue
+            if p.stat().st_size > SIZE_LIMIT:
+                hits.append({"file": rel, "line": 0, "rule": "oversize",
+                             "text": f"{p.stat().st_size} 字节"})
+                continue
             try:
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError as ex:

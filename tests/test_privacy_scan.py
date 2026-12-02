@@ -65,6 +65,55 @@ def test_scan_reports_skipped_files(tmp_path, monkeypatch):
     (tmp_path / "big.py").write_text("x" * (600 * 1024), encoding="utf-8")
     (tmp_path / "img.png").write_text("x", encoding="utf-8")
     stats = {}
-    assert ps.scan(["big.py", "img.png"], stats=stats) == []
+    hits = ps.scan(["big.py", "img.png"], stats=stats)
+    assert [h["rule"] for h in hits] == ["oversize"]   # 第六轮回归：超限=命中，不再是"干净"
     whys = {s["file"]: s["why"] for s in stats["skipped"]}
-    assert "超过 512KB" in whys["big.py"] and "非文本" in whys["img.png"]
+    assert "非文本" in whys["img.png"]
+
+
+# ---------- 第六轮审查回归（候选 R6-1/R6-2/R6-28/R6-10） ----------
+
+def test_staged_scans_worktree_deleted_file(tmp_path, monkeypatch):
+    """P0 回归：暂存了含密钥文件后删掉工作区副本，仍必须按 index blob 判定。"""
+    monkeypatch.setattr(ps, "REPO", tmp_path)
+    monkeypatch.setattr(ps, "_staged_text",
+                        lambda rel: 'KEY = "sk-' + "b" * 24 + '"\n')  # privacy-scan: allow 合成测试数据
+    assert [h["rule"] for h in ps.scan(["gone.py"], staged=True)] == ["secret"]
+
+
+def test_staged_size_judged_by_blob_not_worktree(tmp_path, monkeypatch):
+    """P0 回归：暂存 blob 很小、工作区（未暂存）填到 512KB 以上，不能借工作区体积逃逸。"""
+    monkeypatch.setattr(ps, "REPO", tmp_path)
+    (tmp_path / "big.py").write_text("x" * (600 * 1024), encoding="utf-8")
+    monkeypatch.setattr(ps, "_staged_text",
+                        lambda rel: 'KEY = "sk-' + "c" * 24 + '"\n')  # privacy-scan: allow 合成测试数据
+    assert [h["rule"] for h in ps.scan(["big.py"], staged=True)] == ["secret"]
+
+
+def test_oversize_blocks(tmp_path, monkeypatch):
+    """超限文件必须命中（exit 1）而不是静默跳过：把文件填大不应等于绕过全部规则。"""
+    monkeypatch.setattr(ps, "REPO", tmp_path)
+    (tmp_path / "huge.md").write_text("x" * (600 * 1024), encoding="utf-8")
+    assert [h["rule"] for h in ps.scan(["huge.md"])] == ["oversize"]
+
+
+def test_mobile_variants_flagged(tmp_path, monkeypatch):
+    hits = _hits(tmp_path, monkeypatch, "g.md",
+                 "+86 138 1234 5678\n138-1234-5678\n8613812345678\n")  # privacy-scan: allow 合成测试数据
+    assert [h["rule"] for h in hits] == ["cn_mobile", "cn_mobile", "cn_mobile"]
+
+
+def test_unc_path_flagged_cjk_rel_not(tmp_path, monkeypatch):
+    hits = _hits(tmp_path, monkeypatch, "h.md",
+                 "网络盘：\\\\SRV01\\share\\x.md\n"  # privacy-scan: allow 合成测试数据
+                 "11-面经与真题\\11.3-专题\n")
+    assert [h["rule"] for h in hits] == ["unc_path"]
+
+
+def test_jsonl_and_csv_are_scanned(tmp_path, monkeypatch):
+    """TEXT_EXT 缺 .jsonl/.csv：真实语料清单曾整体漏扫。"""
+    hits = _hits(tmp_path, monkeypatch, "a.jsonl",
+                 '{"k": "sk-' + "d" * 24 + '"}\n')  # privacy-scan: allow 合成测试数据
+    assert [h["rule"] for h in hits] == ["secret"]
+    hits = _hits(tmp_path, monkeypatch, "b.csv", "x,D:\\tmp\\y\n")  # privacy-scan: allow 合成测试数据
+    assert [h["rule"] for h in hits] == ["abs_path"]
