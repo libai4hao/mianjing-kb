@@ -607,3 +607,59 @@ def test_short_hash_collision_fails_batch_and_keeps_both_paths(tmp_path, monkeyp
                          (summary["batch"],)).fetchone()
     conn.close()
     assert batch["state"] == "failed" and "hash_collision=1" in (batch["note"] or "")
+
+
+# ---------- 第六轮审查回归（候选 R6-4/5/15） ----------
+
+def _seed_doc(conn, **kw):
+    cols = dict(doc_hash="0123456789abcdef", sha256="a" * 64, file_name="b.pdf",
+                ext=".pdf", size_bytes=10, src_path="a/b.pdf", dir_path="a",
+                status="classified", batch_id="t", first_seen_at="now",
+                last_seen_at="now")
+    cols.update(kw)
+    conn.execute("INSERT INTO source_documents (" + ", ".join(cols) + ") VALUES (" +
+                 ", ".join("?" * len(cols)) + ")", tuple(cols.values()))
+    conn.commit()
+
+
+def test_decide_suffix_shortcut_removed(tmp_path):
+    """R6-4：登记路径已失效、新 rel 恰好是旧路径真后缀时，不得借 endswith 捷径误判 duplicate。"""
+    from mianjing_kb.kb import db as kbdb
+    conn = kbdb.connect(tmp_path / "kb.sqlite")
+    _seed_doc(conn, src_path=str(tmp_path / "gone" / "b.pdf"))   # 该路径实际不存在
+    action, _st = intake.decide(conn, "0123456789abcdef", "b.pdf", "b.pdf",
+                                sha256="a" * 64)
+    conn.close()
+    assert action == "moved"
+
+
+def test_decide_resurrected_noncontent_stays_rejected(tmp_path):
+    """R6-5：category='非内容' 的驳回件删除后重现 → 仍是 rejected，不能洗成 classified 进抽题池。"""
+    from mianjing_kb.kb import db as kbdb, status
+    conn = kbdb.connect(tmp_path / "kb.sqlite")
+    _seed_doc(conn, status=status.ABSENT, category="非内容")
+    action, st = intake.decide(conn, "0123456789abcdef", "a/b.pdf", "b.pdf")
+    conn.close()
+    assert (action, st) == ("resurrected", status.REJECTED)
+
+
+def test_iter_files_safe_join_validates_against_scan_base(tmp_path, monkeypatch):
+    """R6-15：rel 相对 scan_base（语料根）计算，safe_join 必须校验同一基准；
+    旧实现拿子扫描根再叠一遍，校验的是不存在的路径，恒过。"""
+    from mianjing_kb.kb import config
+    corpus = tmp_path / "corpus"
+    root = corpus / "11-面经与真题"
+    (root / "02").mkdir(parents=True)
+    (root / "02" / "a.md").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(config, "CORPUS_ROOT", corpus)
+    seen = []
+    real = intake.paths.safe_join
+
+    def spy(base, rel, **kw):
+        seen.append(Path(base))
+        return real(base, rel, **kw)
+
+    monkeypatch.setattr(intake.paths, "safe_join", spy)
+    files = list(intake.iter_files(root, all_exts=True))
+    assert files
+    assert seen and all(b == corpus for b in seen)

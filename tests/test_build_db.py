@@ -265,3 +265,79 @@ def test_two_segment_path_topic_guess_empty(tmp_path, monkeypatch):
     con.close()
     assert topic == ""            # 两段路径无 topic 段，不再误取 parts[-2]==category
     assert category == "JVM"      # category 仍取 parts[0]，不受影响
+
+
+# ---------- 第六轮审查回归（候选 R6-16/43/44） ----------
+
+def _seed_env(tmp_path, monkeypatch):
+    from mianjing_kb.kb import config, db as kbdb
+    corpus = tmp_path / "corpus"
+    build = corpus / "21-面经数据库" / "build"
+    build.mkdir(parents=True)
+    monkeypatch.setattr(config, "DB_PATH", build / "kb.sqlite")
+    monkeypatch.setattr(config, "BUILD_DIR", build)
+    monkeypatch.setattr(config, "CORPUS_ROOT", corpus)
+    kb = kbdb.connect(build / "kb.sqlite")
+    kb.execute(
+        "INSERT INTO source_documents (doc_hash, sha256, file_name, ext, size_bytes, src_path, "
+        "dir_path, status, batch_id, first_seen_at, last_seen_at) "
+        "VALUES ('h1', ?, '甲.pdf', '.pdf', 1, 'x/甲.pdf', '02', 'classified', 't', 'now', 'now')",
+        ("h1" + "0" * 48,))
+    kb.execute(
+        "INSERT INTO questions (qid, doc_hash, seq, q_text, a_text, qtype, conf, q_norm, "
+        "q_norm_hash, simhash, span_start, span_end, extracted_at) VALUES "
+        "(1, 'h1', 1, 'HashMap扩容？', '答案', '八股', 'high', 'hashmap', 'x', 0, 0, 1, 'now')")
+    kb.commit()
+    kb.close()
+    return build
+
+
+def test_build_failure_keeps_old_tables_intact(tmp_path, monkeypatch):
+    """R6-16：executescript 隐式提交让 DROP 先落地——灌数中途失败，线上库只剩空表。
+    DDL 与 INSERT 必须同事务：失败回滚，旧数据原样保留。"""
+    from mianjing_kb import build_db as bdb
+    build = _seed_env(tmp_path, monkeypatch)
+    out_db = build / "面经库.db"
+    bdb.build(out_db=out_db)
+
+    def boom(_raw):
+        raise RuntimeError("模拟灌数中途失败")
+
+    monkeypatch.setattr(bdb, "_tags_json", boom)
+    with pytest.raises(RuntimeError, match="模拟灌数"):
+        bdb.build(out_db=out_db)
+    con = sqlite3.connect(str(out_db))
+    n = con.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
+    con.close()
+    assert n == 1               # 旧实现：DROP 已提交 → 0 行空表
+
+
+def test_demo_query_quotes_fts_metachars(mini_db):
+    """R6-43：`--query` 带 `"` 或 `:` 不再炸 FTS5 语法（与 search 同款引号短语口径）。"""
+    assert demo_query(mini_db, 'HashMap" OR qid:2', 5) == []
+    hits = demo_query(mini_db, "HashMap", 5)
+    assert len(hits) == 1 and hits[0]["qid"] == 1
+
+
+def test_main_query_uses_current_build_dir(tmp_path, monkeypatch, capsys):
+    """R6-44：main 的 --query 用调用时的 config.BUILD_DIR，不再吃导入期冻结的 OUT_DB。"""
+    from pathlib import Path
+    from mianjing_kb import build_db as bdb
+    from mianjing_kb.kb import config
+    build = tmp_path / "other-build"
+    build.mkdir()
+    monkeypatch.setattr(config, "BUILD_DIR", build)
+    monkeypatch.setattr(bdb, "build", lambda: {"vec_rows_before": 0, "questions": 0,
+                                               "documents": 0, "doc_contents": 0,
+                                               "question_tags": 0, "size_mb": 0,
+                                               "elapsed_sec": 0, "db": str(build / "面经库.db")})
+    called = {}
+
+    def spy_query(p, q, limit=5):
+        called["path"] = Path(p)
+        return []
+
+    monkeypatch.setattr(bdb, "demo_query", spy_query)
+    assert bdb.main(["--direct", "--query", "HashMap"]) == 0
+    capsys.readouterr()
+    assert called["path"] == build / "面经库.db"

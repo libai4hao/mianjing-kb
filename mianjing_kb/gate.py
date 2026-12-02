@@ -662,9 +662,11 @@ def _write_md_dir_ledger(conn, md_dir: Path) -> None:
             (r["md_path"], None, r["visible_chars"], r["cjk_chars"], r["cjk_ratio"],
              r["garbled_ratio"], r["valid_ratio"], r["verdict"], now))
     prefix = str(md_dir) + os.sep
+    # R6-14：目录名里的 `_`/`%` 必须先转义——否则清理 a_b 的旧台账会顺手删掉 aXb 的行
+    like = (prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")) + "%"
     for old in conn.execute("SELECT md_path FROM gate_results "
-                            "WHERE doc_hash IS NULL AND md_path LIKE ?",
-                            (prefix + "%",)).fetchall():
+                            "WHERE doc_hash IS NULL AND md_path LIKE ? ESCAPE '\\'",
+                            (like,)).fetchall():
         if path_key(old["md_path"]) not in current:
             conn.execute("DELETE FROM gate_results WHERE md_path=?", (old["md_path"],))
 

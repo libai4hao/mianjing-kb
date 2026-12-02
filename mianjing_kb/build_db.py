@@ -30,6 +30,39 @@ from mianjing_kb.kb import config, db, mdmap, status, wlock  # noqa: E402
 OUT_DB = Path(config.BUILD_DIR) / "面经库.db"
 MD_ROOT = Path(config.CORPUS_ROOT) / "20-题库MD"
 
+# R6-16：DROP+CREATE 与灌数必须同事务——原来走 executescript，它隐式 COMMIT，
+# DDL 先落地；之后灌数任何失败都回滚不了，--direct 直写线上库会留下空表。
+_REBUILD_DDL = """
+DROP TABLE IF EXISTS documents; DROP TABLE IF EXISTS questions;
+DROP TABLE IF EXISTS question_tags;
+DROP TABLE IF EXISTS doc_contents;
+DROP TABLE IF EXISTS questions_fts; DROP TABLE IF EXISTS docs_fts;
+-- 向量表不在本脚本建，但不能留旧表：rowid=qid 与重建后的 questions 会错位（2026-11-19 审核修复）
+DROP TABLE IF EXISTS vec_questions;
+CREATE TABLE documents(
+  doc_hash TEXT PRIMARY KEY, file_name TEXT, category TEXT, topic TEXT, sub_topic TEXT,
+  collection TEXT, source_trust TEXT, dir_path TEXT,
+  source_count INTEGER, sources_json TEXT, note TEXT);
+CREATE TABLE questions(
+  qid INTEGER PRIMARY KEY, doc_hash TEXT, seq INTEGER,
+  q_text TEXT, a_text TEXT, qtype TEXT, conf TEXT,
+  q_norm_hash TEXT, topic TEXT, category TEXT,
+  difficulty INTEGER, tags_json TEXT, position TEXT, quality TEXT, q_key TEXT);
+CREATE INDEX IF NOT EXISTS idx_qdoc ON questions(doc_hash);
+CREATE INDEX IF NOT EXISTS idx_qnorm ON questions(q_norm_hash);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_qkey ON questions(q_key);
+CREATE TABLE question_tags(
+  qid INTEGER NOT NULL, tag TEXT NOT NULL, tag_norm TEXT NOT NULL,
+  PRIMARY KEY(qid, tag_norm));
+CREATE INDEX IF NOT EXISTS idx_qt_tag ON question_tags(tag_norm, qid);
+CREATE TABLE doc_contents(doc_id INTEGER PRIMARY KEY, md_rel TEXT, doc_hash TEXT,
+  mirror_hash TEXT, content TEXT);
+CREATE INDEX IF NOT EXISTS idx_dc_mirror ON doc_contents(mirror_hash);
+CREATE INDEX IF NOT EXISTS idx_dc_doc ON doc_contents(doc_hash);
+CREATE VIRTUAL TABLE questions_fts USING fts5(q_text, a_text, tokenize='trigram');
+CREATE VIRTUAL TABLE docs_fts USING fts5(file_name, content, tokenize='trigram');
+"""
+
 
 def _base_stem(stem: str) -> str:
     """剥同名冲突后缀：`面试题_a1b2c3d4`（reconvert 单下划线）与
@@ -72,119 +105,98 @@ def build(out_db: Path | None = None) -> dict:
         vec_before = out.execute("SELECT COUNT(*) FROM vec_questions").fetchone()[0]
     except sqlite3.OperationalError:
         pass
-    out.executescript("""
-PRAGMA journal_mode=WAL;
-DROP TABLE IF EXISTS documents; DROP TABLE IF EXISTS questions;
-DROP TABLE IF EXISTS question_tags;
-DROP TABLE IF EXISTS doc_contents;
-DROP TABLE IF EXISTS questions_fts; DROP TABLE IF EXISTS docs_fts;
--- 向量表不在本脚本建，但不能留旧表：rowid=qid 与重建后的 questions 会错位（2026-11-19 审核修复）
-DROP TABLE IF EXISTS vec_questions;
-CREATE TABLE documents(
-  doc_hash TEXT PRIMARY KEY, file_name TEXT, category TEXT, topic TEXT, sub_topic TEXT,
-  collection TEXT, source_trust TEXT, dir_path TEXT,
-  source_count INTEGER, sources_json TEXT, note TEXT);
-CREATE TABLE questions(
-  qid INTEGER PRIMARY KEY, doc_hash TEXT, seq INTEGER,
-  q_text TEXT, a_text TEXT, qtype TEXT, conf TEXT,
-  q_norm_hash TEXT, topic TEXT, category TEXT,
-  difficulty INTEGER, tags_json TEXT, position TEXT, quality TEXT, q_key TEXT);
-CREATE INDEX IF NOT EXISTS idx_qdoc ON questions(doc_hash);
-CREATE INDEX IF NOT EXISTS idx_qnorm ON questions(q_norm_hash);
-CREATE UNIQUE INDEX IF NOT EXISTS uq_qkey ON questions(q_key);
-CREATE TABLE question_tags(
-  qid INTEGER NOT NULL, tag TEXT NOT NULL, tag_norm TEXT NOT NULL,
-  PRIMARY KEY(qid, tag_norm));
-CREATE INDEX IF NOT EXISTS idx_qt_tag ON question_tags(tag_norm, qid);
-CREATE TABLE doc_contents(doc_id INTEGER PRIMARY KEY, md_rel TEXT, doc_hash TEXT,
-  mirror_hash TEXT, content TEXT);
-CREATE INDEX IF NOT EXISTS idx_dc_mirror ON doc_contents(mirror_hash);
-CREATE INDEX IF NOT EXISTS idx_dc_doc ON doc_contents(doc_hash);
-CREATE VIRTUAL TABLE questions_fts USING fts5(q_text, a_text, tokenize='trigram');
-CREATE VIRTUAL TABLE docs_fts USING fts5(file_name, content, tokenize='trigram');
-""")
-    # ---- documents：内容池源文档（classified/processing/processed） ----
-    docs = src.execute(
-        "SELECT doc_hash, file_name, category, topic, sub_topic, collection, source_trust, "
-        "       dir_path, source_count, sources_json, note FROM source_documents "
-        f"WHERE status IN {status.sql_in(status.INGESTED)}").fetchall()
-    out.executemany(
-        "INSERT INTO documents(doc_hash, file_name, category, topic, sub_topic, collection, "
-        "  source_trust, dir_path, source_count, sources_json, note) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        [tuple(r) for r in docs])
-    # ---- doc_contents：20-题库MD 正文（检索原文）——先于 questions 落库 ----
-    # 身份口径统一走 `kb/mdmap.py`（P0-1）：md 是"产物"，doc_hash 取源身份；
-    # 同一源多份产物时只把主产物当 identity，但**所有** md 都要进 doc_contents（G2 要求磁盘 md 全覆盖）。
-    # source_documents 题目会在下方按 INGESTED 状态过滤；doc_pool 用于校验无
-    # source_documents 记录的 md-mirror 身份，以及旧版主映射 MD 的可追溯镜像题。
-    # 这样排除表/退役源防复活规则仍与抽题池一致，不能把所有 LEFT JOIN 未命中的
-    # questions 都当成合法孤儿，否则历史失效题会重新发布。
-    from mianjing_kb.extract import doc_pool
-    eligible_pool, mapping = doc_pool(src, md_root=md_root)
-    eligible_pool_keys = {doc_hash for doc_hash, _path in eligible_pool}
-    eligible_source_hashes = eligible_pool_keys - set(mapping.orphans)
-    # 旧版单身份收敛前可能留有以 md-mirror hash 记账的题：当前有效的映射 MD
-    # 仍可追溯这些历史题；有效孤儿则继续使用自己的 md-mirror 身份。
-    eligible_mirrors = (eligible_pool_keys & set(mapping.orphans)) | {
-        mdmap.mirror_hash(rel) for doc_hash, (rel, _path) in mapping.by_doc.items()
-        if doc_hash in eligible_source_hashes
-    }
-    mirror_topic: dict[str, str] = {}
-    mirror_cat: dict[str, str] = {}
-    n_docs_content = 0
-    for prod in mapping.products:
-        rel, p = prod["rel"], prod["path"]
-        text = p.read_text(encoding="utf-8", errors="replace")
-        mirror_hash = mdmap.mirror_hash(rel)
-        parts = rel.split("/")
-        # F10（2026-11-19）：<category>/<topic>/<stem>.md 三段才有 topic 段；两段路径
-        # parts[-2]==parts[0]==category，原 len>=2 会把 category 误当 topic。
-        t_guess = parts[-2] if len(parts) >= 3 else ""
-        c_guess = parts[0] if len(parts) >= 2 else ""
-        mirror_topic[mirror_hash] = t_guess
-        mirror_cat[mirror_hash] = c_guess
-        doc_hash = prod["doc_hash"]
-        if doc_hash:                                     # 源件 topic 空时同样走目录推断兜底
-            mirror_topic.setdefault(doc_hash, t_guess)
-            mirror_cat.setdefault(doc_hash, c_guess)
-        out.execute("INSERT INTO doc_contents(md_rel, doc_hash, mirror_hash, content) VALUES(?,?,?,?)",
-                    (rel, doc_hash, mirror_hash, text[:200000]))
-        out.execute("INSERT INTO docs_fts(rowid, file_name, content) VALUES(?,?,?)",
-                    (out.execute("SELECT last_insert_rowid()").fetchone()[0],
-                     Path(rel).stem, text[:100000]))
-        n_docs_content += 1
-    # ---- questions ----
-    # 题级 topic 优先（006 列，batch_label merge 的事实源落点）→ 文档级 → 镜像继承兜底
-    # T22：difficulty/tags/position/quality 只存在于 kb.sqlite，必须下沉到检索库才能过滤。
-    q_rows = src.execute(
-        "SELECT q.qid, q.doc_hash, q.seq, q.q_text, q.a_text, q.qtype, q.conf, q.q_norm_hash, "
-        "       COALESCE(q.topic, sd.topic, ''), COALESCE(sd.category, ''), "
-        "       q.difficulty, q.tags, q.position, q.quality, q.q_key, sd.status AS source_status "
-        "FROM questions q LEFT JOIN source_documents sd ON sd.doc_hash=q.doc_hash").fetchall()
-    qs = [r for r in q_rows if
-          r["source_status"] in status.INGESTED
-          or (r["source_status"] is None and r["doc_hash"] in eligible_mirrors)]
-    out.executemany(
-        "INSERT INTO questions(qid, doc_hash, seq, q_text, a_text, qtype, conf, "
-        "  q_norm_hash, topic, category, difficulty, tags_json, position, quality, q_key) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        [(r[0], r[1], r[2], r[3], (r[4] or "")[:8000], r[5], r[6], r[7],
-          r[8] or mirror_topic.get(r[1], ""), r[9] or mirror_cat.get(r[1], ""),
-          r[10], _tags_json(r[11]), r[12], r[13],
-          r[14] or f"{r[1]}:{r[7]}") for r in qs])
-    out.executemany(
-        "INSERT INTO questions_fts(rowid, q_text, a_text) VALUES(?,?,?)",
-        [(r[0], r[3], (r[4] or "")[:8000]) for r in qs])
-    # T22：标签规范化索引。json 数组里的每个值落一行；同一题同标签去重，供 --tag 过滤。
-    tag_rows = []
-    for r in qs:
-        for tag in _tags_list(r[11]):
-            norm = tag.strip().lower()
-            if norm:
-                tag_rows.append((r[0], tag.strip(), norm))
-    out.executemany(
-        "INSERT OR IGNORE INTO question_tags(qid, tag, tag_norm) VALUES(?,?,?)", tag_rows)
-    out.commit()
+    out.execute("PRAGMA journal_mode=WAL")   # 必须在显式事务之外
+    # R6-16：以下 DDL+灌数同处一个显式事务；任何异常整体回滚，线上库保持上一次成品。
+    try:
+        out.execute("BEGIN")
+        for _stmt in db.split_sql(_REBUILD_DDL):
+            out.execute(_stmt)
+        # ---- documents：内容池源文档（classified/processing/processed） ----
+        docs = src.execute(
+            "SELECT doc_hash, file_name, category, topic, sub_topic, collection, source_trust, "
+            "       dir_path, source_count, sources_json, note FROM source_documents "
+            f"WHERE status IN {status.sql_in(status.INGESTED)}").fetchall()
+        out.executemany(
+            "INSERT INTO documents(doc_hash, file_name, category, topic, sub_topic, collection, "
+            "  source_trust, dir_path, source_count, sources_json, note) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            [tuple(r) for r in docs])
+        # ---- doc_contents：20-题库MD 正文（检索原文）——先于 questions 落库 ----
+        # 身份口径统一走 `kb/mdmap.py`（P0-1）：md 是"产物"，doc_hash 取源身份；
+        # 同一源多份产物时只把主产物当 identity，但**所有** md 都要进 doc_contents（G2 要求磁盘 md 全覆盖）。
+        # source_documents 题目会在下方按 INGESTED 状态过滤；doc_pool 用于校验无
+        # source_documents 记录的 md-mirror 身份，以及旧版主映射 MD 的可追溯镜像题。
+        # 这样排除表/退役源防复活规则仍与抽题池一致，不能把所有 LEFT JOIN 未命中的
+        # questions 都当成合法孤儿，否则历史失效题会重新发布。
+        from mianjing_kb.extract import doc_pool
+        eligible_pool, mapping = doc_pool(src, md_root=md_root)
+        eligible_pool_keys = {doc_hash for doc_hash, _path in eligible_pool}
+        eligible_source_hashes = eligible_pool_keys - set(mapping.orphans)
+        # 旧版单身份收敛前可能留有以 md-mirror hash 记账的题：当前有效的映射 MD
+        # 仍可追溯这些历史题；有效孤儿则继续使用自己的 md-mirror 身份。
+        eligible_mirrors = (eligible_pool_keys & set(mapping.orphans)) | {
+            mdmap.mirror_hash(rel) for doc_hash, (rel, _path) in mapping.by_doc.items()
+            if doc_hash in eligible_source_hashes
+        }
+        mirror_topic: dict[str, str] = {}
+        mirror_cat: dict[str, str] = {}
+        n_docs_content = 0
+        for prod in mapping.products:
+            rel, p = prod["rel"], prod["path"]
+            text = p.read_text(encoding="utf-8", errors="replace")
+            mirror_hash = mdmap.mirror_hash(rel)
+            parts = rel.split("/")
+            # F10（2026-11-19）：<category>/<topic>/<stem>.md 三段才有 topic 段；两段路径
+            # parts[-2]==parts[0]==category，原 len>=2 会把 category 误当 topic。
+            t_guess = parts[-2] if len(parts) >= 3 else ""
+            c_guess = parts[0] if len(parts) >= 2 else ""
+            mirror_topic[mirror_hash] = t_guess
+            mirror_cat[mirror_hash] = c_guess
+            doc_hash = prod["doc_hash"]
+            if doc_hash:                                 # 源件 topic 空时同样走目录推断兜底
+                mirror_topic.setdefault(doc_hash, t_guess)
+                mirror_cat.setdefault(doc_hash, c_guess)
+            out.execute(
+                "INSERT INTO doc_contents(md_rel, doc_hash, mirror_hash, content) VALUES(?,?,?,?)",
+                (rel, doc_hash, mirror_hash, text[:200000]))
+            out.execute("INSERT INTO docs_fts(rowid, file_name, content) VALUES(?,?,?)",
+                        (out.execute("SELECT last_insert_rowid()").fetchone()[0],
+                         Path(rel).stem, text[:100000]))
+            n_docs_content += 1
+        # ---- questions ----
+        # 题级 topic 优先（006 列，batch_label merge 的事实源落点）→ 文档级 → 镜像继承兜底
+        # T22：difficulty/tags/position/quality 只存在于 kb.sqlite，必须下沉到检索库才能过滤。
+        q_rows = src.execute(
+            "SELECT q.qid, q.doc_hash, q.seq, q.q_text, q.a_text, q.qtype, q.conf, q.q_norm_hash, "
+            "       COALESCE(q.topic, sd.topic, ''), COALESCE(sd.category, ''), "
+            "       q.difficulty, q.tags, q.position, q.quality, q.q_key, sd.status AS source_status "
+            "FROM questions q LEFT JOIN source_documents sd ON sd.doc_hash=q.doc_hash").fetchall()
+        qs = [r for r in q_rows if
+              r["source_status"] in status.INGESTED
+              or (r["source_status"] is None and r["doc_hash"] in eligible_mirrors)]
+        out.executemany(
+            "INSERT INTO questions(qid, doc_hash, seq, q_text, a_text, qtype, conf, "
+            "  q_norm_hash, topic, category, difficulty, tags_json, position, quality, q_key) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            [(r[0], r[1], r[2], r[3], (r[4] or "")[:8000], r[5], r[6], r[7],
+              r[8] or mirror_topic.get(r[1], ""), r[9] or mirror_cat.get(r[1], ""),
+              r[10], _tags_json(r[11]), r[12], r[13],
+              r[14] or f"{r[1]}:{r[7]}") for r in qs])
+        out.executemany(
+            "INSERT INTO questions_fts(rowid, q_text, a_text) VALUES(?,?,?)",
+            [(r[0], r[3], (r[4] or "")[:8000]) for r in qs])
+        # T22：标签规范化索引。json 数组里的每个值落一行；同一题同标签去重，供 --tag 过滤。
+        tag_rows = []
+        for r in qs:
+            for tag in _tags_list(r[11]):
+                norm = tag.strip().lower()
+                if norm:
+                    tag_rows.append((r[0], tag.strip(), norm))
+        out.executemany(
+            "INSERT OR IGNORE INTO question_tags(qid, tag, tag_norm) VALUES(?,?,?)", tag_rows)
+        out.commit()
+    except BaseException:
+        out.rollback()
+        raise
     n_doc = out.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
     n_q = out.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
     n_tags = out.execute("SELECT COUNT(*) FROM question_tags").fetchone()[0]
@@ -209,11 +221,13 @@ def demo_query(out_db: Path, keyword: str, limit: int = 5) -> list[dict]:
             "WHERE q.q_text LIKE ? OR q.a_text LIKE ? LIMIT ?",
             (f"%{keyword}%", f"%{keyword}%", limit)).fetchall()
     else:
+        # R6-43：与 search 同款引号短语口径——裸 MATCH 遇到 `"`/`:` 等语法字符直接炸
+        fts = '"' + keyword.replace('"', '""') + '"'
         rows = con.execute(
             "SELECT q.qid, q.q_text, q.qtype, q.topic, d.file_name "
             "FROM questions_fts f JOIN questions q ON q.qid=f.rowid "
             "LEFT JOIN documents d ON d.doc_hash=q.doc_hash "
-            "WHERE questions_fts MATCH ? ORDER BY rank LIMIT ?", (keyword, limit)).fetchall()
+            "WHERE questions_fts MATCH ? ORDER BY rank LIMIT ?", (fts, limit)).fetchall()
     con.close()
     return [dict(r) for r in rows]
 
@@ -247,7 +261,8 @@ def main(argv=None) -> int:
     print(f"[build_db] 向量表已清空（DROP 前 {stats['vec_rows_before']} 行）；"
           "如需向量检索请跑 embed（refresh 会自动 reembed），否则 search 降级 kw", file=sys.stderr)
     if args.query:
-        hits = demo_query(OUT_DB, args.query, args.limit)
+        # R6-44：用调用时算好的 online，不吃导入期冻结的 OUT_DB（config 变更会查错库）
+        hits = demo_query(online, args.query, args.limit)
         print(json.dumps({"query": args.query, "hits": len(hits), "rows": hits},
                          ensure_ascii=False, indent=1))
     return 0

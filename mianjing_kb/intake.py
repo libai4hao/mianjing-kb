@@ -132,7 +132,7 @@ def iter_files(root: Path, all_exts: bool):
                 print(f"[warn] 跳过符号链接文件 {rel}（不登记语料根外内容）", file=sys.stderr)
                 continue
             try:
-                paths.safe_join(root, rel)
+                paths.safe_join(base, rel)   # rel 相对 base（scan_base）算，校验必须同基准（R6-15）
             except paths.UnsafePath as ex:
                 print(f"[warn] 跳过越界路径 {rel}: {ex}", file=sys.stderr)
                 continue
@@ -150,13 +150,15 @@ def iter_files(root: Path, all_exts: bool):
         yield p, rel, ext, size, quarantined
 
 
-def _src_is_original(row, rel: str | None = None) -> bool:
-    """登记路径上的文件现在是否仍是这条记录的内容（按完整 sha256，不只看存在）。"""
+def _src_is_original(row) -> bool:
+    """登记路径上的文件现在是否仍是这条记录的内容（按完整 sha256，不只看存在）。
+
+    R6-4：曾有 `sp.endswith("/"+rel)` 捷径——新 rel 恰为旧路径真后缀时（`a/b.pdf`
+    移到根目录成 `b.pdf`）恒真，原件已丢也谎报"还在"，台账路径永不更新。已删除。
+    """
     sp = row["src_path"]
     if not sp:
         return False
-    if rel and sp.replace("\\", "/").endswith("/" + rel.replace("\\", "/")):
-        return True          # 就是当前扫到的这份，hash 已匹配，无需重读
     try:
         return Path(sp).is_file() and hashing.sha256_file(sp) == row["sha256"]
     except OSError:
@@ -185,12 +187,16 @@ def decide(conn, doc_hash: str, rel: str, name: str, quarantined: bool = False,
         if quarantined:
             return "to_quarantine", status.QUARANTINED
         # 曾删除又回到正式区：复用原结果，不能被当成普通重复件
+        if (row["category"] or "") == "非内容":
+            # R6-5：驳回过的非内容件（学习路线/简历模板等）"回归"仍是 rejected，
+            # 洗成 classified 就进了 INGESTED 抽题池（extract.doc_pool 只看 status）
+            return "resurrected", status.REJECTED
         return "resurrected", (status.CLASSIFIED if row["category"] else status.PENDING)
     full_rel = f"{row['dir_path']}/{row['file_name']}" if row["dir_path"] else row["file_name"]
     if quarantined:
         if full_rel == rel:
             return "duplicate", prev
-        if _src_is_original(row, rel):
+        if _src_is_original(row):
             return "duplicate", prev          # 原件还在正式区 → 99 里的只是散副本，不能夺主
         # 原件已被移进隔离区（过时件清理走这条路）：改路径并把状态转 quarantined
         return "to_quarantine", status.QUARANTINED
@@ -201,7 +207,7 @@ def decide(conn, doc_hash: str, rel: str, name: str, quarantined: bool = False,
         return "revived", status.PENDING
     if full_rel == rel:
         return "duplicate", prev
-    if _src_is_original(row, rel):
+    if _src_is_original(row):
         return "duplicate", prev              # 登记路径上的内容还在 → 这次见到的是副本
     new_dir = dir_of(rel)
     old_dir = row["dir_path"] or ""

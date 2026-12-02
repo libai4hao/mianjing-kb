@@ -93,3 +93,29 @@ def test_resolve_updates_status(tmp_env):
     assert review_cli.resolve(conn, "Leetcode-Go", "quarantined", "x")["ok"] is False
     # 未匹配件报错
     assert review_cli.resolve(conn, "不存在.pdf", "superseded", "x")["ok"] is False
+
+
+# ---------- 第六轮审查回归（候选 R6-12） ----------
+
+def test_list_mode_is_read_only(tmp_env, capsys):
+    """R6-12：--list 是只读操作，不能借 db.connect 的 PRAGMA 把 DELETE 库永久切成 WAL。"""
+    corpus, conn = tmp_env
+    conn.close()
+    con = sqlite3.connect(str(config.DB_PATH))
+    con.execute("PRAGMA journal_mode=DELETE")     # 模拟未开 WAL 的库（备份还原后的常态）
+    con.close()
+    assert review_cli.main(["--list", "review"]) == 0
+    capsys.readouterr()
+    con = sqlite3.connect(str(config.DB_PATH))
+    mode = con.execute("PRAGMA journal_mode").fetchone()[0]
+    con.close()
+    assert mode == "delete"
+
+
+def test_main_closes_connection_after_resolve(tmp_env, capsys):
+    """resolve 路径同样要收口：连接泄漏在 Windows 上会锁住库文件。"""
+    corpus, conn = tmp_env
+    conn.close()
+    assert review_cli.main(["--resolve", "Leetcode-Go", "--status", "superseded"]) == 0
+    capsys.readouterr()
+    config.DB_PATH.unlink()     # 旧实现连接未 close：这里 PermissionError

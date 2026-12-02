@@ -338,3 +338,41 @@ def test_doc_hash_for_refuses_escape_from_corpus(tmp_path, monkeypatch):
     inside.write_bytes(b"%PDF-1.4 fake")
     assert gate._doc_hash_for("02-Java/a.pdf", {}) is not None
     assert gate._doc_hash_for("02-Java/a.pdf", {"doc_hash": "abc"}) == "abc"
+
+
+# ---------- 第六轮审查回归（候选 R6-14） ----------
+
+def test_md_dir_ledger_cleanup_escapes_like_wildcards(tmp_path):
+    """R6-14：目录名里的 `_` 不是通配符——清理 a_b 的旧台账不能顺手删掉 aXb 的行。"""
+    from mianjing_kb import gate
+    from mianjing_kb.kb import db as kbdb
+    conn = kbdb.connect(tmp_path / "kb.sqlite")
+    md_dir = tmp_path / "a_b"
+    md_dir.mkdir()
+    victim = str(tmp_path / "aXb" / "c.md")
+    conn.execute("INSERT INTO gate_results (md_path, doc_hash, verdict, checked_at) "
+                 "VALUES (?, NULL, 'pass', 'now')", (victim,))
+    conn.commit()
+    gate._write_md_dir_ledger(conn, md_dir)
+    left = conn.execute("SELECT COUNT(*) FROM gate_results WHERE md_path=?",
+                        (victim,)).fetchone()[0]
+    conn.close()
+    assert left == 1
+
+
+def test_md_dir_ledger_still_cleans_same_dir(tmp_path):
+    """转义修复不能把正主也放过：a_b 目录下消失的旧行必须删。"""
+    from mianjing_kb import gate
+    from mianjing_kb.kb import db as kbdb
+    conn = kbdb.connect(tmp_path / "kb2.sqlite")
+    md_dir = tmp_path / "a_b"
+    md_dir.mkdir()
+    stale = str(md_dir / "gone.md")
+    conn.execute("INSERT INTO gate_results (md_path, doc_hash, verdict, checked_at) "
+                 "VALUES (?, NULL, 'pass', 'now')", (stale,))
+    conn.commit()
+    gate._write_md_dir_ledger(conn, md_dir)
+    left = conn.execute("SELECT COUNT(*) FROM gate_results WHERE md_path=?",
+                        (stale,)).fetchone()[0]
+    conn.close()
+    assert left == 0

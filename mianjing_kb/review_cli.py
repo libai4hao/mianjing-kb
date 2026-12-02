@@ -101,23 +101,27 @@ def main(argv=None) -> int:
     ap.add_argument("--note", default="")
     args = ap.parse_args(argv)
 
-    conn = db.connect(config.DB_PATH, create=False)
-    if args.resolve:
-        if not args.status:
-            print(json.dumps({"ok": False, "err": "--resolve 需配合 --status"}, ensure_ascii=False))
-            return 2
-        try:
-            with wlock.write_lock("kb", tool="review_cli",
-                                  build_dir=Path(config.DB_PATH).parent):
-                out = resolve(conn, args.resolve, args.status, args.note)
-        except wlock.LockHeld as ex:
-            print(json.dumps({"ok": False, "err": str(ex)}, ensure_ascii=False, indent=1),
-                  file=sys.stderr)
-            return 2
-        print(json.dumps(out, ensure_ascii=False, indent=1))
-        return 0 if out["ok"] else 2
-    g = gray(conn)
-    conn.close()
+    # R6-12：--list 是只读巡检，不能借 db.connect 的 PRAGMA 把 DELETE 库永久切成 WAL
+    conn = db.connect(config.DB_PATH, create=False, readonly=not args.resolve)
+    try:
+        if args.resolve:
+            if not args.status:
+                print(json.dumps({"ok": False, "err": "--resolve 需配合 --status"},
+                                 ensure_ascii=False))
+                return 2
+            try:
+                with wlock.write_lock("kb", tool="review_cli",
+                                      build_dir=Path(config.DB_PATH).parent):
+                    out = resolve(conn, args.resolve, args.status, args.note)
+            except wlock.LockHeld as ex:
+                print(json.dumps({"ok": False, "err": str(ex)}, ensure_ascii=False, indent=1),
+                      file=sys.stderr)
+                return 2
+            print(json.dumps(out, ensure_ascii=False, indent=1))
+            return 0 if out["ok"] else 2
+        g = gray(conn)
+    finally:
+        conn.close()
     if args.list:
         print(json.dumps({args.list: g[args.list]}, ensure_ascii=False, indent=1))
     else:
