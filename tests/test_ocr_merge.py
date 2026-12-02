@@ -52,3 +52,22 @@ def test_merge_set_never_accepts_outside_md_from_report(tmp_path, monkeypatch):
     monkeypatch.setattr(ocr_pages, "is_complete_text", lambda *args: True)
     assert m.merge_set(report) == []
     assert outside.read_text(encoding="utf-8") == "do not touch"
+
+
+# ---------- 第六轮审查回归（候选 R6-26） ----------
+
+def test_split_images_frontmatter_rule_is_not_section_start():
+    """R6-26：rfind("---", 0, idx) 取配图段前**最后一个**分隔线——frontmatter 的
+    闭合 --- 会被误认，正文整段被吞进配图段，合并后重复拼接。
+    修复：只接受与「## 配图」紧邻（其间仅空白）的 ---。"""
+    old = "---\ntitle: 甲\ndoc: deadbeef\n---\n" + "正文段。" * 30 + "\n\n## 配图\n\n![](./images/a.png)\n"
+    body, img = m.split_images(old)
+    assert "正文段" in body
+    assert "正文段" not in img
+    assert img.startswith("## 配图")
+
+
+def test_split_images_keeps_adjacent_rule():
+    old = "正文。\n---\n## 配图\n\n图\n"
+    body, img = m.split_images(old)
+    assert img.startswith("---") and "正文" in body and "正文" not in img

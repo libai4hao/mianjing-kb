@@ -126,3 +126,16 @@ class TestIdentityBinding:
         assert carried[0]["q_key"] == "d1:h1"
         # qid=1（现为 Redis 题）不得带上 JVM 的旧标签
         assert all(x.get("label") is None for x in payload["items"] if x["qid"] == 1)
+
+
+# ---------- 第六轮审查回归（候选 R6-33） ----------
+
+class TestReadOnlyDb:
+    def test_make_missing_db_errors_without_creating(self, tmp_path, capsys):
+        """R6-33：make/render 用可写 connect——--db 拼错静默新建空库再报"0 题"。
+        修复：只读 ro_uri，缺库直接报错，不落新文件。"""
+        from mianjing_kb import qcheck as qc
+        missing = tmp_path / "nope.sqlite"
+        rc = qc.main(["make", "--db", str(missing), "--out", str(tmp_path / "set.json")])
+        assert rc != 0
+        assert not missing.exists()

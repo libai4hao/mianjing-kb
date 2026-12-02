@@ -194,11 +194,15 @@ def parse_range(text: str, total: int) -> list[int]:
         if not chunk:
             continue
         if "-" in chunk[1:]:                      # 首字符的 '-' 是负号，不作为范围分隔
-            a_s, b_s = chunk.split("-", 1)
+            a_s, b_s = chunk.rsplit("-", 1)       # 从右拆：保留左端负号（"-3-4" → -3..4）
             try:
-                out.extend(range(int(a_s), int(b_s) + 1))
+                a, b = int(a_s), int(b_s)
             except ValueError:                    # 段内含非数字 → 跳过该段
                 continue
+            # R6-27：先按 total 收窄再展开——"1-1000000000" 不应物化十亿元素列表
+            a, b = max(a, 1), min(b, total)
+            if a <= b:
+                out.extend(range(a, b + 1))
         else:
             try:
                 out.append(int(chunk))

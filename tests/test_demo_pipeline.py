@@ -36,3 +36,18 @@ def test_demo_is_repeatable_in_same_work_dir(tmp_path):
     b = demo.run(work, quiet=True)
     assert b["ok"]
     assert a["counts"] == b["counts"]
+
+
+# ---------- 第六轮审查回归（候选 R6-37） ----------
+
+def test_demo_refuses_foreign_work_dir(tmp_path, capsys):
+    """R6-37：`kb demo --work .` 无条件 rmtree work/corpus 与 work/build——
+    指到仓库根就把生产 build/ 删了。修复：非 demo 工作区（无标记文件）拒跑。"""
+    from mianjing_kb import demo
+    work = tmp_path / "repo-like"
+    (work / "build").mkdir(parents=True)
+    (work / "build" / "面经库.db").write_bytes(b"production")
+    rc = demo.main(["--work", str(work)])
+    capsys.readouterr()
+    assert rc != 0
+    assert (work / "build" / "面经库.db").read_bytes() == b"production"

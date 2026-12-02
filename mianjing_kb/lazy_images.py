@@ -7,7 +7,8 @@
 备份：旧 md 全量备份 build/lazyimg_backup/（rel+内容双哈希命名，与 ocr_merge 同口径，
 可整目录回滚）；备份内容校验通过才改写（审计候选 #31）。
 路径安全：walk_files 剪 junction/软链（#32）；原子替换而非原地写。
-幂等：已是 <img 的行不动；无可转换引用的文件跳过。
+编码：非 UTF-8 文件进 undecodable 清单跳过，绝不做 replace 解码后改写（R6-25）。
+幂等：无可转换引用的文件跳过；手写的 <img> 标签不影响其余 ![]() 引用改写（R6-34）。
 
 用法：
     python -m mianjing_kb.lazy_images --dry-run    # 只统计
@@ -71,12 +72,18 @@ def main(argv=None) -> int:
     files_changed = refs_ok = refs_skip = 0
     skip_samples: list[str] = []
     backup_failed: list[str] = []
+    undecodable: list[str] = []
     # #32：junction/软链一律不跟随——改写目标必须真实位于 md 根内
     for p in sorted(paths.walk_files(MD_ROOT, (".md",))):
         old_bytes = p.read_bytes()
-        text = old_bytes.decode("utf-8", errors="replace")
-        if "<img " in text:  # 已处理过的文件不动（幂等）
+        try:
+            text = old_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            # R6-25：非 UTF-8 旧件不做 errors="replace" 改写——替换字符会毁掉原编码内容
+            undecodable.append(p.relative_to(MD_ROOT).as_posix())
             continue
+        # R6-34：不再因正文含 "<img " 整文件跳过——手写的 <img> 标签会挡掉其余 ![]() 引用；
+        # 幂等性由「无可转换引用 n==0 跳过」天然保证
         new, n, sk, samples = convert_text(text)
         refs_skip += sk
         if samples and len(skip_samples) < 5:
@@ -99,6 +106,7 @@ def main(argv=None) -> int:
     stats = {"dry_run": args.dry_run, "files_changed": files_changed,
              "refs_converted": refs_ok, "refs_skipped": refs_skip,
              "skip_samples": skip_samples,
+             "undecodable": undecodable,
              "backup_failed": backup_failed,
              "elapsed_sec": round(time.perf_counter() - started, 1),
              "backup": str(BACKUP) if not args.dry_run else None}

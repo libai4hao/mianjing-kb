@@ -90,3 +90,32 @@ def test_rewrite_is_atomic_and_idempotent(env, capsys):
     assert out["files_changed"] == 0           # 幂等：已是 <img 的不再动
     assert p.read_bytes() == once
     assert not list(env["md"].glob(".*.tmp"))  # 原子写无残留临时件
+
+
+# ---------- 第六轮审查回归（候选 R6-25/34） ----------
+
+def test_undecodable_md_is_skipped_not_corrupted(env, capsys):
+    """R6-25：errors="replace" 解码后原子回写——GBK 编码 md 被 U+FFFD 污染后才备份。
+    修复：严格解码，失败跳过并进报告，活文件一个字节都不动。"""
+    md = env["md"]
+    gbk = md / "乱码区" / "gbk.md"
+    gbk.parent.mkdir(parents=True)
+    gbk.write_bytes("旧图 ![](./images/a.png)\n".encode("gbk"))
+    good = _write(md, "ok/好.md", "引用 ![](./images/b.png)\n")
+    assert li.main([]) == 0
+    stats = json.loads(capsys.readouterr().out)
+    assert gbk.read_bytes() == "旧图 ![](./images/a.png)\n".encode("gbk")
+    assert "efbfbd" not in gbk.read_bytes().hex()   # 无 U+FFFD 污染
+    assert "<img " in good.read_text(encoding="utf-8")
+    assert "乱码区/gbk.md" in stats["undecodable"]  # 跳过必须可见
+
+
+def test_manual_img_tag_does_not_block_conversion(env, capsys):
+    """R6-34：一处手写 <img> 不再令整文件其余 ![]() 永不转换——幂等由
+    "重跑无可转换引用（n==0）"保证，而不是文件级 <img 早退。"""
+    md = env["md"]
+    p = _write(md, "混用/页.md", '<img src="./images/old.png" alt="旧"/>\n\n新图 ![](./images/new.png)\n')
+    assert li.main([]) == 0
+    capsys.readouterr()
+    text = p.read_text(encoding="utf-8")
+    assert 'src="./images/new.png"' in text and 'loading="lazy"' in text

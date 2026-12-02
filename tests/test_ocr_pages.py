@@ -185,3 +185,16 @@ def test_pdf_change_during_ocr_is_not_marked_complete(fake_world, monkeypatch):
                          show=0, every=1)
     assert stats["fail"] == 1 and stats["ok"] == 0
     assert not op.is_complete_text("a.pdf", pdf, out_root)
+
+
+# ---------- 第六轮审查回归（候选 R6-27） ----------
+
+def test_parse_range_clamps_before_expand():
+    """R6-27：先展开后按 total 过滤——`--pages 1-1000000000` 物化 10 亿 int，OOM。
+    修复：先钳位到 [1, total] 再展开。"""
+    import time as _t
+    from mianjing_kb.ocr_pages import parse_range
+    t0 = _t.perf_counter()
+    assert parse_range("1-1000000000", 5) == [1, 2, 3, 4, 5]
+    assert parse_range("-3-4", 10) == [1, 2, 3, 4]
+    assert _t.perf_counter() - t0 < 1.0

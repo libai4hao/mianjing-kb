@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import os
 import sys
@@ -145,8 +146,10 @@ def convert(word, src: Path, force: bool = False) -> tuple[bool, str]:
 
 
 def _cleanup_tmp(src: Path) -> None:
-    """子进程被杀时，它的临时 docx 会留在源目录；父进程负责收尸。"""
-    for p in src.parent.glob(f".{src.stem}.tmp-*.docx"):
+    """子进程被杀时，它的临时 docx 会留在源目录；父进程负责收尸。
+
+    R6-35：stem 含 `[ ]` 等 glob 元字符时必须 escape，否则被当字符类，残留清不掉。"""
+    for p in src.parent.glob(glob.escape(f".{src.stem}.tmp-") + "*.docx"):
         try:
             p.unlink(missing_ok=True)
         except OSError:

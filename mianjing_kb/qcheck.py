@@ -34,12 +34,23 @@ from pathlib import Path
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mianjing_kb.kb import config  # noqa: E402
+from mianjing_kb.kb import config, db as kbdb  # noqa: E402
 from mianjing_kb.question_freq import normalize  # noqa: E402
 
 STATES = ("ok", "boundary_gap", "no_answer_source", "toc_noise")
 LABELS = ("pass", "partial", "fail")
 DEFAULT_QUOTAS = {"ok": 120, "boundary_gap": 40, "no_answer_source": 30, "toc_noise": 10}
+
+
+def _open_ro(db_path: str) -> sqlite3.Connection | None:
+    """R6-33：只读打开。缺库/坏库返回 None——可写 connect 会静默新建空库，把"路径拼错"
+    伪装成"0 题"。"""
+    try:
+        conn = sqlite3.connect(kbdb.ro_uri(Path(db_path)), uri=True)
+    except sqlite3.Error:
+        return None
+    conn.row_factory = sqlite3.Row
+    return conn
 
 
 def _rows(conn) -> list[dict]:
@@ -204,8 +215,11 @@ def main(argv=None) -> int:
 
     args = ap.parse_args(argv)
     if args.cmd == "make":
-        conn = sqlite3.connect(str(Path(args.db)))
-        conn.row_factory = sqlite3.Row
+        conn = _open_ro(args.db)
+        if conn is None:
+            print(json.dumps({"error": f"无法以只读方式打开 {args.db}（缺库？）"},
+                             ensure_ascii=False))
+            return 2
         rows = _rows(conn)
         payload = make_set(rows, n=args.n, seed=args.seed)
         if args.carry:
@@ -261,8 +275,11 @@ def main(argv=None) -> int:
 
     payload = json.loads(Path(args.set).read_text(encoding="utf-8"))
     if args.cmd == "render":
-        conn = sqlite3.connect(str(Path(args.db)))
-        conn.row_factory = sqlite3.Row
+        conn = _open_ro(args.db)
+        if conn is None:
+            print(json.dumps({"error": f"无法以只读方式打开 {args.db}（缺库？）"},
+                             ensure_ascii=False))
+            return 2
         md, detail = render(conn, payload["items"])
         out = Path(args.out)
         out.mkdir(parents=True, exist_ok=True)

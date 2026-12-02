@@ -234,3 +234,23 @@ def test_exists_not_zip_without_force_does_not_touch_source(tmp_path):
     assert dc.convert(word, src, force=False) == (False, "exists_not_zip")
     assert dst.read_bytes() == b"OLE2 not zip"
     assert list(tmp_path.glob("foo.docx.bad*")) == []
+
+
+# ---------- 第六轮审查回归（候选 R6-35） ----------
+
+def test_cleanup_tmp_handles_glob_metachar_stem(tmp_path):
+    """R6-35：glob 模式直接拼 stem——文件名含 [ ] 时字符类失真，残留 tmp 永远清不掉。"""
+    from mianjing_kb import doc_convert as dc
+    src = tmp_path / "报表[final].docx"
+    src.write_bytes(b"x")
+    leftover = tmp_path / ".报表[final].tmp-1234.docx"
+    leftover.write_bytes(b"y")
+    dc._cleanup_tmp(src)
+    assert not leftover.exists()
+
+
+def test_backfill_ps1_carries_utf8_bom():
+    """R6-45：PS 5.1 对无 BOM 的 UTF-8 中文脚本按 ANSI 码页解码，产生虚假语法错误。
+    scripts/ 下含中文的 .ps1 必须带 UTF-8 BOM（pilot5000.ps1 已有先例）。"""
+    ps1 = Path(__file__).resolve().parents[1] / "scripts" / "补录-doc转docx.ps1"
+    assert ps1.read_bytes().startswith(b"\xef\xbb\xbf"), f"{ps1.name} 缺少 UTF-8 BOM"

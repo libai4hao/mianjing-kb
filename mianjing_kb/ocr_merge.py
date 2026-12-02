@@ -86,9 +86,10 @@ def split_images(old_md: str) -> tuple[str, str]:
     idx = old_md.find(IMG_MARK)
     if idx < 0:
         return old_md, ""
-    # 配图段前面通常有 "---" 分隔线，一并保留
-    start = old_md.rfind("---", 0, idx)
-    start = start if start >= 0 else idx
+    # R6-26：只接受与「## 配图」紧邻（其间仅空白）的 "---" 分隔线，一并保留；
+    # 原 rfind("---", 0, idx) 会命中 frontmatter 的闭合 ---，把整段正文吞进配图段。
+    tail = old_md[:idx].rstrip()
+    start = len(tail) - 3 if tail.endswith("---") else idx
     return old_md[:start].rstrip() + "\n", old_md[start:].strip() + "\n"
 
 

@@ -29,6 +29,11 @@ from mianjing_kb.kb import status  # noqa: E402
 
 DEMO_SRC = REPO / "examples" / "demo_corpus"
 TOOLS = REPO / "mianjing_kb"
+DEMO_MARKER = ".kb-demo-work"
+
+
+class ForeignWorkDir(RuntimeError):
+    """--work 指向了非 demo 管辖的目录：拒绝清理覆盖，绝不删别人的 build/（R6-37）。"""
 
 
 def _run(step: str, args: list[str], env: dict) -> tuple[int, dict]:
@@ -51,10 +56,18 @@ def _run(step: str, args: list[str], env: dict) -> tuple[int, dict]:
 
 def prepare(work: Path) -> Path:
     corpus = work / "corpus"
+    build = work / "build"
+    # R6-37：只有「存在待清理对象」时才要求 demo 标记——全新空目录（默认临时目录）照常可用。
+    # `kb demo --work .` 指到仓库根会把生产 build/ 整个 rmtree，必须拒跑。
+    if (corpus.exists() or build.exists()) and not (work / DEMO_MARKER).is_file():
+        raise ForeignWorkDir(
+            f"{work} 已有 corpus/ 或 build/ 但缺少 {DEMO_MARKER} 标记，不是 demo 管辖的"
+            "工作目录，拒绝清理覆盖；请指定空目录或新建目录作为 --work")
+    work.mkdir(parents=True, exist_ok=True)
+    (work / DEMO_MARKER).write_text("mianjing_kb.demo\n", encoding="utf-8")
     if corpus.exists():
         shutil.rmtree(corpus)
     shutil.copytree(DEMO_SRC, corpus)
-    build = work / "build"
     if build.exists():                       # 复用 --work 时清掉上次的库与日志，保证结果可重复
         shutil.rmtree(build)
     build.mkdir(parents=True)
@@ -138,7 +151,11 @@ def main(argv=None) -> int:
     temp = not args.work
     work = Path(args.work) if args.work else Path(tempfile.mkdtemp(prefix="kb-demo-"))
     work.mkdir(parents=True, exist_ok=True)
-    res = run(work)
+    try:
+        res = run(work)
+    except ForeignWorkDir as ex:
+        print(json.dumps({"ok": False, "error": str(ex)}, ensure_ascii=False, indent=1))
+        return 2
     print(json.dumps({"ok": res["ok"], "gates": res.get("gates", {}),
                       "work": res["work"], "db": res["db"]}, ensure_ascii=False, indent=1))
     if temp and not args.keep:

@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import re
 import shutil
@@ -236,14 +237,21 @@ def convert(limit: int = 0, only_pdf: bool = False) -> None:
     ocr: list[dict] = []
     t0 = time.perf_counter()
     ok = fail = 0
+    from mianjing_kb.kb.atomic import atomic_write_text   # R6-24：断点文件必须原子落盘
     for i, e in enumerate(todo):
         # 转换前：目标 md 若已存在（同名件先写过），先按 hash 后缀改名收走，杜绝覆盖
         tgt = _target_md(e)
         if tgt.exists():
-            bak = tgt.with_name(f"{tgt.stem}__pre{tgt.suffix}")
+            # R6-23（2026-11-30 审核）：旧实现 bak.unlink() 会把上次崩溃留下的
+            # **唯一原件备份**删掉。已存在就顺延找不冲突落点，禁删旧备份。
+            n = 0
+            while True:
+                bak = tgt.with_name(f"{tgt.stem}__pre{n}{tgt.suffix}" if n
+                                    else f"{tgt.stem}__pre{tgt.suffix}")
+                if not bak.exists():
+                    break
+                n += 1
             try:
-                if bak.exists():
-                    bak.unlink()
                 tgt.rename(bak)
             except OSError:
                 pass
@@ -261,12 +269,17 @@ def convert(limit: int = 0, only_pdf: bool = False) -> None:
         else:
             fail += 1
             ocr.append({"rel": e["rel"], "file_name": e["title"], "why": rec.get("err")})
-        CONVERT_LOG.write_text(json.dumps(log, ensure_ascii=False, indent=1), encoding="utf-8")
+        # R6-24：每件截断重写 CONVERT_LOG，半途崩溃留截断 JSON，下次 json.loads 直接
+        # 让断点续跑瘫痪——atomic_write_text 先写临时件再原子改名。
+        atomic_write_text(CONVERT_LOG, json.dumps(log, ensure_ascii=False, indent=1),
+                          encoding="utf-8")
         print(f"[{i+1}/{len(todo)}] {'OK' if rec.get('ok') else 'FAIL'} {e['rel']} "
               f"{(rec.get('chars') or '')} {rec.get('err') or ''}", flush=True)
         if (i + 1) % 20 == 0:
-            OCR_LIST_FILE.write_text(json.dumps(ocr, ensure_ascii=False, indent=1), encoding="utf-8")
-    OCR_LIST_FILE.write_text(json.dumps(ocr, ensure_ascii=False, indent=1), encoding="utf-8")
+            atomic_write_text(OCR_LIST_FILE, json.dumps(ocr, ensure_ascii=False, indent=1),
+                              encoding="utf-8")
+    atomic_write_text(OCR_LIST_FILE, json.dumps(ocr, ensure_ascii=False, indent=1),
+                      encoding="utf-8")
     print(json.dumps({"ok": ok, "fail": fail, "ocr_needed": len(ocr),
                       "elapsed_sec": round(time.perf_counter() - t0, 1)}, ensure_ascii=False))
 
@@ -335,7 +348,8 @@ def merge_ocr() -> None:
                 continue
         else:
             # 无法归属（plan 无条目且源件已删）：同 stem 任何 md 已存在就不能区分，跳过
-            if any(MD_ROOT.rglob(f"{stem}*.md")):
+            # R6-35：stem 含 glob 元字符（[ ] ?）时模式失真，用 escape 后再判存在
+            if any(MD_ROOT.rglob(glob.escape(stem) + "*.md")):
                 skipped += 1
                 continue
             safe_stem = re.sub(r'[\\/:*?"<>|\r\n\t]', "_", stem).strip(" .")[:80]
