@@ -1,10 +1,31 @@
 # 工程变更日志（CHANGELOG）
 
-> 状态：现行 · 最后更新：2026-11-28 · 适用版本：v2-R3
+> 状态：现行 · 最后更新：2026-12-03 · 适用版本：v2-R3
 >
 > 只记**工程变更**（代码、门禁、依赖、文档结构），不记数据快照——题数、库大小会随重建漂移，
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
+
+## 2026-12-03
+
+- **全仓第六轮审查加固（新一轮 47 条，非 run-1 候选）**（`docs/63` §11）：
+  对 HEAD `3af0be2` 的独立全仓审查，P0×3 / P1×10 / P2×17 / P3×14 另 3 条文档口径，
+  按 6 批"先补红测试再修实现"全部处置，新增 56 条回归用例（4 个新测试文件 + 既有文件内 47 条）；
+  ruff 通过、全量 pytest 通过（1255 收集）、privacy_scan 0 命中（327 文件）。
+  - 门禁/隐私（R6-1/2/10/28/39）：staged 一律按 index blob 判定、超限不再静默跳过、
+    补扫 .jsonl/.csv、手机号/UNC 规则加固；`eval/answer_baseline_v1.jsonl` 命中 2 行清洗后保留。
+  - LLM 链路（R6-3/8/9/21/22/31/32）：run_review 失败计预算、llm_smoke 死循环、
+    answer_backfill 在线必配 --budget + 截断答案按 llm_error 可重试、探针复用拒重定向与限读。
+  - 核心管线（R6-4/5/11/12/14/15/16/43/44）：intake 后缀捷径与驳回件复活、safe_join 基准、
+    gate LIKE 转义、build_db DDL+灌数同事务、review_cli --list 只读、依赖清单补 pymupdf4llm/pypdf。
+  - 一致性（R6-6/7/13/17/18/19/20/41/42）：cluster md 见证、canonical known/别名、
+    retire 向量删除带 sqlite-vec 且 topic 走 recompute_canonical、reconcile 按目录+文件名、
+    migrate_norm 强制备份与冲突计数。
+  - 工具脚本（R6-23/24/25/26/27/33/34/35/37）：backfill 备份禁删与原子日志、lazy_images 严格解码、
+    ocr_merge 紧邻分隔线、parse_range 先钳位、qcheck 只读、demo 工作目录守卫。
+  - 口径收口（R6-29/30/36/38/40/45）：eval coverage 统一 chunk_v2、golden 空 recall exit 2、
+    status"答案状态"行名、config 显式环境变量 fail-fast、补录 ps1 加 UTF-8 BOM。
+  - 生产库与检索库未动；遗留跟进：语料原文样本入公开仓库的外泄策略待拍板（docs/63 §11.5）。
 
 ## 2026-11-28
 
