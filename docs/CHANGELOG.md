@@ -25,7 +25,8 @@
     ocr_merge 紧邻分隔线、parse_range 先钳位、qcheck 只读、demo 工作目录守卫。
   - 口径收口（R6-29/30/36/38/40/45）：eval coverage 统一 chunk_v2、golden 空 recall exit 2、
     status"答案状态"行名、config 显式环境变量 fail-fast、补录 ps1 加 UTF-8 BOM。
-  - 生产库与检索库未动；遗留跟进：语料原文样本入公开仓库的外泄策略待拍板（docs/63 §11.5）。
+  - 生产库与检索库未动；语料原文样本外泄策略已拍板"脱敏后保留"并落地：
+    answer_baseline_v1.jsonl 个人包名×3 中性化（docs/63 §11.5）。
   - 独立复审追补（R6-46/47，docs/63 §11.4b）：privacy_scan 暂存 blob 改按字节 +
     errors="replace" 解码，非法 UTF-8 不再炸穿 pre-commit；answer_backfill 在线端点
     价格缺失/为 0 拒跑（估不了费=封不了顶）。
