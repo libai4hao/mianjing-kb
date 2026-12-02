@@ -140,3 +140,15 @@ def test_grade_zero_gets_no_recall_credit(tmp_path):
     with pytest.raises(ValueError, match="重复"):
         R._relevance({"relevance": [{"q_key": "d1:q1", "grade": 1},
                                     {"q_key": "d2:q1", "grade": 2}]})
+
+
+def test_golden_unscorable_exits_error_not_zero(tmp_path, monkeypatch):
+    """R6-30：全部 golden 题都无相关项可记分（recall_at_5=None）时，旧口径
+    `or 0.0` 在默认 --min-recall 0 下把"无法评估"洗成 exit 0 假绿。必须报错退出。"""
+    dbf = tmp_path / "kb.sqlite"
+    dbf.write_bytes(b"")                      # 只要求存在，evaluate 被 patch
+    monkeypatch.setattr(R, "load_queries", lambda p: [{}])
+    monkeypatch.setattr(R, "evaluate_golden",
+                        lambda *a, **k: {"recall_at_5": None, "queries": 1, "details": []})
+    rc = R.main(["--db", str(dbf), "--golden", str(tmp_path / "g.yaml")])
+    assert rc != 0

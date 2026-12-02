@@ -12,9 +12,24 @@ import os
 from pathlib import Path
 
 # ---------- 路径 ----------
-CORPUS_ROOT = Path(os.environ.get("KB_CORPUS_ROOT", r"<CORPUS_ROOT>"))
-BUILD_DIR = Path(os.environ.get("KB_BUILD_DIR", str(CORPUS_ROOT / "21-面经数据库" / "build")))
-DB_PATH = Path(os.environ.get("KB_DB", str(BUILD_DIR / "kb.sqlite")))
+# R6-38：**显式设置**的环境变量必须有效——README 占位符字面量（含 < >）或相对路径
+# 会让全套工具静默地对着 cwd 干活，直到写出脏产物才暴露。fail-fast 优于假成功。
+# 未设置时保留占位默认（文档口径：工具打开即报路径不存在），不炸导入链。
+def _validated_env(name: str, default: str) -> Path:
+    raw = os.environ.get(name)
+    if raw is None:
+        raw = default
+    elif "<" in raw or ">" in raw:
+        raise RuntimeError(
+            f"{name} 仍是占位符字面量 {raw!r}：请设成真实语料根的绝对路径（见 README 环境变量一节）")
+    elif not Path(raw).is_absolute():
+        raise RuntimeError(f"{name} 必须是绝对路径，当前 {raw!r} 会随 cwd 漂移")
+    return Path(raw)
+
+
+CORPUS_ROOT = _validated_env("KB_CORPUS_ROOT", r"<CORPUS_ROOT>")
+BUILD_DIR = _validated_env("KB_BUILD_DIR", str(CORPUS_ROOT / "21-面经数据库" / "build"))
+DB_PATH = _validated_env("KB_DB", str(BUILD_DIR / "kb.sqlite"))
 
 # 语料树内、但不是"源文档"的目录（产物 / 工作区 / 索引），intake 一律跳过
 EXCLUDE_PREFIXES = (

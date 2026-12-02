@@ -211,7 +211,13 @@ def main(argv=None) -> int:
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
         print(json.dumps(res, ensure_ascii=False, indent=1))
-        score = res["recall_at_5"] or 0.0
+        score = res["recall_at_5"]
+        if score is None:
+            # R6-30：全部 golden 题都无可记分相关项（recall 为空）时旧口径 `or 0.0`
+            # 会在默认 --min-recall 0 下把"无法评估"洗成 exit 0 假绿。必须报错退出。
+            print(json.dumps({"error": "golden 集没有任何可记分题目（recall_at_5 为空），"
+                                       "评估无效"}, ensure_ascii=False))
+            return 2
         return 0 if score >= args.min_recall else 1
 
     res = evaluate(db, load_queries(Path(args.queries)), args.k, args.mode)

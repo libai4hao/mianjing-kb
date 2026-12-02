@@ -34,7 +34,7 @@ if __package__ in (None, ""):
 from mianjing_kb.kb import config  # noqa: E402
 from mianjing_kb.question_freq import (grams, hamming, jaccard, normalize,  # noqa: E402
                                        short_latin_conflict, simhash)
-from mianjing_kb.chunker import chunk, chunk_v2  # noqa: E402
+from mianjing_kb.chunker import chunk_v2  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 KINDS = ("normalize", "paraphrase", "hard_neg", "long_noise")
@@ -187,18 +187,18 @@ def md_stats(md_root: Path, limit: int = 0) -> dict:
             continue
         docs += 1
         total += len(text)
+        # R6-29：口径全链统一 chunk_v2（生产抽题形状）。原实现 coverage_micro/
+        # leftovers 用 v1 chunk() 的 blocks，与 coverage 分布 / 0 题判定的 v2
+        # 口径不一致，同一批 md 会报出两套 coverage。
         v2 = chunk_v2(text)
-        v1 = chunk(text)
         covs.append(v2["coverage"])
-        item_len = _merged_len([b["source_span"] for b in v1["blocks"]])
-        noise = _overlap_len([b["source_span"] for b in v1["blocks"]],
-                             [l["span"] for l in v1["leftovers"] if l["why"] != "未识别正文"])
-        deduct = _merged_len([l["span"] for l in v1["leftovers"] if l["why"] != "未识别正文"])
-        covered += item_len - noise
-        denom += max(1, len(text) - deduct)
+        item_iv = [it["span"] for it in v2["items"]]
+        ded_iv = [l["span"] for l in v2["leftovers"] if l["why"] != "未识别正文"]
+        covered += _merged_len(item_iv) - _overlap_len(item_iv, ded_iv)
+        denom += max(1, len(text) - _merged_len(ded_iv))
         if not v2["items"]:
             zero += 1
-        for l in v1["leftovers"]:
+        for l in v2["leftovers"]:
             if l["why"] == "未识别正文":
                 n = l["span"][1] - l["span"][0]
                 left_chars += n
@@ -317,7 +317,8 @@ def write_report(path: Path, meta: dict, base: dict, by_kind: dict, sweep_rows: 
     lines += ["", "## 7. 口径与局限", "",
               "- 这是**成对判定**指标，不是簇级 P/R：传递合并可能把多条边并成误簇，需整簇标注才能直接测。",
               "- `draft` 评测集由代码作者起草，未经逐条复核；复核前不要把阈值调参结果写进生产默认值。",
-              "- coverage 是 micro-average（Σ净覆盖 / Σ可计入长度）；单篇 coverage 分布另给 p10/p50/p90。",
+              "- coverage 是 micro-average（Σ净覆盖 / Σ可计入长度）；单篇 coverage 分布另给 p10/p50/p90。"
+              "两者同按 chunk_v2（生产抽题口径）计算，R6-29 前 micro 用的是 v1 形状。",
               "- leftovers 只统计 `why=未识别正文`（目录/页码/页眉等已被扣除，不计入缺口）。"]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")

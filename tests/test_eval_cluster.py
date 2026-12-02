@@ -190,3 +190,24 @@ def test_cli_refuses_placeholder_output_dir(tmp_path, monkeypatch):
     ])
     monkeypatch.setattr(ec.config, "BUILD_DIR", Path("<CORPUS_ROOT>") / "21-面经数据库" / "build")
     assert ec.main(["--pairs", str(p), "--skip-corpus"]) == 2
+
+
+def test_md_stats_uses_only_chunk_v2(tmp_path, monkeypatch):
+    """R6-29：md_stats 混口径——coverage_micro / leftovers 用 v1 chunk() 的
+    blocks 形状，coverage 分布与 0 题判定却用 chunk_v2。生产抽题是 v2，
+    两套形状会让同一批 md 报出两个 coverage。修复：md_stats 全链只走 chunk_v2。"""
+    from mianjing_kb import eval_cluster as ec
+
+    def boom(*a, **k):
+        raise AssertionError("md_stats 不得再调 v1 chunk()")
+
+    monkeypatch.setattr(ec, "chunk", boom, raising=False)
+    root = tmp_path / "md"
+    root.mkdir()
+    (root / "q.md").write_text(
+        "1. HashMap 的底层原理是什么？\n\n数组加链表加红黑树，扩容阈值 0.75，线程不安全。\n\n"
+        "2. ConcurrentHashMap 怎么保证并发安全？\n\nJDK8 用 CAS 加 synchronized 桶头，读基本无锁。\n",
+        encoding="utf-8")
+    s = ec.md_stats(root)
+    assert s["md_docs"] == 1 and s["docs_zero_items"] == 0
+    assert 0 < s["coverage_micro"] <= 1.0

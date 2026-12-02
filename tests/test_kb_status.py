@@ -175,3 +175,17 @@ def test_lock_summary_keeps_refresh_exclusive_file_visible(mini_env):
     item = ks._lock_summary(build)["refresh.lock"]
     assert item["state"] == "BLOCKING"
     assert item["raw"] == "12345"
+
+
+def test_answer_state_line_label_matches_content(mini_env):
+    """R6-36：by_answer_state 行标签误写"答案来源"——来源是下面补答/拒答行
+    （by_answer_source），名实不符。修复：状态行标签改"答案状态"，aux 行锚点同步。"""
+    build = mini_env
+    con = kbdb.connect(build / "kb.sqlite")
+    con.execute("UPDATE questions SET answer_state='ok', answer_source='llm' WHERE qid=1")
+    con.commit()
+    con.close()
+    text = ks.render_text(ks.collect())
+    assert "答案状态" in text
+    assert "答案来源" not in text
+    assert "补答 llm" in text

@@ -433,13 +433,15 @@ def render_text(data: dict) -> str:
     ]
     astate = qs.get("by_answer_state") or {}
     if astate:
+        # R6-36：这行内容是 answer_state，旧标签"答案来源"名实不符——
+        # 来源（llm/拒答）由下方 by_answer_source 行承担。
         i = next(i for i, x in enumerate(lines) if x == "[打标]")
         anchor = i - 1 if lines[i - 1] == "" else i
         lines.insert(anchor,
-                     "  答案来源 " + "  ".join(f"{k} {_fmt(v)}" for k, v in astate.items()))
+                     "  答案状态 " + "  ".join(f"{k} {_fmt(v)}" for k, v in astate.items()))
     aux = qs.get("by_answer_source") or {}
     if aux:
-        i = next(i for i, x in enumerate(lines) if x.startswith("  答案来源 ")
+        i = next(i for i, x in enumerate(lines) if x.startswith("  答案状态 ")
                  or x == "[打标]")
         parts = [f"补答 llm {_fmt(aux.get('llm', 0))}",
                  f"拒答 {_fmt(aux.get('llm_refused', 0))}"]
