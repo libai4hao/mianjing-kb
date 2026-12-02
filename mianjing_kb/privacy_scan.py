@@ -81,11 +81,17 @@ def list_files(staged: bool) -> list[str]:
 
 
 def _staged_text(rel: str) -> str | None:
-    """读暂存区 blob（而不是工作区文件）：改完又改回去也必须按将要提交的内容判。"""
-    try:
-        return _git("show", f":{rel}")
-    except RuntimeError:
+    """读暂存区 blob（而不是工作区文件）：改完又改回去也必须按将要提交的内容判。
+
+    R6-46：旧实现借 _git 的严格 UTF-8 解码，含非法字节的 blob 会让 UnicodeDecodeError
+    炸穿 pre-commit（报错不可读）。改为按字节取回、errors="replace" 解码——与工作区
+    路径同口径；U+FFFD 单字符替换，ASCII 密钥连段不会因此断开。
+    """
+    out = subprocess.run(["git", "-c", "core.quotepath=false", "show", f":{rel}"],
+                         cwd=REPO, capture_output=True)
+    if out.returncode != 0:
         return None
+    return out.stdout.decode("utf-8", "replace")
 
 
 def scan(files: list[str], *, staged: bool = False, stats: dict | None = None) -> list[dict]:

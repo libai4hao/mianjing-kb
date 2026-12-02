@@ -262,3 +262,17 @@ def test_error_log_carries_scrubbed_reason(conn, monkeypatch, tmp_path):
     assert rec["source"] == "llm_error"
     assert "ValueError" in rec.get("err", "")
     assert "sk-abcdefghijklmnop1234" not in rec.get("err", "")  # privacy-scan: allow 断言合成假 key 被脱敏
+
+
+def test_online_endpoint_zero_price_cannot_defeat_budget(conn, monkeypatch):
+    """R6-47：price 显式 (0,0) 时旧口径能过"--budget 必配"闸，但运行期
+    `price != (0,0)` 守卫让封顶永不生效（cost 恒 0）——在线端点价格缺失/
+    为 0 等于无法估费，必须拒跑而不是假封顶。"""
+    for price in ((0.0, 0.0), None):
+        cfg = {"model": "m", "local_endpoint": False}
+        if price is not None:
+            cfg["price"] = price
+        monkeypatch.setattr(ab.llm_client, "resolve_config", lambda c=cfg: c)
+        with pytest.raises(llm_client.ConfigError, match="价格"):
+            ab.main(["--db", str(tmp_file(conn)), "--apply", "--limit", "2",
+                     "--budget", "1"])

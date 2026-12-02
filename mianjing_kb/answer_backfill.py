@@ -13,8 +13,9 @@
 - 写回带状态守卫：只有"此刻仍为空答案"的行才更新，选题之后被别的工具（如 qsalvage 拆分）
   填上原文答案的题不会被模型答案覆盖。
 
-费用口径（第六轮审查 R6-9/22）：
-- 在线端点 `--apply` 必须配 `--budget`（元），否则拒跑；local 端点默认免费可不限；
+费用口径（第六轮审查 R6-9/22/47）：
+- 在线端点 `--apply` 必须配 `--budget`（元），否则拒跑；价格缺失/为 0 同样拒跑
+  （估不了费=封不了顶）；local 端点默认免费可不限；
 - 按 usage 累计 `est_cost_yuan`，超预算取消排队请求并停发；
 - `finish_reason=length` 的截断答案按 llm_error 处理，不写终态、下轮可重试。
 
@@ -256,10 +257,18 @@ def main(argv=None) -> int:
     write = bool(apply and not args.stats)
     if write:
         cfg = llm_client.resolve_config()
-        if not cfg.get("local_endpoint") and cfg.get("price") and not args.budget:
-            raise llm_client.ConfigError(
-                "在线端点写库补答必须设 --budget 上限（元）：全库空答案一次性补完"
-                "按现价可烧数十元。确认外发费用后再跑，如 --budget 2")
+        if not cfg.get("local_endpoint"):
+            price = cfg.get("price") or (0.0, 0.0)
+            if not any(isinstance(p, (int, float)) and p > 0 for p in price):
+                # R6-47：价格缺失/全 0 时旧口径要么不要求 --budget（缺键），要么要求了
+                # 也封顶不了（run 里 price!=(0,0) 守卫短路）——付费链路裸奔，必须拒跑。
+                raise llm_client.ConfigError(
+                    "在线端点价格配置缺失或为 0（LLM_PRICE）：无法估算费用，--budget 封顶形同虚设。"
+                    "请先配置真实每百万 token 单价，或改用 local 端点")
+            if not args.budget:
+                raise llm_client.ConfigError(
+                    "在线端点写库补答必须设 --budget 上限（元）：全库空答案一次性补完"
+                    "按现价可烧数十元。确认外发费用后再跑，如 --budget 2")
     lock = (lambda: wlock.write_lock("kb", tool="answer_backfill", build_dir=path.parent,
                                      wait_sec=30.0, target=path)) if write else None
     try:

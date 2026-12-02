@@ -117,3 +117,17 @@ def test_jsonl_and_csv_are_scanned(tmp_path, monkeypatch):
     assert [h["rule"] for h in hits] == ["secret"]
     hits = _hits(tmp_path, monkeypatch, "b.csv", "x,D:\\tmp\\y\n")  # privacy-scan: allow 合成测试数据
     assert [h["rule"] for h in hits] == ["abs_path"]
+
+
+def test_staged_text_survives_invalid_utf8_blob(monkeypatch):
+    """R6-46：暂存 blob 含非法 UTF-8 字节时，旧实现严格解码直接 UnicodeDecodeError
+    炸穿 pre-commit。修复后按 errors="replace" 解码（与工作区路径同口径），
+    ASCII 密钥连段不因此断开，照常命中。"""
+    raw = (b'KEY = "sk-' + b"d" * 24 + b'"\n'
+           + "注释里带非UTF8字节 ".encode("utf-8") + b"\xb4\xda\xce\xf1\n")  # privacy-scan: allow 合成测试数据
+    class R:
+        returncode, stdout, stderr = 0, raw, b""
+    monkeypatch.setattr(ps.subprocess, "run", lambda cmd, **kw: R())
+    text = ps._staged_text("x.py")
+    assert text and "sk-" in text and "\ufffd" in text
+    assert [h["rule"] for h in ps.scan(["x.py"], staged=True)] == ["secret"]
