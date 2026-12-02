@@ -920,12 +920,19 @@ def review_one(cfg: dict, row: dict) -> dict:
             f"difficulty={row['difficulty']} tags={row['tags']}")
     clean, _ = redact(text)
     r = chat_json(cfg, system, clean, max_tokens=160)
+    usage = {"prompt_tokens": r.get("prompt_tokens") or 0,
+             "completion_tokens": r.get("completion_tokens") or 0,
+             "tokens": r.get("tokens") or 0}
     obj = r.get("obj")
     if obj is None:
-        raise RuntimeError(f"JSON 解析失败: {str(r.get('raw'))[:80]}")
+        err = RuntimeError(f"JSON 解析失败: {str(r.get('raw'))[:80]}")
+        err.usage = usage
+        raise err
     verdict = str(obj.get("verdict") or "").strip().lower()
     if verdict not in ("agree", "disagree"):
-        raise RuntimeError(f"verdict 非法: {verdict!r}")
+        err = RuntimeError(f"verdict 非法: {verdict!r}")
+        err.usage = usage
+        raise err
     return {"verdict": verdict,
             "suggestion": {"topic": obj.get("topic"), "qtype": obj.get("qtype"),
                            "difficulty": obj.get("difficulty")},
@@ -979,6 +986,14 @@ def run_review(cfg, conn, *, limit: int = 0, budget: float = 10.0,
                 pending.pop(fut, None)
                 row, res, exc = fut.result()
                 if exc is not None:
+                    # 解析失败/非法 verdict 的调用照样计费（R6-3）：不带账 = --budget 假封顶
+                    usage = getattr(exc, "usage", None) or {}
+                    in_total += int(usage.get("prompt_tokens") or 0)
+                    out_total += int(usage.get("completion_tokens") or 0)
+                    if usage and budget:
+                        cost = (in_total * cfg["price"][0] + out_total * cfg["price"][1]) / 1e6
+                        if cost > budget:
+                            budget_exceeded = True
                     failed.append({"qid": row["qid"],
                                    "err": f"{type(exc).__name__}: {str(exc)[:160]}",
                                    "at": datetime.now().strftime(NOW_FMT)})

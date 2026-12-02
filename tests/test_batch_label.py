@@ -851,6 +851,52 @@ def test_review_budget_stops_and_consumes_inflight(mini_db, monkeypatch, tmp_pat
     assert out["all_submitted_results_consumed"] is True
     assert mini_db.execute("SELECT COUNT(*) FROM labels_staging WHERE review_state='agree'").fetchone()[0] == 2
 
+
+# ---------- 第六轮审查回归（候选 R6-3：#37 的 review 分支残留） ----------
+
+def test_review_one_parse_failure_carries_usage(monkeypatch):
+    """复核解析失败的调用同样烧了 token：异常必须携带 usage 供 run_review 计预算。"""
+    monkeypatch.setattr(bl, "topic_vocab", lambda *a, **k: ())
+    monkeypatch.setattr(bl, "chat_json", lambda cfg, s, u, **k: {
+        "obj": None, "raw": "散文", "prompt_tokens": 7, "completion_tokens": 3,
+        "tokens": 10, "latency_ms": 1})
+    row = {"qid": 1, "q_text": "题", "a_text": "答", "topic": "JVM",
+           "qtype": "八股", "difficulty": 2, "tags": "[]"}
+    with pytest.raises(RuntimeError) as ei:
+        bl.review_one(CFG, row)
+    assert ei.value.usage["prompt_tokens"] == 7
+
+
+def test_review_one_bad_verdict_carries_usage(monkeypatch):
+    monkeypatch.setattr(bl, "topic_vocab", lambda *a, **k: ())
+    monkeypatch.setattr(bl, "chat_json", lambda cfg, s, u, **k: {
+        "obj": {"verdict": "maybe"}, "raw": "", "prompt_tokens": 9,
+        "completion_tokens": 4, "tokens": 13, "latency_ms": 1})
+    row = {"qid": 1, "q_text": "题", "a_text": "答", "topic": "JVM",
+           "qtype": "八股", "difficulty": 2, "tags": "[]"}
+    with pytest.raises(RuntimeError) as ei:
+        bl.review_one(CFG, row)
+    assert ei.value.usage["tokens"] == 13
+
+
+def test_run_review_failed_call_tokens_count_toward_budget(mini_db, monkeypatch, tmp_path):
+    """全失败场景下 --budget 必须还能封顶：否则 review_targets 会逐条烧钱外发。"""
+    for qid in (1, 2, 3, 4):
+        _stage(mini_db, qid, "玄学")
+    mini_db.commit()
+    cfg = {**CFG, "concurrency": 1, "price": (1000.0, 1000.0)}
+
+    def fake_review(cfg_arg, row):
+        err = RuntimeError("JSON 解析失败")
+        err.usage = {"prompt_tokens": 100, "completion_tokens": 50, "tokens": 150}
+        raise err
+
+    monkeypatch.setattr(bl, "review_one", fake_review)
+    out = bl.run_review(cfg, mini_db, budget=0.1, failed_path=tmp_path / "rf.jsonl")
+    assert out["budget_exceeded"] is True
+    assert out["submitted"] < 4          # 失败记账后预算应触发停发
+    assert out["est_cost_yuan"] > 0      # 失败调用的 token 必须进费用口径
+
 def test_merge_holds_disagree_rows(mini_db, monkeypatch, tmp_path):
     """R3：merge 不落库不删 disagree 分歧行（n_review_hold 输出），终审后放行。"""
     monkeypatch.setattr(bl, "label_one", _fake_label())

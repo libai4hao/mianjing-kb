@@ -132,14 +132,18 @@ def scrub(text: str, key: str) -> str:
 
 # ---------------- 网络层（单测里被 monkeypatch 掉） ----------------
 def post(url: str, payload: dict | None, key: str, timeout: float = 30.0) -> tuple[int, dict]:
+    # 复用 llm_client 的加固出口：禁自动跟随 3xx（重定向=换出口，key 会被带过去）、
+    # 响应体封顶读取（R6-21）。探针打的是任意 provider，不能比正式链路更裸。
+    from mianjing_kb import llm_client
     data = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="GET" if payload is None else "POST")
     req.add_header("Content-Type", "application/json")
     if key:
         req.add_header("Authorization", f"Bearer {key}")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8", "replace") or "{}")
+        with llm_client._OPENER.open(req, timeout=timeout) as resp:
+            body = llm_client._read_capped(resp).decode("utf-8", "replace")
+            return getattr(resp, "status", None) or resp.getcode(), json.loads(body or "{}")
     except urllib.error.HTTPError as e:
         # 错误体先脱敏再解析，避免 key/cookie 这类回显被原样打印到终端
         body = scrub(e.read().decode("utf-8", "replace"), key)

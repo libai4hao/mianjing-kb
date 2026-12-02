@@ -16,8 +16,9 @@
     LLM_THINKING     思考模式 enabled|disabled（缺省不传；V4 系列结构化输出需 disabled）
     LLM_RPM          全局请求/分钟上限（正整数；缺省不限。网关限流时设 5 等低值）
 
-降级策略（docs/15 §3.4）：429/5xx/超时 → 指数退避重试 3 次；单题 3 次失败由
-batch_label 落 failed.jsonl 不阻塞整批。JSON 解析失败 → 重试时强化"只输出 JSON"。
+降级策略（docs/15 §3.4）：429/5xx/超时/网络 → 指数退避重试 3 次；单题 3 次失败由
+batch_label 落 failed.jsonl 不阻塞整批。JSON 解析失败由 chat_json 这一层重试并
+强化"只输出 JSON"（chat 本身不解析 JSON）。
 
 用法：
     from mianjing_kb.llm_client import resolve_config, chat_json
@@ -497,11 +498,13 @@ def chat(cfg: dict, system: str, user: str, *, json_mode: bool = False,
          max_tokens: int = 128, temperature: float = 0.1,
          retries: int = 3, sleep: float = 1.0) -> dict:
     """一次对话（含重试退避）。返回 {text, latency_ms, tokens, prompt_tokens,
-    completion_tokens}（F5：in/out 拆分，tokens 为两者合计）；重试耗尽抛 RuntimeError。
-    cfg["num_ctx"] 设置时 payload 透传 options.num_ctx（Ollama 上下文窗口，R4）。
+    completion_tokens[, finish_reason]}（F5：in/out 拆分，tokens 为两者合计；
+    finish_reason="length" 表示答案被 max_tokens 截断，调用方需自行判定可信度）；
+    重试耗尽抛 RuntimeError。cfg["num_ctx"] 设置时 payload 透传 options.num_ctx
+    （Ollama 上下文窗口，R4）。
 
-    降级链：429/5xx/超时/网络 → 指数退避重试；JSON 模式下解析失败也重试
-    （第二次起在 system 末尾强化"只输出严格 JSON，不要任何其他文字"）。
+    降级链：429/5xx/超时/网络 → 指数退避重试。"解析失败换强化 prompt 重试"发生在
+    chat_json 层，本函数不解析 JSON。
     """
     remote = not is_local_endpoint(cfg["base"])
     if remote and not cfg.get("allow_content_upload", False):
@@ -547,16 +550,22 @@ def chat(cfg: dict, system: str, user: str, *, json_mode: bool = False,
         st, resp = _post(cfg, payload)
         latency = round((time.perf_counter() - t0) * 1000)
         if st == 200:
+            finish = None
             try:
-                text = resp["choices"][0]["message"]["content"] or ""
+                ch0 = resp["choices"][0]
+                text = ch0["message"]["content"] or ""
+                finish = ch0.get("finish_reason")
             except (KeyError, IndexError, TypeError):
                 text = ""
             text = strip_think(text)  # 思考链兜底剥离（线性，#45）
             u = resp.get("usage") or {}
-            return {"text": text, "latency_ms": latency,
-                    "prompt_tokens": int(u.get("prompt_tokens") or 0),
-                    "completion_tokens": int(u.get("completion_tokens") or 0),
-                    "tokens": int(u.get("prompt_tokens") or 0) + int(u.get("completion_tokens") or 0)}
+            out = {"text": text, "latency_ms": latency,
+                   "prompt_tokens": int(u.get("prompt_tokens") or 0),
+                   "completion_tokens": int(u.get("completion_tokens") or 0),
+                   "tokens": int(u.get("prompt_tokens") or 0) + int(u.get("completion_tokens") or 0)}
+            if finish:
+                out["finish_reason"] = finish
+            return out
         last_err = scrub_secret(
             f"status={st} {str(resp.get('error') or resp)[:160]}", cfg)
         if st and st not in (429, 500, 502, 503, 504) and st != 0:

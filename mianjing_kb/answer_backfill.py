@@ -13,8 +13,14 @@
 - 写回带状态守卫：只有"此刻仍为空答案"的行才更新，选题之后被别的工具（如 qsalvage 拆分）
   填上原文答案的题不会被模型答案覆盖。
 
+费用口径（第六轮审查 R6-9/22）：
+- 在线端点 `--apply` 必须配 `--budget`（元），否则拒跑；local 端点默认免费可不限；
+- 按 usage 累计 `est_cost_yuan`，超预算取消排队请求并停发；
+- `finish_reason=length` 的截断答案按 llm_error 处理，不写终态、下轮可重试。
+
     python -m mianjing_kb.answer_backfill --stats
     python -m mianjing_kb.answer_backfill --limit 300 --concurrency 4 --apply
+    python -m mianjing_kb.answer_backfill --apply --budget 2            # 在线端点必带
 """
 from __future__ import annotations
 
@@ -22,6 +28,7 @@ import argparse
 import json
 import sys
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import datetime
@@ -84,29 +91,54 @@ def stats(conn) -> dict:
     return {"empty_by_source": by, "todo": left}
 
 
-def _ask(cfg, q_text: str) -> tuple[str, str]:
-    """返回 (答案文本, source)；拒答/失败给空文本 + 对应 source。"""
+def _ask(cfg, q_text: str) -> tuple[str, str, dict, str]:
+    """返回 (答案文本, source, usage, err)；拒答/截断/失败都给空文本 + 对应 source。
+
+    finish_reason="length" 的半截答案按不可信处理（R6-22）：llm_error 不落库、
+    不写终态标记，下一轮仍可重试。max_tokens 抬到 400：默认 128 token 装不下
+    SYSTEM 要求的 150 字中文答案，会把正常回答截成"可信外观"的残句。
+    """
+    usage = {"prompt_tokens": 0, "completion_tokens": 0}
     try:
-        r = llm_client.chat(cfg, SYSTEM, q_text)
+        r = llm_client.chat(cfg, SYSTEM, q_text, max_tokens=400)
+        usage = {"prompt_tokens": int(r.get("prompt_tokens") or 0),
+                 "completion_tokens": int(r.get("completion_tokens") or 0)}
         text = (r.get("text") or "").strip()
-    except Exception:  # noqa: BLE001 —— 单条失败不拖垮整批
-        return "", "llm_error"
+    except Exception as ex:  # noqa: BLE001 —— 单条失败不拖垮整批
+        return "", "llm_error", usage, llm_client.scrub_secret(
+            f"{type(ex).__name__}: {ex}", cfg)[:160]
     if not text:
-        return "", "llm_error"
+        return "", "llm_error", usage, "empty_text"
+    if r.get("finish_reason") == "length":
+        return "", "llm_error", usage, "truncated(finish_reason=length)"
     if text.upper().startswith("NO_ANSWER"):
-        return "", REFUSED
-    return text, "llm"
+        return "", REFUSED, usage, ""
+    return text, "llm", usage, ""
 
 
 def run(conn, qids: list[tuple], *, concurrency: int = 2, dry_run: bool = False,
-        out_dir: Path | None = None, lock=None, lock_held: bool = False) -> dict:
-    """lock 是写锁上下文工厂；lock_held 表示调用方已持锁，不能重复获取。"""
+        out_dir: Path | None = None, lock=None, lock_held: bool = False,
+        budget: float = 0.0) -> dict:
+    """lock 是写锁上下文工厂；lock_held 表示调用方已持锁，不能重复获取。
+
+    budget>0 且 provider 配了单价时：按 usage 累计费用，超限后取消排队中的请求、
+    不再提交新请求（R6-9）。提交是"补一个、收一个"，不是先全量铺开——一次性
+    submit 会让 cancel 永远来不及。
+    """
     cfg = llm_client.resolve_config()
+    price = cfg.get("price") or (0.0, 0.0)
     todo = [(q, t) for q, t in qids if len((t or "").strip()) >= MIN_Q_CHARS]
     skipped_short = len(qids) - len(todo)
     stats_out = {"todo": len(qids), "skipped_short": skipped_short, "answered": 0,
                  "refused": 0, "error": 0, "written": 0, "guard_skipped": 0,
+                 "prompt_tokens": 0, "completion_tokens": 0, "est_cost_yuan": 0.0,
+                 "budget_stopped": 0,
                  "elapsed_sec": 0, "model": cfg.get("model")}
+
+    def cost_now() -> float:
+        return (stats_out["prompt_tokens"] * price[0]
+                + stats_out["completion_tokens"] * price[1]) / 1e6
+
     t0 = time.time()
     log = []
     pending: list[tuple] = []
@@ -132,11 +164,20 @@ def run(conn, qids: list[tuple], *, concurrency: int = 2, dry_run: bool = False,
                     entry["write_status"] = "stale_target"
         pending.clear()
 
-    with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
-        futures = {q: pool.submit(_ask, cfg, t) for q, t in todo}
-        for i, (q, q_text) in enumerate(todo, 1):
-            text, src = futures[q].result()
+    workers = max(1, concurrency)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        it = iter(todo)
+        futures_q: deque = deque()
+        stopped = False
+
+        def handle(q, q_text, fut) -> None:
+            text, src, usage, err = fut.result()
+            stats_out["prompt_tokens"] += usage["prompt_tokens"]
+            stats_out["completion_tokens"] += usage["completion_tokens"]
             entry = {"qid": q, "source": src, "chars": len(text)}
+            if err:
+                entry["err"] = err
             log.append(entry)
             if src in (REFUSED, "llm"):
                 if dry_run:
@@ -150,10 +191,33 @@ def run(conn, qids: list[tuple], *, concurrency: int = 2, dry_run: bool = False,
                         flush()
             else:
                 stats_out["error"] += 1
-            if i % 200 == 0:
-                print(json.dumps({"done": i, "of": len(todo), **{k: stats_out[k] for k in
+
+        done = 0
+        while True:
+            while not stopped and len(futures_q) < workers:
+                nxt = next(it, None)
+                if nxt is None:
+                    break
+                futures_q.append((nxt[0], nxt[1], pool.submit(_ask, cfg, nxt[1])))
+            if not futures_q:
+                break
+            q, q_text, fut = futures_q.popleft()
+            handle(q, q_text, fut)
+            done += 1
+            if budget and price != (0.0, 0.0) and cost_now() > budget and not stopped:
+                stopped = True
+                rest, futures_q = list(futures_q), deque()
+                for q2, t2, f2 in rest:
+                    if f2.cancel():
+                        stats_out["budget_stopped"] += 1
+                    else:            # 已开跑：照常收口记账，不能假装没发生
+                        handle(q2, t2, f2)
+                stats_out["budget_stopped"] += sum(1 for _ in it)
+            if done % 200 == 0:
+                print(json.dumps({"done": done, "of": len(todo), **{k: stats_out[k] for k in
                                   ("answered", "refused", "error")}}, ensure_ascii=False))
     flush()
+    stats_out["est_cost_yuan"] = round(cost_now(), 4)
     stats_out["elapsed_sec"] = round(time.time() - t0, 1)
     stats_out["per_q_sec"] = round(stats_out["elapsed_sec"] / max(1, len(todo)), 2)
     if out_dir:
@@ -177,14 +241,25 @@ def main(argv=None) -> int:
     ap.add_argument("--state", action="append", default=None,
                     help="只补这些 answer_state（默认 boundary_gap/no_answer_source/ok）")
     ap.add_argument("--out", default="", help="日志目录（默认 <build>/answer-backfill）")
+    ap.add_argument("--budget", type=float, default=0.0,
+                    help="写库补答的人民币费用上限（0=不限，仅 local 端点适用）；"
+                         "超限取消排队请求并停发")
     args = ap.parse_args(argv)
     if args.limit is not None and args.limit < 0:
         # SQL 的 LIMIT -1 等于不限制：--limit -1 会把"预览"变成全量调用（ISSUE-07 同类）
         ap.error("--limit 必须大于等于 0（0 表示不限制）")
+    if args.budget < 0:
+        ap.error("--budget 必须大于等于 0（0 表示不限制）")
     apply = bool(args.apply)
     limit = args.limit if args.limit is not None else (0 if apply else DRY_RUN_LIMIT)
     path = Path(args.db)
     write = bool(apply and not args.stats)
+    if write:
+        cfg = llm_client.resolve_config()
+        if not cfg.get("local_endpoint") and cfg.get("price") and not args.budget:
+            raise llm_client.ConfigError(
+                "在线端点写库补答必须设 --budget 上限（元）：全库空答案一次性补完"
+                "按现价可烧数十元。确认外发费用后再跑，如 --budget 2")
     lock = (lambda: wlock.write_lock("kb", tool="answer_backfill", build_dir=path.parent,
                                      wait_sec=30.0, target=path)) if write else None
     try:
@@ -203,7 +278,7 @@ def main(argv=None) -> int:
                     return 0
                 out = Path(args.out or (path.parent / "answer-backfill"))
                 res = run(conn, targets, concurrency=args.concurrency, dry_run=not write,
-                          out_dir=out, lock=lock, lock_held=write)
+                          out_dir=out, lock=lock, lock_held=write, budget=args.budget)
                 print(json.dumps(res, ensure_ascii=False))
                 return 0
             finally:

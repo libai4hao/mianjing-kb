@@ -184,3 +184,66 @@ def test_main_masks_key_in_printed_json(monkeypatch, capsys):
     assert "sk-secret-123" not in out
     assert "***" in out
 
+
+# ---------- 7. 网络出口加固（候选 R6-21） ----------
+
+def test_post_uses_hardened_opener(monkeypatch):
+    """R6-21：探针必须复用 llm_client._OPENER（禁 file:// 等协议、防 redirect）并走
+    _read_capped 封顶读取，而不是裸 urlopen。"""
+    import io
+    import json as _json
+    import urllib.error
+    import urllib.request
+
+    from mianjing_kb import llm_client
+
+    def no_bare_urlopen(*a, **k):
+        raise AssertionError("probe 不应再走裸 urlopen（未经 _OPENER 协议/重定向加固）")
+
+    monkeypatch.setattr(urllib.request, "urlopen", no_bare_urlopen)
+
+    class FakeResp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n=-1):
+            if not hasattr(self, "_stream"):
+                self._stream = io.BytesIO(b'{"ok": 1}')
+            return self._stream.read(n)
+
+    seen = []
+
+    def fake_urlopen(req, timeout=None, **kw):
+        seen.append((req.full_url, timeout))
+        return FakeResp()
+
+    def boom(*a, **k):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(llm_client._OPENER, "open", fake_urlopen)
+    st, resp = pp.post("https://api.example.com/v1/chat/completions", {"a": 1}, "sk-k1", timeout=3.0)
+    assert st == 200 and resp == {"ok": 1}
+    assert seen and seen[0][0].startswith("https://") and seen[0][1] == 3.0
+
+    monkeypatch.setattr(llm_client._OPENER, "open", boom)
+    st, resp = pp.post("https://api.example.com", {}, "k")
+    assert st == 0 and resp["error"].startswith("URLError")
+
+    # 密钥出现在 URL 或 payload 里都不能外泄（_OPENER.reset 会换掉旧 opener，这里直接验请求头）
+    captured = {}
+
+    def capture(req, timeout=None, **kw):
+        captured["hdr"] = req.get_header("Authorization")
+        captured["body"] = req.data
+        return FakeResp()
+
+    monkeypatch.setattr(llm_client._OPENER, "open", capture)
+    pp.post("https://api.example.com", {"q": "hello"}, "sk-secret-9")
+    assert captured["hdr"] == "Bearer sk-secret-9"
+    assert _json.loads(captured["body"])["q"] == "hello"
+

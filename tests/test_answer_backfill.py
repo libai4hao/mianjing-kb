@@ -1,9 +1,13 @@
 # -*- coding: utf-8 -*-
 """补答题（迁移 019）：目标筛选、写回留痕、拒答/失败分流。"""
+import json
+import time
+
 import pytest
 from pathlib import Path
 
 from mianjing_kb import answer_backfill as ab
+from mianjing_kb import llm_client
 from mianjing_kb.kb import config, db, wlock
 
 
@@ -33,7 +37,7 @@ def test_pick_targets_skips_toc_noise_answered_and_marked(conn):
 
 
 def test_run_writes_answer_with_provenance(conn, monkeypatch):
-    def fake_chat(cfg, system, user):
+    def fake_chat(cfg, system, user, **kw):
         if "Redis" in user:
             return {"text": "NO_ANSWER"}
         return {"text": "类加载分五个阶段。"}
@@ -197,3 +201,64 @@ def test_read_only_modes_do_not_acquire_write_lock(conn, monkeypatch, extra):
 
     monkeypatch.setattr(ab.wlock, "write_lock", forbidden)
     assert ab.main(["--db", str(tmp_file(conn)), *extra]) == 0
+
+
+# ---------- 第六轮审查回归（候选 R6-9/22/32） ----------
+
+def test_truncated_answer_is_error_not_authoritative(conn, monkeypatch):
+    """R6-22：finish_reason=length 的半截答案不得以 answer_source='llm' 落库；
+    _ask 必须显式抬高 max_tokens（默认 128 装不下 SYSTEM 要求的 150 字）。"""
+    seen = {}
+
+    def fake_chat(cfg, system, user, **kw):
+        seen.update(kw)
+        return {"text": "半截答案被截", "finish_reason": "length",
+                "prompt_tokens": 90, "completion_tokens": 128}
+
+    monkeypatch.setattr(ab.llm_client, "chat", fake_chat)
+    res = ab.run(conn, [(1, "什么是 JVM 类加载？")], concurrency=1)
+    assert res["answered"] == 0 and res["error"] >= 1
+    assert seen.get("max_tokens", 0) >= 300
+    row = conn.execute("SELECT a_text, answer_source FROM questions WHERE qid=1").fetchone()
+    assert row["a_text"] == "" and (row["answer_source"] or "") == ""
+
+
+def test_run_tracks_usage_and_stops_on_budget(conn, monkeypatch):
+    """R6-9：付费链路要有 token/费用口径，超预算后不再提交新请求。"""
+    calls = []
+
+    def fake_chat(cfg, system, user, **kw):
+        calls.append(user)
+        time.sleep(0.02)
+        return {"text": "答案正文", "prompt_tokens": 500, "completion_tokens": 200}
+
+    monkeypatch.setattr(ab.llm_client, "chat", fake_chat)
+    monkeypatch.setattr(ab.llm_client, "resolve_config",
+                        lambda: {"model": "m", "price": (1000.0, 1000.0),
+                                 "local_endpoint": True, "base": "http://x"})
+    res = ab.run(conn, [(i, f"请详解 JVM 内存模型区域{i}") for i in range(1, 6)],
+                 concurrency=1, budget=0.0005)   # 单题 (500+200)tok×1000¥/M = 0.0007 > 预算
+    assert res["prompt_tokens"] >= 500 and res["est_cost_yuan"] > 0
+    assert len(calls) < 5 and res["budget_stopped"] >= 1   # 取消未开跑的排队请求
+
+
+def test_online_endpoint_requires_budget(conn, monkeypatch):
+    """R6-9：在线端点写库补答无 --budget 直接拒跑（整库补答可烧数十元，默认应安全）。"""
+    monkeypatch.setattr(ab.llm_client, "resolve_config",
+                        lambda: {"model": "m", "price": (1.0, 4.0),
+                                 "local_endpoint": False})
+    with pytest.raises(llm_client.ConfigError, match="budget"):
+        ab.main(["--db", str(tmp_file(conn)), "--apply", "--limit", "2"])
+
+
+def test_error_log_carries_scrubbed_reason(conn, monkeypatch, tmp_path):
+    """R6-32：吞错也要留诊断——失败原因（脱敏后）进 backfill-log。"""
+    def boom(cfg, system, user, **kw):
+        raise ValueError("status=401 invalid api_key='sk-abcdefghijklmnop1234'")  # privacy-scan: allow 合成假 key，非真实凭据
+
+    monkeypatch.setattr(ab.llm_client, "chat", boom)
+    ab.run(conn, [(1, "什么是 JVM 类加载？")], concurrency=1, out_dir=tmp_path / "ob")
+    rec = json.loads((tmp_path / "ob" / "backfill-log.jsonl").read_text(encoding="utf-8"))
+    assert rec["source"] == "llm_error"
+    assert "ValueError" in rec.get("err", "")
+    assert "sk-abcdefghijklmnop1234" not in rec.get("err", "")  # privacy-scan: allow 断言合成假 key 被脱敏

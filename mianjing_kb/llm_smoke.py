@@ -58,8 +58,8 @@ def chat(model: str, prompt: str, timeout: float = 300.0) -> tuple[str, float]:
     return _strip_think(text), latency
 
 
-def sample_questions(n: int, seed: int = 42) -> list[dict]:
-    con = _con(OUT_DB)
+def sample_questions(n: int, seed: int = 42, db_path=None) -> list[dict]:
+    con = _con(Path(db_path) if db_path else OUT_DB)
     rows = con.execute(
         "SELECT q.qid, q.q_text, q.a_text, q.qtype FROM questions q "
         "WHERE q.conf='high' AND length(q.a_text)>100 AND q.a_text NOT LIKE '%```%' "
@@ -73,10 +73,15 @@ def sample_questions(n: int, seed: int = 42) -> list[dict]:
     for qt in QTYPES:
         pool = by_type.get(qt, [])
         picked += rng.sample(pool, min(len(pool), max(1, n // 5)))
-    while len(picked) < n and rows:
-        cand = rng.choice(rows)
-        if cand["qid"] not in {p["qid"] for p in picked}:
-            picked.append(dict(cand))
+    # 补齐到 n：候选不足就返回已有（R6-8：旧版 while+random.choice 在候选耗尽后原地打转，
+    # --n 大于库存时进程永挂）。顺序遍历天然终止。
+    have = {p["qid"] for p in picked}
+    for r in rows:
+        if len(picked) >= n:
+            break
+        if r["qid"] not in have:
+            picked.append(dict(r))
+            have.add(r["qid"])
     con.close()
     return picked[:n]
 

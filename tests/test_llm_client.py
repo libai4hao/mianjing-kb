@@ -299,6 +299,19 @@ def test_chat_returns_split_token_counts(monkeypatch):
     assert r["tokens"] == 460
 
 
+def test_chat_surfaces_finish_reason(monkeypatch):
+    """R6-22：truncated 是"答案不可信"的信号，chat 必须透传 finish_reason 供下游判定。"""
+    from mianjing_kb import llm_client as lc
+    fake, _ = _fake_post_factory([
+        (200, {"choices": [{"message": {"content": "半截答案"}, "finish_reason": "length"}],
+               "usage": {"prompt_tokens": 90, "completion_tokens": 128}}),
+    ])
+    monkeypatch.setattr(lc, "_post", fake)
+    cfg = resolve_config(env={"LLM_PROVIDER": "online", "LLM_KEY": "k", "LLM_ALLOW_CONTENT_UPLOAD": "1"})
+    r = chat(cfg, "s", "u", retries=1, sleep=0)
+    assert r.get("finish_reason") == "length"
+
+
 def test_chat_fast_fail_on_401(monkeypatch):
     from mianjing_kb import llm_client as lc
     fake, calls = _fake_post_factory([(401, {"error": "bad key"})])
