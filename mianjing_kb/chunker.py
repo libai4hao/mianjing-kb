@@ -783,6 +783,17 @@ def _is_strong_qline(s: str) -> bool:
     return bool(RE_QEND.search(s) and RE_STRONG_QSTART.match(s))
 
 
+def _is_wrapped_tail(inner: str) -> bool:
+    """硬换行残句：句号出现在疑问词之前，说明行首是上一句的尾巴，不是独立问句。
+
+    PDF 转出的 md 每行都是独立段落，prev_blank 恒为真，不拦就会把答案正文提成题
+    （实测全量 43 条，全是残句）。问号收尾的行不拦：`5。为什么主方法必须是静态的？`
+    是 `N。` 编号真题。
+    """
+    m = RE_INTERROGATIVE.search(inner[:8])
+    return bool(m and "。" in inner[:m.start()] and not RE_QEND.search(inner))
+
+
 RE_EXPLANATION_TAIL = re.compile(r'(?:下图便是|如下图所示|我建议|我们来看|具体实现如下)')
 
 
@@ -1015,6 +1026,9 @@ RE_CODING_SAMPLE = re.compile(
     r'^(?:示例|样例)\s*(?:[一二三四五六七八九十\d]+)\s*(?:[：:]|[）)]|$)|'
     r'^(?:输入描述|输出描述|输入格式|输出格式|数据范围|输入样例|输出样例)\s*[：:]?$')
 RE_CODING_TITLE = re.compile(r'LeetCode|剑指\s*Offer|算法面试题库|算法面试题|编程题库|上机笔试|在线编程|编程题')
+# 混合标题（“Java 编程题与八股总结”）不是编程题题库：整篇关掉编号陈述句闸会把
+# 八股正文里的编号列表全降级。同一行同时命中两者时不算。
+RE_NONCODING_TITLE = re.compile(r'八股')
 
 
 def _is_coding_doc(lines: List[str]) -> bool:
@@ -1025,7 +1039,8 @@ def _is_coding_doc(lines: List[str]) -> bool:
     编号陈述句闸。
     """
     norm = [unicodedata.normalize("NFKC", ln.strip()) for ln in lines]
-    if RE_CODING_TITLE.search("\n".join(norm[:6])):
+    if any(RE_CODING_TITLE.search(ln) and not RE_NONCODING_TITLE.search(ln)
+           for ln in norm[:6]):
         return True
     heads = sum(1 for ln in norm if RE_CODING_HEAD.match(ln))
     samples = sum(1 for ln in norm if RE_CODING_SAMPLE.match(ln))
@@ -1062,6 +1077,111 @@ MAX_TOKENS = 1200
 def _tokens(text: str) -> int:
     cjk = len(CJK.findall(text))
     return cjk + (len(text) - cjk) // 4
+
+
+def _is_answer_prose(line: str) -> bool:
+    """这一行是不是"答案正文"（区别于编号行、短标签、分隔线、章节行）。"""
+    s = (line or "").strip()
+    if not s:
+        return False
+    if set(s) <= set("-=*_~# "):                  # 分隔线
+        return False
+    if _match_question(line) is not None:
+        return False
+    if RE_ANSWER_LEAD.match(s):                   # "答案要点："/"答：" 是答案引导
+        return True
+    if len(s) <= 8 and not re.search(r"[。！？；，,.;!?]", s):
+        return False                              # "JVM"/"开源框架"/"Java 基础"是标签
+    if _looks_section_line(s):
+        return False
+    return True
+
+
+_NO_ANSWER_LOOKBACK = 400
+
+
+def _no_answer_body_between(lines, lo: int, hi: int) -> bool:
+    """(lo, hi) 之间是否没有任何答案正文。回扫窗口有上限，避免长文档 O(n²)。"""
+    for j in range(max(lo + 1, hi - _NO_ANSWER_LOOKBACK), hi):
+        if _is_answer_prose(lines[j]):
+            return False
+    return True
+
+
+def _is_question_list_doc(lines) -> bool:
+    """整篇是不是"题单"：编号行密集、以自然语言题干为主、且几乎都不带答案正文。
+
+    腾讯篇/华为篇/京东篇这类大厂真题题单整篇只有编号问句、没有答案；带答案的文档
+    （题 + 答案要点）比例会远高于 0.2，不进这个模式，行为完全不变。自然语言占比
+    条件用来挡 OCR 代码文档——那里的编号行是代码行，不是题干。
+    """
+    numbered = []
+    for i, ln in enumerate(lines):
+        if not ln.strip():
+            continue
+        m = _match_question(ln)
+        if m is not None:
+            numbered.append((i, (m[1] or "").strip(), m[0]))
+    if len(numbered) < 5:
+        return False
+    natural = [i for i, stem, _ in numbered if len(stem) >= 4 and not _is_codeish(stem)]
+    if len(natural) < 5 or len(natural) / len(numbered) < 0.5:
+        return False                              # OCR 代码文档：编号行是代码不是题干
+    # 题单的题号单调递增；答案要点会在题号上重启（"1. 题" → "1. 要点" → "2. 要点"），
+    # 这类编号行不是题单成员，重启比例高就说明整篇是"题 + 编号答案要点"。
+    qids = [q for _, _, q in numbered if q is not None]
+    pairs = len(qids) - 1
+    if pairs >= 4:
+        restarts = sum(1 for a, b in zip(qids, qids[1:]) if b <= a)
+        if restarts / pairs > 0.2:
+            return False
+    with_ans = 0
+    for k, (i, _, _) in enumerate(numbered):
+        nxt = numbered[k + 1][0] if k + 1 < len(numbered) else len(lines)
+        if any(_is_answer_prose(lines[j]) for j in range(i + 1, nxt)):
+            with_ans += 1
+    return with_ans / len(numbered) <= 0.2
+
+
+def _is_qlist_line(stem: str) -> bool:
+    """题单里的编号行：代码行（"5. char * convert_path_opt（const char * path）"）不是题。"""
+    if _is_codeish(stem) and not _has_question_intent(stem):
+        return False
+    if RE_INLINE_HIER.search(stem):
+        return False                              # 行内层级题号归 S4 预拆分
+    return True
+
+
+_HIER_GLUE = re.compile(r'\d{1,4}(?:\.\d{1,3}){2,}[ 	]+')
+
+
+def _hier_glued_bodies(stem: str) -> List[str]:
+    """层级题干里粘连后续层级题号时拆成多题。
+
+    S4 预拆分（`_split_inline_hierarchical_lines`）用 `RE_INLINE_HIER`，其前置断言要求编号
+    前不是汉字，所以"说说 volatile 的作用4.1.6 说说 synchronized"这种紧贴粘连漏网。
+    """
+    marks = list(_HIER_GLUE.finditer(stem))
+    if not marks:
+        return [stem]
+    parts, seg = [], 0
+    for m in marks:
+        parts.append(stem[seg:m.start()].strip())
+        seg = m.start()
+    parts.append(stem[seg:].strip())
+    return [_HIER_GLUE.sub("", p, count=1).strip() for p in parts if p]
+
+
+def _glued_parts(qid, qtext):
+    """R9 粘连拆分：行内出现 n==qid+1 的编号时原地拆成多题。"""
+    parts, cur_qid, seg_start = [], qid, 0
+    for m in RE_GLUED.finditer(qtext):
+        num = int(m.group(1))
+        if num == cur_qid + 1:
+            parts.append((cur_qid, qtext[seg_start:m.start(1)].rstrip()))
+            cur_qid, seg_start = num, m.start(1)
+    parts.append((cur_qid, qtext[seg_start:].rstrip()))
+    return parts
 
 
 def _match_question(line: str) -> Optional[Tuple[Optional[int], str, str]]:
@@ -1306,10 +1426,13 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
     n = len(lines)
     total = starts[n]
     # 试卷/真题型文档：空括号、下划线、A-D 选项行密集，编号行默认是题。
+    # 只用绝对计数：实测加密度条件会让 4 篇长题库（87e8e690/496d8f48/34cf2454/65c8c775）
+    # 丢掉 182 道真题并把答案片段提成题，净损失远大于收益（2026-12-05 消融）。
     exam_mode = sum(1 for ln in lines if RE_BLANK_OR_OPTION.search(ln)) >= 8
     # T38（docs/61）：编程题题库的陈述句题干后紧跟 示例/输入描述/输出描述，这类文档的
     # 编号陈述句是题，不能按答案列表降级。
     coding_exam = _is_coding_doc(lines)
+    qlist_doc = _is_question_list_doc(lines)
     # 句中问号行被摘掉的尾巴（行号 → 文本），组块时放回答案区首行。
     inline_tails: Dict[int, str] = {}
 
@@ -1317,14 +1440,21 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
     kinds: List[str] = ["text"] * n
     toc_lines = _toc_mask(lines)
     toc_lines |= _local_outline_mask(lines, toc_lines)
+    # 只开不关的围栏（OCR / docx 转 md 常见）：奇数个 ``` 说明最后一个是未闭合开围栏。
+    # 旧实现照样进代码态，其后所有题被并进上一题答案，而 coverage 仍报 1.0、probe 为空，
+    # 诊断完全失明。未闭合点之后的行不再按代码态处理。
+    fence_lines = [i for i, ln in enumerate(lines) if ln.strip().startswith("```")]
+    unclosed_from = fence_lines[-1] if len(fence_lines) % 2 == 1 else None
     in_code = False
     for i, ln in enumerate(lines):
         s = ln.strip()
-        if s.startswith("```"):
+        if unclosed_from is not None and i >= unclosed_from:
+            in_code = False
+        elif s.startswith("```"):
             in_code = not in_code
             kinds[i] = "code"
             continue
-        if in_code:
+        elif in_code:
             kinds[i] = "code"
             continue
         if i in toc_lines:
@@ -1441,6 +1571,25 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
         hier_tail = int(hm.group(1).split(".")[-1]) if hm else None
         sequential_hier = (prev_blank and hier_tail is not None
                            and last_qid is not None and hier_tail == last_qid + 1)
+        # B6（2026-12-05）：层级编号题单 run——整篇是题单（`_is_question_list_doc`）且上一题
+        # 之后没有答案正文时，本行是并列的题而不是"章节标题"。`4.1.1 String 类能被继承吗，
+        # 为什么。` 这类行 `_has_question_intent` 判 False（`String` 触发 _is_codeish），
+        # 落进下面的 hier_section 分支，整篇题单只切出第一题（腾讯篇/华为篇/京东篇实测
+        # 0~1 题）。两版只靠行级谓词的规则已被全量实测否决（弱题 3216→7838、答案正文丢
+        # 10.6 万字、打破两条既有结构测试）。行内粘连题号的行让路给 R9，不在这里吞整行。
+        if (qlist_doc and hm and bounds and len(hm.group(2).strip()) >= 4
+                and _no_answer_body_between(lines, bounds[-1]["line"], i)
+                and _is_qlist_line(hm.group(2).strip())
+                and not RE_GLUED.search(hm.group(2).strip())):
+            bodies = [b for b in _hier_glued_bodies(hm.group(2).strip()) if len(b) >= 4]
+            if bodies:
+                bounds.append({"line": i, "parts": [(None, b) for b in bodies], "style": "标题"})
+                last_hier_was_section = False
+                list_active = False
+                list_pending = False
+                prev_blank = False
+                last_problem_mark = False
+                continue
         if (hm and len(hm.group(2).strip()) >= 4
                 and not _has_question_intent(hm.group(2).strip())
                 and not [m for m in re.finditer(r"\d{1,3}(?:\.\d{1,3}){2,}", s)
@@ -1517,7 +1666,7 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
             standalone = (7 < len(inner) <= 160
                     and not RE_LIST_ITEM.match(inner) and not RE_DECIMAL.match(inner)
                     and (not inner.rstrip().endswith(("：", ":")) or fill_blank_question)
-                    and not _is_codeish(inner))
+                    and not _is_codeish(inner) and not _is_wrapped_tail(inner))
             if standalone and (
                     ((prev_blank or last_problem_mark)
                      and (_is_qline(inner) or _is_standalone_question_intent(inner)))
@@ -1636,6 +1785,21 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
         probe_qtext = _heading_probe(lines, i, qtext)
         if probe_qtext != qtext and _has_question_intent(probe_qtext):
             explicit_question = True
+        # B6（2026-12-05）：单级编号题单 run——判据同层级编号分支：整篇是题单且上一题之后
+        # 没有答案正文。无空行分隔的 `1. / 2.` 题单此前会把后续行吸进上一题答案，coverage
+        # 仍报满。题干里粘连后续题号时仍按 R9 拆成多题，不整行吞掉。
+        if (qlist_doc and bounds and not md_num_heading
+                and not answer_label and not _is_section_title(qtext)
+                and _no_answer_body_between(lines, bounds[-1]["line"], i)
+                and _is_qlist_line(qtext)):
+            parts = _glued_parts(qid, qtext)
+            bounds.append({"line": i, "parts": parts, "style": "题号"})
+            last_qid = parts[-1][0]
+            list_active = False
+            list_pending = False
+            prev_blank = False
+            last_problem_mark = False
+            continue
         # 编号陈述句不是题（“3. PriorityBlockingQueue：支持优先级排序的无界阻塞队列。”
         # “1、这是我人生第一场群面，真的慌…”）：无提问语义的陈述句按答案列表处理，
         # 留在父题答案里。试卷型文档的编号默认是题（题干常是无问词的陈述），不拦。
@@ -1786,13 +1950,7 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
                 new_q = True          # 跳号且问号收尾
         if new_q:
             # R9 标题粘连拆分
-            parts, cur_qid, seg_start = [], qid, 0
-            for m in RE_GLUED.finditer(qtext):
-                num = int(m.group(1))
-                if num == cur_qid + 1:
-                    parts.append((cur_qid, qtext[seg_start:m.start(1)].rstrip()))
-                    cur_qid, seg_start = num, m.start(1)
-            parts.append((cur_qid, qtext[seg_start:].rstrip()))
+            parts = _glued_parts(qid, qtext)
             bounds.append({"line": i, "parts": parts, "style": "题号"})
             last_qid = parts[-1][0]
         elif qid is not None and prev_blank and qid > last_qid:
@@ -2004,9 +2162,9 @@ def _paras_with_spans(a_text: str, base: int):
 # ============================ chunk_v2 ============================
 
 _QTYPE_RULES = [
-    ("HR", re.compile(r'自我介绍|介绍(一下|下)?自己|优缺点|职业规划|离职|薪资|加班|反问|为什么选择|团队合作|抗压|兴趣爱好|最大的收获|性格')),
+    ("HR", re.compile(r'自我介绍|介绍(一下|下)?自己|(?:你|您|自己|自身|个人)的?优缺点|职业规划|离职|薪资|加班|反问|为什么选择|团队合作|抗压|兴趣爱好|最大的收获|性格')),
     ("算法", re.compile(r'算法|复杂度|链表|二叉|动态规划|排序|手写|手撕|[Ll]eet[Cc]ode|数组|栈和队列|拓扑')),
-    ("项目", re.compile(r'项目|简历|你负责|遇到的难点|架构演进|上线流程')),
+    ("项目", re.compile(r'(?:你|您|自己|简历)的?项目|项目(?:经验|经历|亮点|难点|介绍|负责)|简历|你负责|遇到的难点|架构演进|上线流程')),
     ("场景", re.compile(r'如何设计|怎么设计|设计一个|设计一套|线上|生产环境|排查|宕机|秒杀|高并发|怎么办|突发|限流')),
 ]
 _QTYPE_DEFAULT = "八股"
@@ -2070,6 +2228,7 @@ def _split_answers(a_text: str, a_base: int, a_segs: list | None = None):
                 and not RE_DECIMAL.match(inner)
                 and not inner.rstrip().endswith(("：", ":"))
                 and not _is_codeish(inner)
+                and not _is_wrapped_tail(inner)
                 and _qnorm_len(inner) >= 6
                 and ((prev_blank and (RE_KPOINT.match(inner) or _is_qline(inner)))
                      or _is_strong_qline(inner))):
