@@ -267,25 +267,41 @@ def _signed64(v: int) -> int:
     return v - (1 << 64) if v >= (1 << 63) else v
 
 
-def _rows_from_text(doc_hash: str, text: str) -> list[dict]:
+def _rows_from_text(doc_hash: str, text: str, stats: dict | None = None) -> list[dict]:
     rows = []
     v2 = chunk_v2(text)
     for it in v2["items"]:
         raw_q = it["q"]
-        qn = normalize(raw_q)          # F4：身份仍按原串算，避免 q_key 漂移
+        # 身份必须能由落库的 q_text 复现：qsalvage._identity 与 migrate_norm._plan_questions
+        # 都按已清洗的 q_text 重算 q_norm/q_norm_hash，extract 再按 chunker 原串算，两侧
+        # 在 chunker 的 q 带题号（`9：`、`**81、`）时分叉——实测 51521 题里 316 题（0.61%）
+        # 跨文档同题去重失效、label_facts 重挂落空。clean_question_text 对已清洗文本幂等，
+        # 所以这里洗一次与那两侧完全对齐。
+        qn = normalize(clean_question_text(raw_q))
         if len(qn) < MIN_NORM:
+            if stats is not None:
+                stats["dropped_short_norm"] += 1
             continue
         q_norm_hash = hashlib.sha256(qn.encode("utf-8")).hexdigest()[:16]
+        q_text = clean_question_text(raw_q)
+        a_text = it["a"]
+        if stats is not None:
+            if len(q_text) > 2000:
+                stats["truncated_q"] += 1
+            if len(a_text) > 20000:
+                stats["truncated_a"] += 1
         rows.append({
             "doc_hash": doc_hash,
             "seq": it["seq"],
-            "q_text": clean_question_text(raw_q)[:2000],   # 只洗显示文本，a_text 不动
-            "a_text": it["a"][:20000],
+            "q_text": q_text[:2000],   # 只洗显示文本，a_text 不动
+            "a_text": a_text[:20000],
             "span_start": it["span"][0],
             "span_end": it["span"][1],
             "qtype": it["qtype"],
             "conf": it["conf"],
-            "q_norm": qn[:500],
+            # 不截断：hash 是按完整 qn 算的，截断后 q_norm 就再也复现不出 q_norm_hash
+            # （实测 9 题超 500 字符，qsalvage / migrate_norm / 审计对它们全部失配）。
+            "q_norm": qn,
             "q_norm_hash": q_norm_hash,
             "q_key": f"{doc_hash}:{q_norm_hash}",
             "simhash": _signed64(simhash(qn)),
@@ -295,20 +311,43 @@ def _rows_from_text(doc_hash: str, text: str) -> list[dict]:
     keep: dict[str, dict] = {}
     for r in rows:
         old = keep.get(r["q_key"])
-        if old is None or len(r["a_text"]) > len(old["a_text"]):
+        if old is None:
             keep[r["q_key"]] = r
+        elif len(r["a_text"]) > len(old["a_text"]):
+            keep[r["q_key"]] = r
+            if stats is not None:
+                stats["dropped_dup_qkey"] += 1
+        elif stats is not None:
+            stats["dropped_dup_qkey"] += 1
     return sorted(keep.values(), key=lambda r: r["seq"])
+
+
+def _new_stats() -> dict:
+    return {"dropped_short_norm": 0, "dropped_dup_qkey": 0,
+            "truncated_q": 0, "truncated_a": 0}
+
+
+def extract_doc_audit(doc_hash: str, path: Path) -> dict:
+    """单文档抽取 + 静默丢弃/截断留痕。
+
+    `extract_doc_status` 只返回留下的行，脚本与 CI 看不到被丢掉的部分（实测全量 51521
+    items：613 条归一后不足 MIN_NORM、1572 条同文档 q_key 重复、75 条答案被截到 20000
+    字符）。这里把这些计数一并给出。
+    """
+    stats = _new_stats()
+    text = text_of(path)
+    if text is None:
+        return {"status": "read_error", "rows": [], **stats}
+    if not text:
+        return {"status": "empty", "rows": [], **stats}
+    rows = _rows_from_text(doc_hash, text, stats)
+    return {"status": "ok" if rows else "no_questions", "rows": rows, **stats}
 
 
 def extract_doc_status(doc_hash: str, path: Path) -> tuple[list[dict], str]:
     """返回 (rows, status)。status = ok / empty / no_questions / read_error。"""
-    text = text_of(path)
-    if text is None:
-        return [], "read_error"
-    if not text:
-        return [], "empty"
-    rows = _rows_from_text(doc_hash, text)
-    return rows, "ok" if rows else "no_questions"
+    audit = extract_doc_audit(doc_hash, path)
+    return audit["rows"], audit["status"]
 
 
 def extract_doc(doc_hash: str, path: Path) -> list[dict]:
@@ -493,12 +532,14 @@ def store(conn, doc_hash: str, rows: list[dict], *, allow_state_loss: bool = Fal
         )
     cur = conn.execute(
         "UPDATE questions SET "
-        " topic=(SELECT lf.topic FROM label_facts lf WHERE lf.q_norm_hash=questions.q_norm_hash), "
+        " topic=COALESCE(NULLIF((SELECT lf.topic FROM label_facts lf "
+        "                        WHERE lf.q_norm_hash=questions.q_norm_hash), ''), topic), "
         " qtype=COALESCE((SELECT lf.qtype FROM label_facts lf "
         "                WHERE lf.q_norm_hash=questions.q_norm_hash), qtype), "
-        " difficulty=(SELECT lf.difficulty FROM label_facts lf "
-        "             WHERE lf.q_norm_hash=questions.q_norm_hash), "
-        " tags=(SELECT lf.tags FROM label_facts lf WHERE lf.q_norm_hash=questions.q_norm_hash) "
+        " difficulty=COALESCE((SELECT lf.difficulty FROM label_facts lf "
+        "                      WHERE lf.q_norm_hash=questions.q_norm_hash), difficulty), "
+        " tags=COALESCE(NULLIF((SELECT lf.tags FROM label_facts lf "
+        "                        WHERE lf.q_norm_hash=questions.q_norm_hash), '[]'), tags) "
         "WHERE doc_hash=? AND q_norm_hash IN (SELECT q_norm_hash FROM label_facts)", (doc_hash,))
     return cur.rowcount
 
@@ -682,18 +723,22 @@ def _run(args, wanted: set[str] | None = None) -> int:
     n_empty_preserved = 0
     qtype: dict[str, int] = {}
     conf: dict[str, int] = {}
+    audit_totals = _new_stats()
     for i, (doc_hash, p) in enumerate(pool):
         try:
-            rows, read_state = extract_doc_status(doc_hash, p)
+            audit = extract_doc_audit(doc_hash, p)
         except Exception as ex:  # noqa: BLE001
             n_err += 1
             # 失败留 processing：状态本身就是"下次从这续跑"的标记
             print(f"[warn] {p.name}: {type(ex).__name__}: {ex}", file=sys.stderr)
             continue
+        rows, read_state = audit["rows"], audit["status"]
         if read_state == "read_error":
             n_err += 1
             print(f"[warn] {p.name}: 读取/解析失败，保留原记录", file=sys.stderr)
             continue
+        for k in audit_totals:
+            audit_totals[k] += audit[k]
         n_docs += 1
         if not rows:
             n_empty += 1
@@ -810,6 +855,11 @@ def _run(args, wanted: set[str] | None = None) -> int:
                      "report": str(report_path)},
         "products": products.summary(conn) if not args.dry_run else {},
         "qtype": qtype, "conf": conf,
+        # 静默丢弃/截断留痕：只报计数不报明细，避免大库把 JSON 撑爆
+        "dropped_short_norm": audit_totals["dropped_short_norm"],
+        "dropped_dup_qkey": audit_totals["dropped_dup_qkey"],
+        "truncated_q": audit_totals["truncated_q"],
+        "truncated_a": audit_totals["truncated_a"],
     }, ensure_ascii=False, indent=1))
     conn.close()
     # 有抽取/落库失败必须让自动化看到非零：仅靠 processing 状态无法区分“全成功/部分成功”。

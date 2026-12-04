@@ -113,6 +113,37 @@ def test_store_reattaches_label_facts(tmp_env):
     assert row["difficulty"] == 3 and row["tags"] == '["缓存"]'
 
 
+def test_store_keeps_inherited_labels_when_label_facts_is_null(tmp_env):
+    """label_facts 的 NULL 不得清掉已继承的治理值。
+
+    `qtype` 早就用了 COALESCE，difficulty/tags 却直接覆盖：label_facts 里该 hash 只补了
+    topic/qtype（difficulty、tags 留空）时，重切会把题目上已有的值抹成 NULL。
+    `batch_label` 自己的 UPDATE 对这几列都 COALESCE，口径必须一致。
+    """
+    corpus, conn = tmp_env
+    h1, _ = _seed_doc(conn, corpus, "a.md", MD_A)
+    rows1 = extract.extract_doc(h1, corpus / "a.md")
+    extract.store(conn, h1, rows1)
+    conn.commit()
+    q = conn.execute("SELECT qid, q_norm_hash FROM questions WHERE doc_hash=? "
+                     "ORDER BY seq LIMIT 1", (h1,)).fetchone()
+    conn.execute("UPDATE questions SET topic=?, difficulty=?, tags=? WHERE qid=?",
+                 ("旧主题", 3, '["缓存"]', q["qid"]))
+    conn.execute("INSERT INTO label_facts (q_norm_hash, topic, qtype, difficulty, tags, merged_at) "
+                 "VALUES (?,?,?,?,?,?)", (q["q_norm_hash"], "Redis", "八股", None, None, "now"))
+    conn.commit()
+
+    extract.store(conn, h1, rows1)
+    conn.commit()
+
+    row = conn.execute("SELECT topic, qtype, difficulty, tags FROM questions WHERE doc_hash=? "
+                       "ORDER BY seq LIMIT 1", (h1,)).fetchone()
+    assert row["topic"] == "Redis"            # label_facts 有值 → 覆盖
+    assert row["qtype"] == "八股"
+    assert row["difficulty"] == 3, row["difficulty"]      # label_facts 为 NULL → 保留原值
+    assert row["tags"] == '["缓存"]', row["tags"]
+
+
 def test_main_reports_label_facts_lost(tmp_env, capsys):
     """main 输出 label_reattached / label_facts_lost：重切后真正丢失的打标要可见。"""
     corpus, conn = tmp_env
@@ -562,7 +593,13 @@ def test_extract_heading_numbered_questions(tmp_env):
 
 
 def test_extract_cleans_bold_numbering_but_keeps_identity_and_answers(tmp_env):
-    """F4：题干洗掉 `**` 与题号，q_norm/q_key 仍按原串（身份不漂移），答案一字不动。"""
+    """F4：题干洗掉 `**` 与题号，答案一字不动；身份按清洗后的题干算（v3 口径）。
+
+    原口径（v2）q_norm 按 chunker 原串算，题号留在身份里。实测它与 qsalvage._identity
+    （docstring 自称"按 extract 同口径"）和 migrate_norm._plan_questions 对不上：两者都
+    只有已清洗的 q_text，只能按清洗后重算，51521 题里 316 题（0.61%）两侧 hash 分叉，
+    跨文档同题去重与 label_facts 重挂落空。v3 统一为"身份可由 q_text 复现"。
+    """
     corpus, conn = tmp_env
     h, p = _seed_doc(conn, corpus, "bold.md",
                      "**1** 、什么是 **Redis** ?\n\nRedis 是内存数据库，指针 int** p 不该被改。\n"
@@ -572,7 +609,7 @@ def test_extract_cleans_bold_numbering_but_keeps_identity_and_answers(tmp_env):
     assert rows[0]["q_text"] == "什么是 Redis?"
     assert "**" not in rows[0]["q_text"]
     assert "int** p" in rows[0]["a_text"]                  # 代码块/答案不受影响
-    assert rows[0]["q_norm"].startswith("1")                # 身份口径仍是原串（题号保留）
+    assert rows[0]["q_norm"] == "什么是redis"               # 题号不进身份
 
 
 def test_full_run_keeps_processed_docs(tmp_env, capsys):
@@ -1007,9 +1044,10 @@ def test_main_reports_structured_state_loss_and_returns_nonzero(tmp_env, monkeyp
         "SELECT * FROM questions WHERE doc_hash=? ORDER BY qid", (h,))]
     changed = [dict(r) for r in rows]
     changed[0]["q_norm_hash"] = "different-hash"
-    real_extract = extract.extract_doc_status
-    monkeypatch.setattr(extract, "extract_doc_status",
-                        lambda doc_hash, path: (changed, "ok") if path == p else real_extract(doc_hash, path))
+    real_extract = extract.extract_doc_audit
+    monkeypatch.setattr(extract, "extract_doc_audit",
+                        lambda doc_hash, path: {"status": "ok", "rows": changed, **extract._new_stats()}
+                        if path == p else real_extract(doc_hash, path))
     capsys.readouterr()
 
     assert extract.main(["--db", str(config.DB_PATH)]) == 1
@@ -1036,9 +1074,10 @@ def test_main_reports_recomputable_state_reset_without_override(tmp_env, monkeyp
     conn.commit()
     changed = [dict(r) for r in rows]
     changed[0]["q_norm_hash"] = "different-reset-hash"
-    real_extract = extract.extract_doc_status
-    monkeypatch.setattr(extract, "extract_doc_status",
-                        lambda doc_hash, path: (changed, "ok") if path == p else real_extract(doc_hash, path))
+    real_extract = extract.extract_doc_audit
+    monkeypatch.setattr(extract, "extract_doc_audit",
+                        lambda doc_hash, path: {"status": "ok", "rows": changed, **extract._new_stats()}
+                        if path == p else real_extract(doc_hash, path))
     capsys.readouterr()
 
     assert extract.main(["--db", str(config.DB_PATH)]) == 0
@@ -1099,3 +1138,99 @@ def test_plan_detects_answer_model_without_source(tmp_env, capsys):
 
     assert extract.main(["--db", str(config.DB_PATH), "--plan"]) == 0
     assert json.loads(capsys.readouterr().out)["answer_provenance_docs"] == 1
+
+
+MD_QNUM_A = """# 面试整理
+
+9：链表和数组的优缺点？
+
+数组在内存里连续存放，支持按下标随机访问，查找是 O(1)；但插入和删除要搬移元素，
+代价是 O(n)。链表节点分散，靠指针串起来，插入删除只改指针是 O(1)，但访问第 k 个
+节点必须从头遍历，是 O(n)。所以读多写少用数组，写多读少用链表。
+"""
+
+MD_QNUM_B = """# 另一份资料
+
+链表和数组的优缺点？
+
+数组支持随机访问，查找快，但插入删除要搬移元素；链表插入删除只需改指针，
+代价低，代价是没法按下标随机访问，必须从头遍历。实际选型看读写比例：
+读多写少用数组，写多读少用链表，同时还要考虑内存连续性带来的缓存友好度。
+"""
+
+
+def test_q_norm_reproducible_from_stored_q_text(tmp_env):
+    """库内 q_norm 必须能由 q_text 复现——migrate_norm / qsalvage 都按这个口径重算 hash。
+
+    实测生产库 51521 题里 316 题（0.61%）chunker 的 q 带全角冒号题号（`9：`），
+    extract 直接 `normalize(raw_q)` 把题号留在 q_norm 里，而 migrate_norm/qsalvage 按
+    已清洗的 q_text 重算，两侧 hash 对不上：跨文档同题去重失效、label_facts 重挂落空。
+    """
+    import hashlib
+
+    from mianjing_kb.kb.qtext import clean_question_text
+    from mianjing_kb.question_freq import normalize
+
+    corpus, conn = tmp_env
+    h, p = _seed_doc(conn, corpus, "qnum.md", MD_QNUM_A)
+    rows = extract.extract_doc(h, p)
+    extract.store(conn, h, rows)
+    conn.commit()
+
+    row = conn.execute(
+        "SELECT q_text, q_norm, q_norm_hash FROM questions WHERE doc_hash=?", (h,)
+    ).fetchone()
+    assert row["q_text"] == clean_question_text(row["q_text"])
+    assert row["q_norm"] == normalize(row["q_text"]), (row["q_norm"], normalize(row["q_text"]))
+    assert row["q_norm_hash"] == hashlib.sha256(row["q_norm"].encode("utf-8")).hexdigest()[:16]
+
+
+def test_same_question_with_different_numbering_shares_hash(tmp_env):
+    """同题不同题号必须落到同一个 q_norm_hash，否则跨文档去重与标签重挂全断。"""
+    corpus, conn = tmp_env
+    ha, pa = _seed_doc(conn, corpus, "a.md", MD_QNUM_A)
+    hb, pb = _seed_doc(conn, corpus, "b.md", MD_QNUM_B)
+    extract.store(conn, ha, extract.extract_doc(ha, pa))
+    extract.store(conn, hb, extract.extract_doc(hb, pb))
+    conn.commit()
+
+    hashes = {r[0] for r in conn.execute("SELECT q_norm_hash FROM questions")}
+    assert len(hashes) == 1, hashes
+
+
+def test_long_question_norm_hash_matches_stored_norm(tmp_env):
+    """q_norm 落库时不得与算 hash 的串不一致。
+
+    实测生产库 51521 题里有 9 题 q_norm 超 500 字符：hash 按完整串算、落库却截到 500，
+    之后任何按 q_norm 复算 hash 的环节（qsalvage / migrate_norm / 审计）对这 9 题全部失配。
+    """
+    import hashlib
+
+    corpus, conn = tmp_env
+    long_q = "请详细说明 " + "分布式事务的最终一致性方案与落地细节" * 30 + "？"
+    md = f"# 面试整理\n\n1. {long_q}\n\n" + "答案正文。" * 40
+    h, p = _seed_doc(conn, corpus, "long.md", md)
+    rows = extract.extract_doc(h, p)
+    assert len(rows) == 1, [r["q_text"][:40] for r in rows]
+    row = rows[0]
+    assert len(row["q_norm"]) > 500
+    assert row["q_norm_hash"] == hashlib.sha256(row["q_norm"].encode("utf-8")).hexdigest()[:16]
+
+
+def test_extract_doc_audit_reports_silent_drops(tmp_env):
+    """短归一、同题重复、超长截断三类静默丢弃必须留痕。
+
+    实测全量 51521 items：613 条因归一后不足 MIN_NORM 被丢、1572 条因同文档 q_key 重复被
+    丢、75 条答案被截到 20000 字符——`extract_doc` 只返回留下的行，脚本与 CI 看不到这些。
+    """
+    corpus, conn = tmp_env
+    md = ("# 面试整理\n\n"
+          "1. 什么是 Redis 持久化？\n\n" + "RDB 与 AOF 两种方式。" * 20 + "\n\n"
+          "2. 什么是 Redis 持久化？\n\n" + "RDB 快照加 AOF 日志，另有混合持久化。" * 20 + "\n\n"
+          "3. 呢？\n\n" + "太短的题干归一后不足 4 字符。" * 20 + "\n")
+    h, p = _seed_doc(conn, corpus, "audit.md", md)
+    audit = extract.extract_doc_audit(h, p)
+    assert audit["status"] == "ok"
+    assert audit["dropped_dup_qkey"] == 1, audit
+    assert audit["dropped_short_norm"] == 1, audit
+    assert len(audit["rows"]) == 1

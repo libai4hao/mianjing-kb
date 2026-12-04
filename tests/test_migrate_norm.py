@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from mianjing_kb.kb import db
+from mianjing_kb.kb import config, db
 from mianjing_kb.migrate_norm import run
 
 
@@ -65,7 +65,7 @@ def test_apply_rewrites_questions_and_label_facts(tmp_path):
     assert q["q_key"] == f"doc:{q['q_norm_hash']}"
     lab = conn.execute("SELECT * FROM label_facts").fetchone()
     assert lab["q_norm_hash"] == q["q_norm_hash"]
-    assert lab["normalizer_version"] == "nfkc-clean-v2"
+    assert lab["normalizer_version"] == config.NORMALIZER_VERSION
     assert lab["q_norm_sample"] == "ipostinc"
     assert lab["topic"] == "C++"
     conn.close()

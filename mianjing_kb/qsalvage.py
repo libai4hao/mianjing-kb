@@ -118,11 +118,11 @@ def toc_runs(rows: list[tuple], min_len: int = 8, title_ratio: float = 0.8,
 
 def _identity(q_text: str) -> dict:
     """按 extract 同口径重算题目身份字段。"""
-    qn = normalize(q_text)
+    qn = normalize(clean_question_text(q_text))
     q_norm_hash = hashlib.sha256(qn.encode("utf-8")).hexdigest()[:16]
     return {
         "q_text": clean_question_text(q_text)[:2000],
-        "q_norm": qn[:500],
+        "q_norm": qn,
         "q_norm_hash": q_norm_hash,
         "simhash": _signed64(simhash(qn)),
     }
