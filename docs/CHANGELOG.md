@@ -1,10 +1,83 @@
 # 工程变更日志（CHANGELOG）
 
-> 状态：现行 · 最后更新：2026-12-03 · 适用版本：v2-R3
+> 状态：现行 · 最后更新：2026-12-05 · 适用版本：v2-R3
 >
 > 只记**工程变更**（代码、门禁、依赖、文档结构），不记数据快照——题数、库大小会随重建漂移，
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
+
+## 2026-12-05
+
+- **第七轮切题审查 B3 落地**（抽取身份口径统一 + 静默丢弃留痕）：
+  - B3-1 身份口径统一为"可由 `q_text` 复现"（`extract.py` / `qsalvage.py` /
+    `kb/config.py`）：`q_norm` 原按 chunker 原串算，题号（`9：`、`**81、`）留在身份里；
+    而 `qsalvage._identity`（docstring 自称"按 extract 同口径"）与
+    `migrate_norm._plan_questions` 只有已清洗的 `q_text`，只能按清洗后重算。实测 51521 题里
+    316 题（0.61%）两侧 hash 分叉，跨文档同题去重与 `label_facts` 重挂落空。改为
+    `normalize(clean_question_text(raw_q))`，`NORMALIZER_VERSION` 升 `nfkc-clean-v3`。
+    另实测 `clean_question_text` 对已清洗文本幂等（19015 行 0 例外），所以两侧严格等价。
+  - B3-2 `label_facts` 的 NULL 不再抹掉已继承的治理值（`extract.py`）：`difficulty` / `tags`
+    原直接覆盖，`label_facts` 里该 hash 只补了 topic/qtype 时会把题目上已有的值抹成 NULL；
+    改为 COALESCE，与 `batch_label` 自己的 UPDATE 同口径。
+  - B3-3 静默丢弃与截断留痕（`extract.py`）：`q_norm` 不再截断到 500 字符——hash 按完整串算、
+    落库截断后 `q_norm` 再也复现不出 `q_norm_hash`（实测 9 题，qsalvage / migrate_norm /
+    审计全部失配）；新增 `extract_doc_audit()` 返回 `dropped_short_norm` /
+    `dropped_dup_qkey` / `truncated_q` / `truncated_a`（实测全量 613 / 1572 / 0 / 75），
+    `main()` JSON 一并输出。`extract_doc_status` / `extract_doc` 出参不变。
+  - **生产库迁移（未执行，需人工确认）**：`python -m mianjing_kb.migrate_norm --db <生产库>`
+    先出 old→new 快照核对，`--apply` 同事务改 `questions` + `label_facts`（自动 `db.backup_db`，
+    被删题写入快照 `dropped_pairs`），之后必须重建 canonical。回滚用快照 + 备份库。
+  - **B6 落地：题单 run 与"答案里的编号列表"改用文档级判别**（`chunker.py`）。缺口是真的：
+    `chunk_v2` 对 `4.1.0 / 4.1.1 / 4.1.2 …` 这类层级编号题单只切出第一题，后续行降级成
+    "章节标题"进 leftovers；单级 `1. / 2.` 的后续行被吸进上一题答案且 coverage 仍报满。
+    实测 1424 篇语料 216 篇切 0 题（其中 77 篇 `split_qa` 能切出 442 题，腾讯篇/华为篇/
+    京东篇整篇丢失），生产库 1515 篇里 168 篇 status=processed 却 0 题。
+    - 判别方案：新增 `_is_question_list_doc(lines)`——整篇编号行 ≥5、其中自然语言题干
+      （长度 ≥4 且非 `_is_codeish`）≥5 条且占比 ≥50%、题号在编号行上重启的比例 ≤20%、
+      "编号行之后带答案正文"的比例 ≤20%，四者同时满足才算题单文档。行级仍要求
+      `_no_answer_body_between`（上一题之后无答案正文，回扫窗口 400 行防 O(n²)）+
+      `_is_qlist_line`（排除代码行与行内层级题号）。层级分支新增 `_hier_glued_bodies()`
+      拆紧贴粘连的层级题号（S4 的 `RE_INLINE_HIER` 前置断言要求编号前不是汉字，漏掉这一形态），
+      并对 `RE_GLUED` 单级粘连行让路；平级分支复用 R9 `_glued_parts()` 拆分，且跳过
+      `md_num_heading` / `answer_label` / `_is_section_title`，不绕过既有答案小节判定。
+    - 前两版行级方案已被实测否决并回退：宽版（题单 run 内任意编号行成题）全量 A/B 为题数
+      51825→59025（+7200），**弱题 3216→7838（6.2%→13.3%）、答案正文净丢 105931 字、15 篇题数
+      反而下降**；窄版（只放行 `_heading_questionish`/`_has_question_intent`/`_is_qline` 命中的行）
+      打破 `test_answer_list_after_title_question_is_not_questions` 与
+      `test_dev_ocr_numbered_code_recovers_three_real_prompts` 两条既有结构测试。
+    - 本版全量 A/B（1434 篇）：题数 51825→52307（**+482，66 篇净增、0 篇丢题**），弱题
+      3216→3410，空答案 8612→9157，答案字数 34487031→34474439。抽样核对：coverage
+      0.9012→0.9066 / 0.8424→0.9934 / 0.9941→0.9941，leftovers 基本不增——答案字数下降来自
+      "原先被当成答案的题目行归位成题干"，不是正文丢失。弱题增长集中在原本 0~几题的题单文档
+      （`自我介绍`/`线程的状态` 这类无问号真题），非答案要点被误提。
+    - 提交前独立复审追补（4 条）：①`_is_answer_prose` 把"编号答案要点"排除在答案正文之外，
+      导致"题 + 编号要点"文档闸门误开、要点被提成题——加题号重启比例判据后实测
+      `1. 主从复制：从节点异步复制…` 这类形态闸门关闭；②层级题干紧贴粘连后续层级题号时整行
+      成一题、丢一题——补 `_hier_glued_bodies()`；③平级分支绕过 `md_num_heading` /
+      `answer_label` / `_is_section_title`，`## 3. 知识点汇总` 被提成题——加显式跳过；
+      ④`_no_answer_body_between` 最坏 O(n²)——加 400 行回扫窗口。复审后指标全面收敛
+      （弱题 +311→+194、答案字数 −20007→−12592、净增题 +593→+482）。
+    - 新增 13 条回归用例（`tests/test_chunker_stability_fixes.py`）：闸门关闭时红 6 条，
+      闸门恒真时红 4 条，双向都能咬住。
+  - 全量 pytest 通过、ruff 通过、`chunk_regress --check` 通过（题 9880 / 空答案 1494 / 弱题 465；
+    生产链路 9294 / 1400 / 805，structure_loss 0）、privacy_scan 0 命中（331 文件）。
+
+- **第七轮切题审查 B1+B2 落地**（切题准确性/稳定性 + 门禁对齐生产）：
+  - B2 切题器稳定性（`chunker.py`）：未闭合围栏不再吞掉其后所有题（奇数个 ``` 时最后一个
+    视为未闭合开围栏，其后行不进代码态）；`_is_coding_doc` 排除"编程题+八股"混合标题；
+    新增 `_is_wrapped_tail()` 硬换行残句守卫（句号出现在疑问词之前且非问号收尾，全量命中
+    43 条全是答案正文、0 真题）；`classify_qtype` 的 HR/项目规则收紧为需人称限定
+    （`Redis 和 Memcached 的优缺点` 由 HR 改判八股）。新增 `tests/test_chunker_stability_fixes.py`。
+  - **驳回一项修复**：章节标题当答案区硬边界（`section_hard_lines`）。三轮全量消融
+    （1370 篇）分别为 26 / 20 / 0 条答案变空，最后一版仍在 `85ceb5b7047bcac1` 切掉
+    644/1768/546 字真答案正文——`面试官心理分析 → 面试题剖析` 是该语料主流体裁，
+    章节标题正是答案正文起点。已回退并留回归测试守住现状。
+  - **驳回一项修复**：`exam_mode` 加选项行密度条件——实测让 4 篇长题库丢掉 182 道真题。
+  - B1 门禁对齐生产（`chunk_regress.py`）：基线原只量原始 md，而生产走
+    `extract.text_of() → chunk_v2()`；20 篇上两者差数百题，生产链路弱题 805 而门禁只报 465。
+    改为双口径计量（`prod_*` 四项）+ `structure_loss`（原始 md 有题、生产链路 0 题，
+    docs/16 G2-b）无条件 FAIL、`--make` 拒绝基线化；基线已带 `md_hash` 重建。
+    `chunk_diag regress-diff` 丢题/新增弱题改退出码 1。`chunk_regress` / `chunk_diag` 仍只读。
 
 ## 2026-12-03
 
