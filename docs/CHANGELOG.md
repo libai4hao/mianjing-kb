@@ -79,6 +79,88 @@
     docs/16 G2-b）无条件 FAIL、`--make` 拒绝基线化；基线已带 `md_hash` 重建。
     `chunk_diag regress-diff` 丢题/新增弱题改退出码 1。`chunk_regress` / `chunk_diag` 仍只读。
 
+- **第七轮切题审查 B4 落地**（cluster 删除闸门取题口径对齐生产 + 两项非缺陷核销）：
+  - **B4-a 取题口径对齐**（`cluster.py`）：`collect_questions` 原走 `question_freq.split_qa`
+    + `clean_question` + 硬编码 80 字符下限，而生产入库走 `extract.text_of` →
+    `chunker.chunk_v2` → `clean_question_text` + `config.TEXT_MIN_CHARS=100`。cluster 是 99 区
+    **删除闸门**（判 `strong` 即删文件），判定建立在与落库不同的题集上不安全。改为与
+    `extract._rows_from_text` 在**单件切题层面**逐条对齐：同一条
+    `text_of → chunk_v2 → clean_question_text → normalize`，
+    按归一题干去重（保留答案最长的一条、并列取先出现的 seq）、按 seq 排序、按
+    `extract.Q_TEXT_MAX` / `extract.A_TEXT_MAX` 截断且去重比较截断后长度，
+    最小可见字符单源取 `config.TEXT_MIN_CHARS`；
+    抽取失败（`text_of` 返回 `None`）**不写缓存**、下一轮重试，避免 Word COM 一次失败被 `[]`
+    永久钉死；`collect_questions` 出参新增 `doc_stats`（逐件 `text_chars` / `q_chars` / `n_q`，
+    用于逐件文本覆盖率，不能只看全局）。`CACHE_VERSION` 升 `v3-2026-12-05-prod`。
+    顺带清掉 `re` 与 `question_freq.extract` 两个失效导入（ruff F401），`split_qa` docstring
+    标注 DEPRECATED（`mianjing_kb` 内已无生产调用方，只剩 `split_questions` 与单测这条对照路径）。
+  - **全量 A/B（2855 件，隔离临时 build dir、真实库只读）**：旧 `pool_questions 48674` /
+    `q99_questions 108` / `answer_coverage 0.0515` / `direct_strong_pairs 763` /
+    `answer_conflicts 0` / verdict99 `{none:2, manual:1}`；新 `pool_questions 91428` /
+    `q99_questions 149` / `answer_coverage 0.8189` / `direct_strong_pairs 50` /
+    `answer_conflicts 172` / verdict99 `{manual:3}`。**99 区 3 件无一变成 `strong`——实测零新增删除**；
+    答案覆盖 5%→82% 意味着跨库答案覆盖安全网从失效变为实际生效（冲突判定 0→172 条）。
+    注意这不等于"每条判据都变严"：`text_coverage` 与 `no_answers` 两条在新口径下变松
+    （见下"阈值标定状态"），整体结论只由"实测零新增删除"支撑。
+  - **阈值标定状态**：`MIN_MATCH_RATIO=0.90` / `MIN_TEXT_COVERAGE=0.10` / `ANSWER_AGREE=0.45`
+    本批未改值，但标定基础已变，**下一批必须重新标定**：
+    - `MIN_TEXT_COVERAGE=0.10` **变松**：分子从"带 120 字符硬上限、不去重的 `clean_question`"
+      变成"去重后、不截断的 `clean_question_text`"，分母只从 `read_text()` 换成 `text_of()`；
+      池内 md/txt 抽 400 件实测低于 0.10 的件数 331→281。**当前 3 件 99 区文件的 text_coverage
+      是 0.0064 / 0.0058 / 0.0001，全靠这一条否决**——放宽它闸门立刻失守。
+    - `MIN_MATCH_RATIO` 的两条判据（`match_ratio` / `distinct_match_ratio`）已退化为同一条：
+      `collect_questions` 逐件按归一题干去重后 `total == distinct_questions` 恒成立。真正兜住
+      #8 的是 `unmatched_distinct`（等价于"该件所有独特题必须 100% 命中"）。输出字段保留。
+    - `ANSWER_AGREE=0.45` 用对称 Jaccard，不校验"池答案是否真包含 99 答案"；实测 99 答案多出
+      约 100 字符独有内容仍判 `strong`。口径对齐前答案覆盖只有 5%（`if not ans99` 直接放行），
+      这条分支基本走不到，现在它是主路径 → 待办 **B4-d** 补包含率判据。
+    - 3 件 99 区文件各自同时踩中多条独立否决理由，无一接近 `strong`，没有可供标定的正样本。
+  - **B4-b 核销为非缺陷**：`q_norm_hash != sha256(q_norm)[:16]` 在 19015 行中 0 例、0 个哈希
+    碰撞组、0 行落在 `len(q_norm)==500`——B3-3 取消截断后结构上已不可能发生。
+  - **B4-c 核销为非缺陷**：穷举 11197 条 distinct `q_norm` / 1259 条短题，
+    `J>=0.92` 且触发 `short_latin_conflict` 的配对 **0 组**；0.875~0.9167 区间的 8 组（4 组唯一）
+    落 `pending`→`manual`，不产生删除。
+  - `v2.0-JavaGuide面试突击版.md` 题数 108→1 **不是回归**：该文件源内容本身已损坏
+    （GBK→UTF-8 有损转换，正文烤进大量 U+FFFD），`chunk_v2` 把其中 199,695 字符判为目录行
+    扣除、只认 4 条 item 是对坏文件的正确行为；旧口径那 108 题是从乱码里硬切出来的垃圾题，
+    生产链路从未入库。新口径 verdict 为 `manual`，等人工处理。
+  - **提交前独立复审返工**（两份只读复审，结论一致"需修改后提交"）：
+    - 口径分叉 4 处（复审实测）：cluster 缺 `q_text[:2000]` / `a_text[:20000]` 截断、去重比较
+      未截断长度、输出按 dict 插入序而非 seq 序。已修：截断上限提为 `extract.Q_TEXT_MAX` /
+      `extract.A_TEXT_MAX` 单源常量（extract 与 cluster 共用），去重改比截断后长度，最终按 seq
+      排序；`stats["questions"]` 改为去重后计数（与生产 `n_q` 同口径）。
+      **返工后实测**：真实语料随机 300 件 md/txt、15396 题，cluster 的
+      `(q_norm, q_text, normalize(a_text))` 序列与 `extract._rows_from_text` 逐条全等，
+      **0 件不一致**。
+    - `chunk_v2` 裸调无保护 → 加逐件 try/except，与生产 `_run` 的逐件隔离对称（单件切题异常
+      不再终止整轮、不产出结果文件）。
+    - 缓存读路径：`questions` 元素不是 `[q, a, seq]` 时按未命中重新抽取（静默跳过残缺条目会
+      少算题，可能让 `unmatched_distinct` 归零而误开闸门）；`TextCache.get` 在 OSError 分支
+      返回的假键会让调用方 `put(False, …)` 污染缓存文件，已改为不写。
+    - `test_short_meaningful_answer_conflict_is_manual` 原夹具池侧无答案，`_pool_answer_covers`
+      在 `if not anspool` 就返回 False，**#12 短答案分支实际零覆盖**——夹具改为池侧给非空且不含
+      99 短答的答案，并新增 `test_pool_answer_covers_short_answer_branch` 直接盯住该分支。
+    - `tests/test_cluster_prod_parity.py` 由 8 条扩到 14 条：新增顺序 / 答案截断 / 截断后平局 /
+      题干截断四条分叉回归（用真正超阈值的夹具），短文档测试改为钉住 `extract.MIN_CHARS` 单源
+      （正文落在 `[80, MIN_CHARS)` 区间，阈值回退到 80 即红），并 patch `CORPUS_ROOT` 让
+      `doc_stats` 键稳定。返工前实现下实测 5 条红、2 条分别锁口径迁移与 `MIN_CHARS` 单源。
+    - 文档修正：`cluster.py` 缓存键 docstring 补版本与内容 sha256、缓存版本注释改为"语义不兼容"
+      （值结构由 `[q,a]` 变 `[q,a,seq]`）；`question_freq.py` 的 DEPRECATED 说明改为"入库与删除
+      闸门不再调用，模块自带 CLI 统计路径仍在用"，并把该 CLI 硬编码的 `< 80` 统一到
+      `config.TEXT_MIN_CHARS`；`docs/15` §2.4 补"两条判据已退化"与阈值标定状态；`docs/32` 补
+      对齐边界。
+  - 新增/改写测试：`tests/test_cluster_prod_parity.py`（14 条）、`tests/test_cluster.py`
+    （`test_repeated_blocks_cannot_pad_match_ratio` 的 `>= 0.9` 改 `== 0.5` 是收紧；
+    `*30 → *40` 是修正夹具正文不足 100 字符；`test_short_meaningful_answer_conflict_is_manual`
+    重写以恢复 #12 覆盖——均非放宽断言）。
+  - **后续项（未做）**：B4-d 答案包含率判据；`MIN_TEXT_COVERAGE` / `ANSWER_AGREE` /
+    `MIN_MATCH_RATIO` 用新口径重标定；池题集来源改走 `extract` 单身份以消除源件与 md 产物双计；
+    `TextCache` 按 `CACHE_VERSION` 前缀 prune 死键（生产缓存 137 MB / 2850 条全是旧版本）；
+    抽取失败时正式 `cluster_result.json` 不刷新、`status.py` 读旧判定的问题（让消费方识别
+    `complete=false`）；`docs/23` 的 `MIN_NORM=6` 属历史复核快照，不改。
+  - 全量 pytest 通过、ruff 通过、`chunk_regress --check` 通过（题 9880 / 空答案 1494 / 弱题 465；
+    生产链路 9294 / 1400 / 805，structure_loss 0）、privacy_scan 0 命中、doc_audit 通过。
+
 ## 2026-12-03
 
 - **全仓第六轮审查加固（新一轮 47 条，非 run-1 候选）**（`docs/63` §11）：

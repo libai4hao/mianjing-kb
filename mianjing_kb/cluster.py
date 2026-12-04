@@ -1,10 +1,16 @@
 # -*- coding: utf-8 -*-
 """cluster：题级吸附（P0-1）+ 99 区可删 gate。
 
+取题口径与生产链路一致（2026-12-05，B4-a）：`extract.text_of` → `chunker.chunk_v2`
+→ `clean_question_text` → `normalize`，按归一题干去重、截断、按 seq 排序，与
+`extract._rows_from_text` 在**单件切题层面**逐条对齐（池题集来源仍不同源，见 docs/15 §2.4）。
+旧口径（`split_qa` + `clean_question`）只认出生产题集的约 40%、答案块覆盖仅 5%，
+跨库答案覆盖判定基本失效；删除闸门不能建立在与落库不同的切题语义上。
+
 方案 v2-R2 阈值：
   - 归一化后 2-gram Jaccard >= 0.92（或精确同文）→ 强并（auto）
   - 0.85 <= Jaccard < 0.92 → 待人工（pending，不并簇，只记录）
-  - SimHash(64bit) 16bit 分带 LSH 出候选，Jaccard 复核（复用 question_freq 原语）
+  - SimHash(64bit) 8×8bit 分带 LSH 出候选，Jaccard 复核（复用 question_freq 原语）
 
 99 区判定（每件三态）：
   strong  — 该件任一题与库内题强并同簇 / 精确同文 → 可删
@@ -21,7 +27,7 @@
     python -m mianjing_kb.cluster --limit 20      # 只抽前 20 件（调试）
     python -m mianjing_kb.cluster --no-cache      # 忽略缓存重抽
 
-缓存：build/cluster_text_cache.json，键 = 路径 + size + mtime；改文件自动失效。
+缓存：build/cluster_text_cache.json，键 = 版本 + 路径 + size + mtime + 内容 sha256；改文件自动失效。
 """
 from __future__ import annotations
 
@@ -30,7 +36,6 @@ import csv
 import json
 import os
 import random
-import re
 import sys
 import time
 from collections import defaultdict
@@ -40,14 +45,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from mianjing_kb.kb import config, csvsafe, paths  # noqa: E402
-from mianjing_kb.question_freq import (DSU, clean_question, close_word, extract, grams, hamming,  # noqa: E402
-                           jaccard, normalize, simhash, split_qa)
+from mianjing_kb.kb.qtext import clean_question_text  # noqa: E402
+from mianjing_kb.chunker import chunk_v2  # noqa: E402
+from mianjing_kb.extract import A_TEXT_MAX, MIN_NORM, Q_TEXT_MAX, text_of  # noqa: E402
+from mianjing_kb.question_freq import (DSU, close_word, grams, hamming,  # noqa: E402
+                           jaccard, normalize, simhash)
 
 ANSWER_AGREE = 0.45      # 答案块 Jaccard 低于此值 → 视为"同题不同答"，不许自动删
 
 DOC_EXTS = {".pdf", ".docx", ".doc", ".md", ".txt"}
 # chunker/切题口径变更必须让旧缓存整体失效；key 前缀版本号，避免 v1 的块被 v2 复用。
-CACHE_VERSION = "v2-2026-11-20-r3"
+# 2026-12-05：取题改走生产链路（text_of → chunk_v2），缓存值语义与旧 split_qa 口径不兼容
+# （questions 元素由 [q, a] 变为 [q, a, seq]，且切题语义整体不同）。
+CACHE_VERSION = "v3-2026-12-05-prod"
 
 POOL_TOPS = ["01-Java基础", "02-Java进阶", "03-数据库", "04-前端", "05-大数据",
              "06-云计算与运维", "07-中间件与分布式", "08-计算机网络与操作系统",
@@ -96,7 +106,9 @@ class TextCache:
                     h.update(chunk)
             digest = h.hexdigest()
         except OSError:
-            return None, False
+            # 键算不出来（文件已删/无权限）就不给键：调用方拿不到键时不得 put，
+            # 否则会以 False 为键写进缓存，污染整个缓存文件。
+            return None, None
         key = f"{CACHE_VERSION}|{p}|{st.st_size}|{int(st.st_mtime)}|{digest}"
         return self.data.get(key), key
 
@@ -117,7 +129,20 @@ def collect_questions(paths, cache: TextCache, stats: defaultdict, limit: int = 
 
     items = [(question_norm, question_raw, doc_rel, answer_norm)]；
     doc_stats[rel] = {text_chars, q_chars, n_q} 用于逐件文本覆盖率（不能只看全局）。
-    抽取失败的**不写缓存**，下次会重试；避免 Word COM 一次失败被 [] 永久钉死。
+
+    取题口径与生产链路逐条对齐：`extract.text_of` → `chunker.chunk_v2` →
+    `clean_question_text` → `normalize`，同题去重保留答案最长的一条（并列取先出现的
+    seq），最终按 seq 排序，题干/答案按 `extract.Q_TEXT_MAX` / `extract.A_TEXT_MAX`
+    截断且**去重比较的是截断后的长度**——这四项与 `extract._rows_from_text` 落库逐条
+    一致，任一项漂移都会让删除闸门看到与落库不同的题集或答案集。
+    旧口径（`split_qa` + `clean_question` + 硬编码 80 字符下限）在 2026-12-05 实测只认出
+    生产题集的约 40%，答案块覆盖仅 5%，跨库答案覆盖判定失效；删除闸门不能建立在与落库
+    不同的切题语义上。
+
+    抽取失败（`text_of` 返回 None 或 `chunk_v2` 抛异常）**不写缓存**，下次会重试；
+    避免 Word COM 一次失败被 [] 永久钉死。缓存值格式不符（questions 元素不是
+    [q, a, seq]）按未命中处理重新抽取——静默跳过残缺条目会少算题，可能让
+    `unmatched_distinct` 归零而误开删除闸门。
     """
     out = []
     doc_stats: dict[str, dict] = {}
@@ -128,47 +153,52 @@ def collect_questions(paths, cache: TextCache, stats: defaultdict, limit: int = 
         rel = str(p.relative_to(config.CORPUS_ROOT)) if config.CORPUS_ROOT in p.parents else str(p)
         cached, key = cache.get(p)
         text_chars = 0
-        if isinstance(cached, dict):
-            qs = [list(x) for x in cached.get("questions", [])]
+        qs = None
+        if isinstance(cached, dict) and all(isinstance(x, list) and len(x) == 3
+                                            for x in cached.get("questions", [])):
+            qs = cached["questions"]
             text_chars = int(cached.get("text_chars") or 0)
             stats["cache_hit"] += 1
-        else:
-            try:
-                if p.suffix.lower() in (".md", ".txt"):
-                    text = p.read_text(encoding="utf-8", errors="replace")
-                else:
-                    text = extract(p)
-                if len(text.strip()) < 80:
-                    text = ""
-                else:
-                    # split_questions 只认行首题号，md 标题井号先剥掉（长度判据用剥前原文）
-                    text = re.sub(r'(?m)^\s{0,3}#{1,6}\s+', '', text)
-            except Exception as ex:  # noqa: BLE001
+        if qs is None:
+            text = text_of(p)
+            if text is None:
                 stats["error"] += 1
-                print(f"[warn] 抽取失败 {rel}: {type(ex).__name__}", file=sys.stderr)
+                print(f"[warn] 抽取失败 {rel}", file=sys.stderr)
                 continue              # 不缓存失败结果，下一轮重试
             text_chars = len(text)
-            qs = [list(x) for x in split_qa(text)] if text else []
-            cache.put(key, {"questions": qs, "text_chars": text_chars})
+            try:
+                items_v2 = chunk_v2(text)["items"] if text else []
+            except Exception as ex:  # noqa: BLE001 —— 单件切题异常不拖垮整轮
+                stats["error"] += 1
+                print(f"[warn] 切题失败 {rel}: {type(ex).__name__}: {ex}", file=sys.stderr)
+                continue
+            qs = [[it["q"], it["a"], it["seq"]] for it in items_v2]
+            if key:
+                cache.put(key, {"questions": qs, "text_chars": text_chars})
         stats["docs"] += 1
-        stats["questions"] += len(qs)
         q_chars = 0
-        n_q = 0
-        for item in qs:
-            q, a = (item, "") if isinstance(item, str) else (item[0], item[1] if len(item) > 1 else "")
-            # 与 split_questions 同口径：非"像问题"的块（长段正文/陈述句）不进聚类，
-            # 否则答案正文会被当成题干互相强并，制造假重复
-            q = clean_question(q) or ""
-            if not q:
-                stats["not_question"] += 1
+        # nq -> (显示题干, 归一答案, 截断后答案长度, seq)
+        keep: dict[str, tuple[str, str, int, int]] = {}
+        for q, a, seq in qs:
+            raw_full = clean_question_text(q)
+            nq = normalize(raw_full)
+            if len(nq) < MIN_NORM:
+                stats["dropped_short_norm"] += 1
                 continue
-            nq = normalize(q)
-            if len(nq) < 6:
-                stats["too_short"] += 1
-                continue
-            q_chars += len(q)
-            n_q += 1
-            out.append((nq, q, rel, normalize(a) if a else ""))
+            raw = raw_full[:Q_TEXT_MAX]
+            ans = (a or "")[:A_TEXT_MAX]
+            old = keep.get(nq)
+            if old is None:
+                keep[nq] = (raw, normalize(ans) if ans else "", len(ans), seq)
+            else:
+                stats["dropped_dup_qkey"] += 1
+                if len(ans) > old[2]:
+                    keep[nq] = (raw, normalize(ans) if ans else "", len(ans), seq)
+        for nq, (raw, ans_norm, _len, _seq) in sorted(keep.items(), key=lambda kv: kv[1][3]):
+            q_chars += len(raw)
+            out.append((nq, raw, rel, ans_norm))
+        n_q = len(keep)
+        stats["questions"] += n_q
         doc_stats[rel] = {"text_chars": text_chars, "q_chars": q_chars, "n_q": n_q}
         n += 1
     return out, doc_stats
@@ -189,6 +219,10 @@ def _pool_answer_covers(ans99: str, anspool: str) -> bool:
     if len(ans99) < 8 or len(anspool) < 8:
         # 短答案按包含/相等判：资源池答案须包含 99 短答或与之相等
         return ans99 == anspool or ans99 in anspool
+    # 已知不足（B4-d 待修）：Jaccard 是对称指标，不校验"池答案是否真包含 99 答案"。
+    # 99 答案比池答案多出上百字符独有内容时 Jaccard 仍可能 >= 0.45，会被放行删除。
+    # B4-a 之前答案覆盖只有 5%（`if not ans99` 直接放行），这条分支基本走不到；
+    # 口径对齐后答案覆盖 82%，它成了主路径，必须补包含率判据。
     return jaccard(grams(ans99), grams(anspool)) >= ANSWER_AGREE
 
 
@@ -202,7 +236,7 @@ def build_clusters(items, auto: float, manual: float, answers=None):
     强并条件：精确同文 或 (LSH 候选 & 汉明<=24 & Jaccard>=auto)。
     0.85<=J<0.92 只记 pending，不 union。
     conflicts：被强并但**答案不同**的对（不撤销并簇，只在 99 区判定时降级为 manual）。
-    局限：答案块靠"答案：/解析：/答："这类标记切分，标记缺失时答案为空，冲突检查不生效；
+    答案块由 chunk_v2 按题块结构给出；整篇无答案的题单答案为空，冲突检查对这类题不生效，
     结果里的 answer_coverage 就是这条判据的覆盖率，低于 30% 会告警，此时 strong 需人工复核。
     """
     hashes = [simhash(t) for t, _, _ in items]
@@ -545,7 +579,12 @@ def main(argv=None) -> int:
             cnt["none"] += 1
             continue
         ratio = f["matched"] / f["total"]
-        # #8：去重口径——重复题块撑高的占比不作数；有未匹配的独特题必须降档
+        # #8：去重口径——重复题块撑高的占比不作数；有未匹配的独特题必须降档。
+        # 注意：collect_questions 已按归一题干逐件去重，所以每件的 items 归一题干两两不同，
+        # total == n_distinct、matched == n_distinct_matched 恒成立，match_ratio 与
+        # distinct_match_ratio 是同一个数。真正兜住"重复题块撑高占比"的是 unmatched_distinct
+        # （与占比无关），MIN_MATCH_RATIO 两条判据因此只是同一条件的两种写法。
+        # 输出字段保留是为了不破坏 verdict_detail 的既有结构。
         n_distinct = len(f["distinct"])
         n_distinct_matched = len(f["distinct_matched"])
         distinct_ratio = n_distinct_matched / n_distinct if n_distinct else 0.0

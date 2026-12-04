@@ -139,7 +139,7 @@ def test_pool_answer_missing_is_conflict_not_strong(tmp_path, monkeypatch):
 
 def test_invalid_pool_status_blocks_strong(tmp_path, monkeypatch):
     """池样本在账本里是 rejected：即便题面同文也不能当删除见证。"""
-    body = f"## 1. {Q_A}\n\n答：" + "答案" * 30
+    body = f"## 1. {Q_A}\n\n答：" + "答案" * 40
     _corpus(tmp_path, monkeypatch, body, body, status="rejected")
     out = tmp_path / "r.json"
     assert cl.main(["--no-cache", "--out", str(out)]) == 0
@@ -183,24 +183,47 @@ def test_lsh_recall_estimate_finds_exact_match():
 
 
 def test_repeated_blocks_cannot_pad_match_ratio(tmp_path, monkeypatch):
-    """#8：19 份重复命中题 + 1 份独特未匹配题 → 去重占比 0.5，不得判 strong。"""
-    dup = f"1. {Q_A}\n答：" + "答案" * 30
+    """#8：19 份重复命中题 + 1 份独特未匹配题 → 占比 0.5，不得判 strong。
+
+    答案相同的重复块由 chunker 折叠成同一题的答案要点，答案不同的重复块由
+    collect_questions 按归一题干去重——两条路径都不让出现次数撑高占比。
+    match_ratio 与 distinct_match_ratio 同为 0.5（collect 已逐件去重，两者恒等）。
+    """
+    dup = f"1. {Q_A}\n\n答：" + "答案" * 40
     pool_body = dup
-    q99_body = "\n".join([dup] * 19 + ["20. Redis 持久化机制是什么？\n答：" + "另一答案" * 30])
+    q99_body = "\n\n".join([dup] * 19
+                           + ["20. Redis 持久化机制是什么？\n\n答：" + "另一答案" * 40])
     _corpus(tmp_path, monkeypatch, pool_body, q99_body)
     out = tmp_path / "r.json"
     assert cl.main(["--no-cache", "--out", str(out)]) == 0
-    rec = {v["rel"]: v for v in json.loads(out.read_text(encoding="utf-8"))["verdict_detail"]}["99d\\件.md"]
-    assert rec["match_ratio"] >= 0.9            # 出现次数口径被撑高
+    res = json.loads(out.read_text(encoding="utf-8"))
+    rec = {v["rel"]: v for v in res["verdict_detail"]}["99d\\件.md"]
+    assert rec["match_ratio"] == 0.5
     assert rec["distinct_match_ratio"] == 0.5   # 去重口径只有一半
     assert rec["verdict"] != "strong"
     assert any("unmatched_distinct" in r for r in rec["reasons"])
 
 
+def test_pool_answer_covers_short_answer_branch():
+    """#12 短答案分支：99 短答必须被池答案包含或相等，否则算冲突。
+
+    端到端夹具走的是"池完全没答案"分支，覆盖不到这里；这条直接盯住分支本身。
+    """
+    assert cl._pool_answer_covers("线程不安全", "线程不安全") is True
+    assert cl._pool_answer_covers("线程不安全", "这个类线程不安全哦") is True
+    assert cl._pool_answer_covers("线程不安全", "hashmap允许null键且非线程安全") is False
+    assert cl._pool_answer_covers("线程不安全", "") is False
+
+
 def test_short_meaningful_answer_conflict_is_manual(tmp_path, monkeypatch):
-    """#12：99 短答案"线程不安全"、池无答案 → 冲突降 manual，不再被短答案闸放行。"""
-    pool_body = f"1. {Q_A}？\n" + "补充说明文字" * 20      # 池版本无答案标记
-    q99_body = f"1. {Q_A}？\n答：线程不安全\n" + "补充说明文字" * 20
+    """#12：99 短答案"线程不安全"、池答案不含它 → 冲突降 manual，不被短答案闸放行。"""
+    extra = ["说说 JVM 内存模型", "说说 GC 分代收集", "说说 AQS 原理", "说说 volatile 的作用",
+             "说说线程池参数", "说说类加载过程", "说说索引失效场景"]
+    pool_ans = ("HashMap 允许 null 键和 null 值，Hashtable 不允许；Hashtable 的方法都带 "
+                "synchronized，HashMap 需要自己保证并发安全。")
+    common = "\n\n".join(f"{i+2}. {q}\n\n答：" + "答案说明" * 10 for i, q in enumerate(extra))
+    pool_body = f"1. {Q_A}\n\n答：{pool_ans}\n\n" + common
+    q99_body = f"1. {Q_A}？\n\n答：线程不安全\n\n" + common
     _corpus(tmp_path, monkeypatch, pool_body, q99_body)
     out = tmp_path / "r.json"
     assert cl.main(["--no-cache", "--out", str(out)]) == 0
@@ -228,7 +251,7 @@ def test_cache_key_includes_content_hash(tmp_path):
 
 def test_witness_content_mismatch_blocks_strong(tmp_path, monkeypatch):
     """#11：台账状态合法但池文件字节与登记 sha256 不符 → 见证 invalid。"""
-    body = f"## 1. {Q_A}\n\n答：" + "答案" * 30
+    body = f"## 1. {Q_A}\n\n答：" + "答案" * 40
     build, root = _corpus(tmp_path, monkeypatch, body, body)
     import hashlib
     real_sha = hashlib.sha256((root / "pool" / "池.md").read_bytes()).hexdigest()

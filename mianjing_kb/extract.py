@@ -43,6 +43,8 @@ from mianjing_kb.chunker import chunk_v2  # noqa: E402
 NOW_FMT = "%Y-%m-%dT%H:%M:%S"
 MIN_CHARS = config.TEXT_MIN_CHARS
 MIN_NORM = 4
+Q_TEXT_MAX = 2000      # 落库题干显示上限；cluster 取题口径复用同一常量，避免两处漂移
+A_TEXT_MAX = 20000     # 落库答案显示上限
 
 
 _HEAD_LINE = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.+?)(\r?\n)?$")
@@ -286,15 +288,15 @@ def _rows_from_text(doc_hash: str, text: str, stats: dict | None = None) -> list
         q_text = clean_question_text(raw_q)
         a_text = it["a"]
         if stats is not None:
-            if len(q_text) > 2000:
+            if len(q_text) > Q_TEXT_MAX:
                 stats["truncated_q"] += 1
-            if len(a_text) > 20000:
+            if len(a_text) > A_TEXT_MAX:
                 stats["truncated_a"] += 1
         rows.append({
             "doc_hash": doc_hash,
             "seq": it["seq"],
-            "q_text": q_text[:2000],   # 只洗显示文本，a_text 不动
-            "a_text": a_text[:20000],
+            "q_text": q_text[:Q_TEXT_MAX],   # 只洗显示文本，a_text 不动
+            "a_text": a_text[:A_TEXT_MAX],
             "span_start": it["span"][0],
             "span_end": it["span"][1],
             "qtype": it["qtype"],

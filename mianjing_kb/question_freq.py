@@ -321,8 +321,9 @@ def extract(path: Path) -> str:
 def split_qa(text: str) -> list[tuple[str, str]]:
     """把文本切成 (题干块, 答案块) 列表（均未归一化）。
 
-    DEPRECATED：extract 已改用 chunker.chunk_v2；本函数只保留给 cluster 的旧
-    缓存/对照路径，完成迁移后应删除。新代码不要再用它切题。
+    DEPRECATED：extract 与 cluster 都已改用 chunker.chunk_v2（cluster 2026-12-05 迁移完成），
+    入库与删除闸门链路都不再调用本函数。仍在用的是本模块自带的 CLI 统计路径
+    （`question_freq.main()` → `split_questions`）与单测对照，新代码不要再用它切题。
     题干块仍需再过 `_clean_question` 才知是否真是题；答案块用于"同题不同答"的对抗判定
     （聚类删重只看题干会把"题目一样、答案不同"的两份资料判成重复）。
     """
@@ -632,7 +633,7 @@ def main(argv=None) -> int:
             stats["error"] += 1
             print(f"[warn] 抽取失败 {p.name}: {type(ex).__name__}", file=sys.stderr)
             continue
-        if len(text.strip()) < 80:
+        if len(text.strip()) < config.TEXT_MIN_CHARS:
             stats["no_text"] += 1
             continue
         qs = split_questions(text)
