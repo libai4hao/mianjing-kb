@@ -106,14 +106,16 @@
     本批未改值，但标定基础已变，**下一批必须重新标定**：
     - `MIN_TEXT_COVERAGE=0.10` **变松**：分子从"带 120 字符硬上限、不去重的 `clean_question`"
       变成"去重后、不截断的 `clean_question_text`"，分母只从 `read_text()` 换成 `text_of()`；
-      池内 md/txt 抽 400 件实测低于 0.10 的件数 331→281。**当前 3 件 99 区文件的 text_coverage
-      是 0.0064 / 0.0058 / 0.0001，全靠这一条否决**——放宽它闸门立刻失守。
+      池内 md/txt 抽 400 件实测低于 0.10 的件数 331→281。当前 3 件 99 区文件的 text_coverage
+      是 0.0064 / 0.0058 / 0.0001。**更正**：它不是这三件的唯一否决项——每件另有 4~6 条独立
+      理由（`match_ratio 0.00/0.10`、`unmatched_distinct 85/57/1`、`answer_conflicts`、
+      `pool_status_invalid 42`、`pending`），放宽到 0 三件仍全 `manual`，闸门不会因此失守。
     - `MIN_MATCH_RATIO` 的两条判据（`match_ratio` / `distinct_match_ratio`）已退化为同一条：
       `collect_questions` 逐件按归一题干去重后 `total == distinct_questions` 恒成立。真正兜住
       #8 的是 `unmatched_distinct`（等价于"该件所有独特题必须 100% 命中"）。输出字段保留。
     - `ANSWER_AGREE=0.45` 用对称 Jaccard，不校验"池答案是否真包含 99 答案"；实测 99 答案多出
-      约 100 字符独有内容仍判 `strong`。口径对齐前答案覆盖只有 5%（`if not ans99` 直接放行），
-      这条分支基本走不到，现在它是主路径 → 待办 **B4-d** 补包含率判据。
+      约 35 字符独有内容仍判 `strong`。口径对齐前答案覆盖只有 5%（`if not ans99` 直接放行），
+      这条分支基本走不到，现在它是主路径 → **已由 B4-d 补包含率判据**（见下）。
     - 3 件 99 区文件各自同时踩中多条独立否决理由，无一接近 `strong`，没有可供标定的正样本。
   - **B4-b 核销为非缺陷**：`q_norm_hash != sha256(q_norm)[:16]` 在 19015 行中 0 例、0 个哈希
     碰撞组、0 行落在 `len(q_norm)==500`——B3-3 取消截断后结构上已不可能发生。
@@ -149,17 +151,62 @@
       闸门不再调用，模块自带 CLI 统计路径仍在用"，并把该 CLI 硬编码的 `< 80` 统一到
       `config.TEXT_MIN_CHARS`；`docs/15` §2.4 补"两条判据已退化"与阈值标定状态；`docs/32` 补
       对齐边界。
+  - **B4-d 落地：删除方向补答案包含率判据**（`cluster.py`）：
+    - 缺口是真的：`_pool_answer_covers` 长答案分支只有对称 Jaccard。夹具实测池答案 40 字、
+      99 答案 = 池答案 + 约 35 字独有内容时，Jaccard 仍 ≥ 0.45 → 端到端 `verdict99={"strong":1}`、
+      `answer_conflicts=0`，**会删掉带独有答案内容的件**。新增 `ANSWER_CONTAIN=0.80` 与
+      `_answer_containment()`（`|grams(ans99)∩grams(anspool)| / |grams(ans99)|`），长答案分支改为
+      `jaccard >= ANSWER_AGREE and containment >= ANSWER_CONTAIN`——AND，只收紧不放宽
+      （containment ≥ Jaccard 恒成立，新判据只在 J∈[0.45,0.80) 区间生效）。短答案分支未改。
+    - **阈值 0.80 没有真实语料支撑，标定尝试失败**：带真实库全量跑，99↔池"当前判为覆盖"的直接
+      配对只有 46 对，包含率 min=0.4874 / p25=0.6667 / p50=0.7132 / p75=0.8294 / max=1.0。
+      逐条人工核对全部 36 对 `cont<0.85`：**全是同一份 JavaGuide 文档的不同乱码版本**
+      （99 区 v1.0/v2.0 ↔ 池内 v3.0/夜间模式，源文件 GBK→UTF-8 有损转换烤进大量 U+FFFD，
+      `normalize()` 剥掉后只剩散落孤立汉字），差异是"乱码不一样"不是"内容不一样"。
+      这批数据里包含率低 ≠ 内容丢失，不能当标定依据。0.80 取自干净文本夹具的一阶语义
+      （完全相同 1.0 / 99 是池的子集 1.0 / 轻度改写 0.8571 / 多一句独有内容 0.6747）。
+      **拿到不含乱码的 99↔池正负样本后必须重标定。**
+    - **真实语料 A/B（判定增量 0）**：`verdict99` 前后都是 `{"manual": 3}`；`direct_strong_pairs`
+      50→16、`answer_conflicts` 172→206（34 对由 strong 转冲突，正是上面那批乱码对）；
+      `strong_pairs` / `pending_pairs` / `clusters_ge2_with_pool` 全未变。逐件：v1.1 pdf
+      `answer_conflicts` 26→28；v1.0 md `matched` 6→2、`match_ratio` 0.10→0.03、
+      `unmatched_distinct` 57→61；v2.0 md 无变化。三件本就各被 4~6 条独立理由挡住，
+      增量全部落在已否决的件上。
+    - 顺带核销两处文档与代码不符：`build_clusters` docstring 原称返回的 `conflicts`
+      "只在 99 区判定时降级为 manual"，实为**死输出**（`main` 只读 `direct_pool_matches` 的逐题
+      结论，该列表仅被 `tests/test_cluster.py` 的结构断言读取），且方向不可靠——池题索引在前、
+      `check_answers` 按 `a<b` 调用，99↔池 对是反着比的（B4-d 引入非对称包含率后更明显）。
+      修正方向需要给 `build_clusters` 传 `n_pool`，属签名变更，按重构铁律第 1 条未做；
+      docstring 已改为如实描述并标注"接入判定前必须先修"。另一处是 `MIN_TEXT_COVERAGE`
+      被写成"当前唯一有效否决项、放宽即失守"，实测不成立（见上"阈值标定状态"）。
+  - **B4-d 提交前独立复审返工**（只读复审，代码层面无"必须修"）：
+    - 必须修 1 条：CHANGELOG 仍写"待办 B4-d"与 `docs/15`/`docs/32` 已宣告落地自相矛盾——已同步。
+    - 建议修 3 条已采纳 2 条：`_answer_containment` 的空集守卫是死分支（`grams` 只对空串返回空集，
+      唯一调用点已保证 `len(ans99)>=8`），补注释说明为何返回 1.0 而非 0.0；新增
+      `test_answer_contain_threshold_stays_inside_clean_text_bracket` 钉住阈值区间——原先两条测试
+      只把阈值夹在 (0.6747, 0.8571] 的开区间里，静默改成 0.75 / 0.85 不会红。
+    - 建议修 1 条未采纳（附理由）：`build_clusters` 反向 `conflicts` 的长分支零测试覆盖、且修正需
+      给 `build_clusters` 传 `n_pool`（签名变更，撞重构铁律第 1 条）。它当前不参与判定，改方向
+      反而会改动一个公开返回值的**内容**；已在 docstring 标注为"接入判定前必须先修"，并列入后续项。
+    - 复审核销为非问题的项：方向未传反（`direct_pool_matches` 的 `i` 遍历 `range(n_pool, len)`、
+      候选只收 `<n_pool`）；只收紧不放宽（containment ≥ Jaccard 恒成立）；"99 远短于池"
+      （9 字 vs 65 字，cont=1.0 但 J=0.1311）改前改后同为冲突，无新增误拦；短/长 8 字分界是既有
+      行为且偏向安全。
   - 新增/改写测试：`tests/test_cluster_prod_parity.py`（14 条）、`tests/test_cluster.py`
     （`test_repeated_blocks_cannot_pad_match_ratio` 的 `>= 0.9` 改 `== 0.5` 是收紧；
     `*30 → *40` 是修正夹具正文不足 100 字符；`test_short_meaningful_answer_conflict_is_manual`
-    重写以恢复 #12 覆盖——均非放宽断言）。
-  - **后续项（未做）**：B4-d 答案包含率判据；`MIN_TEXT_COVERAGE` / `ANSWER_AGREE` /
-    `MIN_MATCH_RATIO` 用新口径重标定；池题集来源改走 `extract` 单身份以消除源件与 md 产物双计；
-    `TextCache` 按 `CACHE_VERSION` 前缀 prune 死键（生产缓存 137 MB / 2850 条全是旧版本）；
-    抽取失败时正式 `cluster_result.json` 不刷新、`status.py` 读旧判定的问题（让消费方识别
-    `complete=false`）；`docs/23` 的 `MIN_NORM=6` 属历史复核快照，不改。
-  - 全量 pytest 通过、ruff 通过、`chunk_regress --check` 通过（题 9880 / 空答案 1494 / 弱题 465；
-    生产链路 9294 / 1400 / 805，structure_loss 0）、privacy_scan 0 命中、doc_audit 通过。
+    重写以恢复 #12 覆盖——均非放宽断言）。B4-d 新增 4 条：拒绝独有内容 / 接受子集与轻度改写 /
+    端到端阻断 strong / 阈值区间钉子。实测把 `ANSWER_CONTAIN` 置 0 时前两条中的拒绝例与端到端
+    例转红（`answer_conflicts: 0`、`verdict99: {"strong": 1}`），接受例保持绿。
+  - **后续项（未做）**：`MIN_TEXT_COVERAGE` / `ANSWER_AGREE` / `ANSWER_CONTAIN` /
+    `MIN_MATCH_RATIO` 用新口径重标定（`ANSWER_CONTAIN` 尤其缺真实样本）；池题集来源改走 `extract`
+    单身份以消除源件与 md 产物双计；`TextCache` 按 `CACHE_VERSION` 前缀 prune 死键（生产缓存
+    137 MB / 2850 条全是旧版本）；抽取失败时正式 `cluster_result.json` 不刷新、`status.py`
+    读旧判定的问题（让消费方识别 `complete=false`）；`build_clusters` 的 `conflicts` 方向修正
+    （需签名变更）；`docs/23` 的 `MIN_NORM=6` 属历史复核快照，不改。
+  - 全量 pytest 通过（1303 passed / 5 skipped / 6 xfailed）、ruff 通过、`chunk_regress --check`
+    通过（题 9880 / 空答案 1494 / 弱题 465；生产链路 9294 / 1400 / 805，structure_loss 0）、
+    privacy_scan 0 命中（333 文件）、doc_audit 通过（67 份 docs）。
 
 ## 2026-12-03
 

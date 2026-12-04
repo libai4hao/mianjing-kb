@@ -52,6 +52,13 @@ from mianjing_kb.question_freq import (DSU, close_word, grams, hamming,  # noqa:
                            jaccard, normalize, simhash)
 
 ANSWER_AGREE = 0.45      # 答案块 Jaccard 低于此值 → 视为"同题不同答"，不许自动删
+# 99 答案的 2-gram 被池答案包含的比例下限。Jaccard 对称，池答案更长时 99 多出一整段独有
+# 内容仍能 >= ANSWER_AGREE，删除会丢内容；包含率是单向的，专治这个方向。
+# 阈值按干净文本的一阶语义取：完全相同 / 99 是池的子集 = 1.0，轻度改写 ≈ 0.86，
+# 多出一句独有内容 ≈ 0.67 —— 0.80 落在"改写仍可删"与"多一句就拦"之间。
+# 真实语料无法用来标定：实测 2026-12-05 全量 46 对直接配对里，cont<0.85 的 36 对全是同一份
+# 文档的不同乱码版本（见 docs/15 §2.4「阈值标定状态」），其包含率低是乱码噪声不是内容差异。
+ANSWER_CONTAIN = 0.80
 
 DOC_EXTS = {".pdf", ".docx", ".doc", ".md", ".txt"}
 # chunker/切题口径变更必须让旧缓存整体失效；key 前缀版本号，避免 v1 的块被 v2 复用。
@@ -204,6 +211,16 @@ def collect_questions(paths, cache: TextCache, stats: defaultdict, limit: int = 
     return out, doc_stats
 
 
+def _answer_containment(ans99: str, anspool: str) -> float:
+    """99 答案的 2-gram 有多大比例落在池答案里（单向，与 Jaccard 的对称性互补）。"""
+    g99 = grams(ans99)
+    if not g99:
+        # grams 只对空串返回空集，而唯一调用点已保证 len(ans99) >= 8，到不了这里；
+        # 留着是为了直接调用时不除零，1.0 与 _pool_answer_covers「99 无答案无丢失风险」同义。
+        return 1.0
+    return len(g99 & grams(anspool)) / len(g99)
+
+
 def _pool_answer_covers(ans99: str, anspool: str) -> bool:
     """资源池答案能否覆盖 99 区答案（删除方向的单向校验）。
 
@@ -211,6 +228,9 @@ def _pool_answer_covers(ans99: str, anspool: str) -> bool:
     两边都有答案才比相似度。99 本身没有答案时没有"丢失答案"的风险，返回 True。
     #12：短答案（<8 归一字符）不再无条件放行——非空短答案也是实质内容，
     资源池缺答案或答案不同时同样判冲突（"线程不安全"这类短答会被旧闸漏掉）。
+
+    B4-d：长答案除 Jaccard 外还要过包含率——99 答案里池答案没有的 2-gram 超过
+    1-ANSWER_CONTAIN 就说明 99 有独有内容，删掉会丢。两条判据是 AND，只收紧不放宽。
     """
     if not ans99:
         return True
@@ -219,11 +239,8 @@ def _pool_answer_covers(ans99: str, anspool: str) -> bool:
     if len(ans99) < 8 or len(anspool) < 8:
         # 短答案按包含/相等判：资源池答案须包含 99 短答或与之相等
         return ans99 == anspool or ans99 in anspool
-    # 已知不足（B4-d 待修）：Jaccard 是对称指标，不校验"池答案是否真包含 99 答案"。
-    # 99 答案比池答案多出上百字符独有内容时 Jaccard 仍可能 >= 0.45，会被放行删除。
-    # B4-a 之前答案覆盖只有 5%（`if not ans99` 直接放行），这条分支基本走不到；
-    # 口径对齐后答案覆盖 82%，它成了主路径，必须补包含率判据。
-    return jaccard(grams(ans99), grams(anspool)) >= ANSWER_AGREE
+    return (jaccard(grams(ans99), grams(anspool)) >= ANSWER_AGREE
+            and _answer_containment(ans99, anspool) >= ANSWER_CONTAIN)
 
 
 def _answer_conflict(ans99: str, anspool: str) -> bool:
@@ -235,7 +252,10 @@ def build_clusters(items, auto: float, manual: float, answers=None):
 
     强并条件：精确同文 或 (LSH 候选 & 汉明<=24 & Jaccard>=auto)。
     0.85<=J<0.92 只记 pending，不 union。
-    conflicts：被强并但**答案不同**的对（不撤销并簇，只在 99 区判定时降级为 manual）。
+    conflicts：被强并但**答案不同**的对。**本函数返回值里的 conflicts 不参与 99 区判定**——
+    main 只用 direct_pool_matches 的逐题结论（那里 99↔池 方向正确），这个列表目前只被
+    tests/test_cluster.py 的结构断言读取。方向也不可靠：池题索引在前、check_answers 按
+    a<b 调用，所以 99↔池 对在这里是反着比的（B4-d 引入非对称包含率后更明显）。
     答案块由 chunk_v2 按题块结构给出；整篇无答案的题单答案为空，冲突检查对这类题不生效，
     结果里的 answer_coverage 就是这条判据的覆盖率，低于 30% 会告警，此时 strong 需人工复核。
     """

@@ -215,6 +215,62 @@ def test_pool_answer_covers_short_answer_branch():
     assert cl._pool_answer_covers("线程不安全", "") is False
 
 
+def test_pool_answer_covers_rejects_unique_content_in_99_answer():
+    """B4-d：99 答案含池答案没有的独有内容 → 不得判覆盖，否则删除会丢内容。
+
+    对称 Jaccard 在池答案较长、99 答案多出一段独有内容时仍能 >= ANSWER_AGREE。
+    """
+    pool_raw = ("数组加链表加红黑树，扩容时按两倍容量迁移，链表长度超过八转红黑树，"
+                "负载因子零点七五，并发场景用 ConcurrentHashMap。")
+    extra = "另外扩容时还要注意并发场景下 rehash 的可见性问题，以及红黑树退化回链表的阈值。"
+    assert cl._pool_answer_covers(normalize(pool_raw + extra), normalize(pool_raw)) is False
+
+
+def test_pool_answer_covers_accepts_subset_and_light_rewrite():
+    """99 答案是池答案的子集或轻度改写 → 仍算覆盖（删除不丢内容）。"""
+    pool = normalize("数组加链表加红黑树，扩容时按两倍容量迁移，链表长度超过八转红黑树。")
+    assert cl._pool_answer_covers(pool, pool) is True
+    assert cl._pool_answer_covers(normalize("数组加链表加红黑树，扩容时按两倍容量迁移。"),
+                                  normalize("数组加链表加红黑树，扩容时按两倍容量迁移，"
+                                            "链表长度超过八转红黑树，负载因子零点七五。")) is True
+    assert cl._pool_answer_covers(
+        normalize("数组加链表加红黑树，扩容时按两倍容量迁移，链表长度超过八就转成红黑树。"),
+        pool) is True
+
+
+def test_answer_contain_threshold_stays_inside_clean_text_bracket():
+    """ANSWER_CONTAIN 必须落在「多一句独有内容」与「轻度改写」之间，否则上面两条会同时失效。
+
+    上面两条只把阈值夹在 (0.6747, 0.8571] 的开区间里，静默改成 0.75 或 0.85 都不会红；
+    这条直接钉住区间本身。阈值目前无真实语料支撑（见 docs/15 §2.4），改动必须显式过这里。
+    """
+    base = ("数组加链表加红黑树，扩容时按两倍容量迁移，链表长度超过八转红黑树，"
+            "负载因子零点七五，并发场景用 ConcurrentHashMap。")
+    reject = cl._answer_containment(
+        normalize(base + "另外扩容时还要注意并发场景下 rehash 的可见性问题，"
+                         "以及红黑树退化回链表的阈值。"), normalize(base))
+    accept = cl._answer_containment(
+        normalize("数组加链表加红黑树，扩容时按两倍容量迁移，链表长度超过八就转成红黑树。"),
+        normalize("数组加链表加红黑树，扩容时按两倍容量迁移，链表长度超过八转红黑树。"))
+    assert reject < cl.ANSWER_CONTAIN <= accept, (reject, cl.ANSWER_CONTAIN, accept)
+
+
+def test_99_answer_with_unique_content_blocks_strong(tmp_path, monkeypatch):
+    """B4-d 端到端：99 件每题答案都比池多一段独有内容 → 必须降 manual，不得判 strong。"""
+    qs = ["说说 JVM 内存模型", "说说 GC 分代收集", "说说 AQS 原理", "说说 volatile 的作用",
+          "说说线程池参数", "说说类加载过程", "说说索引失效场景", "说说 Redis 持久化"]
+    pool_a = "堆与栈与方法区，线程间靠 happens-before 规则保证可见性。"
+    extra = "另外还要注意本地方法栈与程序计数器的作用，以及指令重排的边界情况。"
+    _corpus(tmp_path, monkeypatch,
+            "\n\n".join(f"## {i+1}. {q}？\n\n答：{pool_a}" for i, q in enumerate(qs)),
+            "\n\n".join(f"## {i+1}. {q}？\n\n答：{pool_a}{extra}" for i, q in enumerate(qs)))
+    out = tmp_path / "r.json"
+    assert cl.main(["--no-cache", "--out", str(out)]) == 0
+    rec = {v["rel"]: v for v in json.loads(out.read_text(encoding="utf-8"))["verdict_detail"]}["99d\\件.md"]
+    assert rec["verdict"] != "strong", rec["reasons"]
+    assert rec["answer_conflicts"], rec
+
+
 def test_short_meaningful_answer_conflict_is_manual(tmp_path, monkeypatch):
     """#12：99 短答案"线程不安全"、池答案不含它 → 冲突降 manual，不被短答案闸放行。"""
     extra = ["说说 JVM 内存模型", "说说 GC 分代收集", "说说 AQS 原理", "说说 volatile 的作用",
