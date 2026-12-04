@@ -297,7 +297,8 @@ def cmd_regress_diff(args):
     lines.append(f"合计 丢 {lost} 增 {gained} 新增弱题 {weak_new}")
     out_file(args.out, "regress-diff.txt").write_text("\n".join(lines), encoding="utf-8")
     print(json.dumps({"lost": lost, "gained": gained, "weak_new": weak_new}, ensure_ascii=False))
-    return 0
+    # 丢题或新增弱题都是回归：必须非零退出，否则脚本/CI 拿不到失败信号。
+    return 1 if (lost or weak_new) else 0
 
 
 # 逐规则消融：把单条规则临时替换成“永不命中”，跑完立刻还原。

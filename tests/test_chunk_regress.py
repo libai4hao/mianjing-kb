@@ -102,3 +102,69 @@ def test_make_refuses_incomplete_baseline(tmp_path, monkeypatch, capsys):
     rc = cr.main(["--docs", str(docs), "--baseline", str(baseline), "--make"])
     assert rc == 2 and not baseline.exists()
     assert "不完整基线" in capsys.readouterr().err
+
+
+# ---- 生产链路口径（text_of → chunk_v2）与 structure_loss ----
+
+def _base(**over):
+    total = {"questions": 100, "empty_answers": 10, "weak_questions": 3, "probe": 0,
+             "prod_questions": 100, "prod_empty_answers": 10,
+             "prod_weak_questions": 3, "prod_probe": 0}
+    total.update(over)
+    return {"missing": 0, "total": total,
+            "per_doc": {"h1": {"questions": 100, "prod_questions": 100,
+                               "empty_answers": 10, "weak_questions": 3,
+                               "prod_empty_answers": 10, "prod_weak_questions": 3}}}
+
+
+def test_measure_chain_reports_both_pipelines():
+    """门禁必须同时量原始 md 与生产链路（text_of 产物），否则量错管线。"""
+    m = cr.measure_chain(MD, MD)
+    assert set(m) == (set(cr.KEYS) | {cr.PROD_PREFIX + k for k in cr.KEYS}
+                      | {"structure_loss"})
+    assert m["questions"] == m["prod_questions"] >= 2
+    assert m["structure_loss"] is False
+
+
+def test_measure_chain_flags_structure_loss():
+    """原始 md 能切出题、生产链路 0 题 → structure_loss（docs/16 G2-b）。"""
+    m = cr.measure_chain(MD, "")
+    assert m["questions"] >= 2
+    assert m["prod_questions"] == 0
+    assert m["structure_loss"] is True
+
+
+def test_compare_fails_on_structure_loss():
+    """structure_loss 不看基线、无条件 FAIL：静默 0 题不许进基线。"""
+    base = _base()
+    cur = _base(prod_questions=0)
+    cur["per_doc"] = {"h1": {**base["per_doc"]["h1"], "prod_questions": 0,
+                             "structure_loss": True}}
+    v = cr.compare(cur, base)
+    assert v["verdict"] == "FAIL" and any("structure_loss" in f for f in v["fails"])
+
+
+def test_compare_fails_on_prod_question_jump():
+    v = cr.compare(_base(prod_questions=140), _base())
+    assert v["verdict"] == "FAIL" and any("prod_questions" in f for f in v["fails"])
+
+
+def test_compare_fails_when_prod_weak_questions_grow():
+    v = cr.compare(_base(prod_weak_questions=4), _base())
+    assert v["verdict"] == "FAIL" and any("prod_weak_questions" in f for f in v["fails"])
+
+
+def test_make_refuses_structure_loss_baseline(tmp_path, monkeypatch, capsys):
+    """--make 遇 structure_loss 拒绝写基线：丢题不得被基线化。"""
+    docs = tmp_path / "docs.txt"
+    docs.write_text("h1\n", encoding="utf-8")
+    baseline = tmp_path / "base.json"
+    monkeypatch.setattr(cr, "run", lambda *a: {
+        "docs": 1, "missing": 0, "structure_loss": 1,
+        "total": {"questions": 2, "empty_answers": 0, "weak_questions": 0, "probe": 0,
+                  "prod_questions": 0, "prod_empty_answers": 0,
+                  "prod_weak_questions": 0, "prod_probe": 0},
+        "per_doc": {"h1": {"questions": 2, "prod_questions": 0, "structure_loss": True}}})
+    rc = cr.main(["--docs", str(docs), "--baseline", str(baseline), "--make"])
+    assert rc == 2 and not baseline.exists()
+    assert "structure_loss" in capsys.readouterr().err
