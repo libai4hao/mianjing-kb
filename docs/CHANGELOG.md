@@ -43,6 +43,18 @@
     不是规则回归。新增判据入基线：`a_bleed` 5 / 5、`probe` 38 / 20、答案吞行 217 / 308。
   - 重建后 `chunk_regress --check` **PASS**（`missing` 0、`structure_loss` 0）。
 
+- **扣除区盲区显式计数（P2-1）**：`coverage` 对"被水印/页码/目录规则扣掉的行"是盲的
+  （既不进 item，又从分母剔除），`leftovers` 也只统计 `why=未识别正文`。
+  - `chunk_v2` 新增 `deduct_suspect`：按行统计 `inside_items`（落在 item span 内）与
+    `adjacent_items`（不落 item 内但紧邻边界前后 2 行，最可能是上一题答案尾部或下一题题干被吞）。
+  - `eval_cluster md_stats` 透出 `deduct_suspect_inside_lines` / `_adjacent_lines` / `_docs`。
+  - 只计数不改切题结果：门禁六项指标与 `structure_loss` 全部不变。
+
+- **只读保证从约定改为实测（P2-2）**：`MJKB_CHUNK_DIAG_STRICT_READONLY` 原本是 `pass` 空壳。
+  现在 `open_ro()` 在该环境变量下会实测连接写不进去：事务内建探测表，只读连接必须抛
+  `attempt to write a readonly database`，可写连接则建表后立刻 `ROLLBACK`（DDL 事务性，不留痕）
+  并 fatal 退出。实测 `BEGIN IMMEDIATE` 在只读连接上也会成功，不能当探针，故未采用。
+
 ## 2026-12-05
 
 - **P2 局部收口：`safe_join` 之后的 TOCTOU 窗口**：此前 `safe_join()` 只返回校验过的路径快照，

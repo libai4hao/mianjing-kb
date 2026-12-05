@@ -58,11 +58,36 @@ def resolve_md(corpus, rel):
     return None
 
 
+def _assert_readonly(conn, kb):
+    """STRICT_READONLY：实测连接写不进去，而不是只信 URI。
+
+    判据：事务内建一张探测表，只读连接必须抛 "attempt to write a readonly database"；
+    可写连接会建表后立刻 ROLLBACK（SQLite 的 DDL 是事务性的，不留痕）。
+    注意：`BEGIN IMMEDIATE` 在只读连接上也会成功，不能当探针（实测）。
+    """
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("CREATE TABLE __strict_ro_probe__ (x)")
+    except sqlite3.OperationalError as ex:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.OperationalError:
+            pass
+        if "readonly" in str(ex).lower() or "read-only" in str(ex).lower():
+            return
+        raise SystemExit(f"[fatal] STRICT_READONLY 校验异常：{kb}: {ex}")
+    conn.execute("ROLLBACK")
+    raise SystemExit(f"[fatal] STRICT_READONLY 校验失败：{kb} 可写，诊断不允许写库")
+
+
 def open_ro(kb):
     """生产库只以只读方式打开（判据：诊断不得写库）。"""
     if not Path(kb).exists():
         raise SystemExit(f"[fatal] 库不存在：{kb}")
-    return sqlite3.connect(kbdb.ro_uri(kb), uri=True)
+    conn = sqlite3.connect(kbdb.ro_uri(kb), uri=True)
+    if os.environ.get("MJKB_CHUNK_DIAG_STRICT_READONLY"):
+        _assert_readonly(conn, kb)
+    return conn
 
 
 def read_hash_list(path):
@@ -442,8 +467,8 @@ def build_parser():
 
 
 def main(argv=None):
-    if os.environ.get("MJKB_CHUNK_DIAG_STRICT_READONLY"):     # 预留：CI 里可校验只读
-        pass
+    # MJKB_CHUNK_DIAG_STRICT_READONLY：只读保证不再只是"约定"——open_ro() 会实测连接
+    # 写不进去（事务内建探测表 + 回滚），可写则直接 fatal 退出，不再静默放行。
     args = build_parser().parse_args(argv)
     return args.func(args)
 

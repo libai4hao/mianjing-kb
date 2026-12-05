@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
 """切题诊断 CLI（docs/61 T42）：离线部分的自检。"""
+import sqlite3
+
+import pytest
+
 from mianjing_kb import chunk_diag as D
 
 
@@ -104,3 +108,41 @@ def test_dedup_toggle_keeps_duplicates_when_disabled():
         assert len(D.C.chunk_v2(dup)["items"]) == 2
     finally:
         D.C._DEDUP_ENABLED = True
+
+
+# ---- STRICT_READONLY：只读保证要实测，不能只信 URI ----
+
+def _make_db(tmp_path):
+    dbp = tmp_path / "kb.sqlite"
+    c = sqlite3.connect(str(dbp))
+    c.execute("CREATE TABLE t (x)")
+    c.commit()
+    c.close()
+    return dbp
+
+
+def test_strict_readonly_accepts_ro_connection(tmp_path, monkeypatch):
+    monkeypatch.setenv("MJKB_CHUNK_DIAG_STRICT_READONLY", "1")
+    conn = D.open_ro(_make_db(tmp_path))          # 不抛即通过
+    assert conn.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 0
+    conn.close()
+
+
+def test_strict_readonly_rejects_writable_connection(tmp_path, monkeypatch):
+    dbp = _make_db(tmp_path)
+    monkeypatch.setattr(D.kbdb, "ro_uri", lambda p: str(p))   # 模拟"被改成可写打开"
+    monkeypatch.setenv("MJKB_CHUNK_DIAG_STRICT_READONLY", "1")
+    with pytest.raises(SystemExit):
+        D.open_ro(dbp)
+    # 探测表必须已回滚，不留痕
+    c = sqlite3.connect(str(dbp))
+    assert c.execute(
+        "SELECT name FROM sqlite_master WHERE name='__strict_ro_probe__'").fetchall() == []
+    c.close()
+
+
+def test_open_ro_without_strict_env_is_unchanged(tmp_path, monkeypatch):
+    monkeypatch.delenv("MJKB_CHUNK_DIAG_STRICT_READONLY", raising=False)
+    conn = D.open_ro(_make_db(tmp_path))
+    assert conn.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 0
+    conn.close()
