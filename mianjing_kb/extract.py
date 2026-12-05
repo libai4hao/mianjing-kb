@@ -536,10 +536,13 @@ def store(conn, doc_hash: str, rows: list[dict], *, allow_state_loss: bool = Fal
         "UPDATE questions SET "
         " topic=COALESCE(NULLIF((SELECT lf.topic FROM label_facts lf "
         "                        WHERE lf.q_norm_hash=questions.q_norm_hash), ''), topic), "
-        " qtype=COALESCE((SELECT lf.qtype FROM label_facts lf "
-        "                WHERE lf.q_norm_hash=questions.q_norm_hash), qtype), "
-        " difficulty=COALESCE((SELECT lf.difficulty FROM label_facts lf "
-        "                      WHERE lf.q_norm_hash=questions.q_norm_hash), difficulty), "
+        # 四个字段同一口径：label_facts 里的空串/空数组等于"没打这个字段"，
+        # 不能覆盖题目上已有的治理值（只补 topic 的行会把 qtype 抹成 ''）。
+        " qtype=COALESCE(NULLIF((SELECT lf.qtype FROM label_facts lf "
+        "                       WHERE lf.q_norm_hash=questions.q_norm_hash), ''), qtype), "
+        " difficulty=COALESCE(NULLIF((SELECT lf.difficulty FROM label_facts lf "
+        "                           WHERE lf.q_norm_hash=questions.q_norm_hash), ''), "
+        "                    difficulty), "
         " tags=COALESCE(NULLIF((SELECT lf.tags FROM label_facts lf "
         "                        WHERE lf.q_norm_hash=questions.q_norm_hash), '[]'), tags) "
         "WHERE doc_hash=? AND q_norm_hash IN (SELECT q_norm_hash FROM label_facts)", (doc_hash,))

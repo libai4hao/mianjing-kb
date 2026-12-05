@@ -121,17 +121,27 @@ def test_measure_chain_reports_both_pipelines():
     """门禁必须同时量原始 md 与生产链路（text_of 产物），否则量错管线。"""
     m = cr.measure_chain(MD, MD)
     assert set(m) == (set(cr.KEYS) | {cr.PROD_PREFIX + k for k in cr.KEYS}
-                      | {"structure_loss"})
+                      | {"structure_loss", "prod_empty"})
     assert m["questions"] == m["prod_questions"] >= 2
     assert m["structure_loss"] is False
+    assert m["prod_empty"] is False
 
 
 def test_measure_chain_flags_structure_loss():
-    """原始 md 能切出题、生产链路 0 题 → structure_loss（docs/16 G2-b）。"""
-    m = cr.measure_chain(MD, "")
+    """原始 md 能切出题、生产链路读到内容却 0 题 → structure_loss（docs/16 G2-b）。"""
+    m = cr.measure_chain(MD, "相关知识补充\n\n本文讲 Java 集合与线程。\n")
     assert m["questions"] >= 2
     assert m["prod_questions"] == 0
+    assert m["prod_empty"] is False
     assert m["structure_loss"] is True
+
+
+def test_measure_chain_short_doc_is_not_structure_loss():
+    """低于 MIN_CHARS 的件 text_of 返回 ""，生产同样判 no_questions——不是丢结构。"""
+    m = cr.measure_chain(MD, "")
+    assert m["questions"] >= 2
+    assert m["prod_empty"] is True
+    assert m["structure_loss"] is False
 
 
 def test_compare_fails_on_structure_loss():

@@ -343,6 +343,45 @@ def test_chat_json_parse_fail_returns_none(monkeypatch):
     assert r["obj"] is None and r.get("parse_failed") is True
 
 
+def test_is_truncated_covers_provider_variants():
+    """截断标记不止 "length"：Anthropic 报 max_tokens、部分网关报 max_output_tokens。"""
+    from mianjing_kb import llm_client as lc
+    for finish in ("length", "max_tokens", "max_output_tokens"):
+        assert lc.is_truncated({"finish_reason": finish}) is True
+    for finish in ("stop", "", None):
+        assert lc.is_truncated({"finish_reason": finish}) is False
+    assert lc.is_truncated(None) is False
+
+
+def test_chat_json_truncated_never_trusts_partial_json(monkeypatch):
+    """JSON 被 max_tokens 截断时宽松解析可能抠出半截 obj——必须强制失效并打标。"""
+    from mianjing_kb import llm_client as lc
+    fake, _ = _fake_post_factory([
+        (200, {"choices": [{"message": {"content": "{\"topic\": \"Java基础\", \"qtype\": \"八股\"}"},
+                           "finish_reason": "length"}],
+               "usage": {"prompt_tokens": 60, "completion_tokens": 200}}),
+    ])
+    monkeypatch.setattr(lc, "_post", fake)
+    cfg = resolve_config(env={"LLM_PROVIDER": "online", "LLM_KEY": "k", "LLM_ALLOW_CONTENT_UPLOAD": "1"})
+    r = lc.chat_json(cfg, "s", "u", retries=1, sleep=0)
+    assert r["truncated"] is True and r["finish_reason"] == "length"
+    assert r["obj"] is None and r.get("parse_failed") is True   # 半截结论不得被当有效标签
+    assert "Java基础" in r["text"]                              # 原文留给诊断
+    assert r["completion_tokens"] == 200                        # usage 照常计费
+
+
+def test_chat_json_stop_still_parses(monkeypatch):
+    """没被截断的响应行为不变（回归护栏）。"""
+    from mianjing_kb import llm_client as lc
+    fake, _ = _fake_post_factory([
+        (200, {"choices": [{"message": {"content": "{\"a\": 1}"}, "finish_reason": "stop"}]}),
+    ])
+    monkeypatch.setattr(lc, "_post", fake)
+    cfg = resolve_config(env={"LLM_PROVIDER": "online", "LLM_KEY": "k", "LLM_ALLOW_CONTENT_UPLOAD": "1"})
+    r = lc.chat_json(cfg, "s", "u", retries=1, sleep=0)
+    assert r["truncated"] is False and r["obj"] == {"a": 1}
+
+
 # ---------------- 批次三 R4：num_ctx 透传（docs/13 §5 接口契约） ----------------
 def test_num_ctx_parsed_and_default_none():
     """LLM_NUM_CTX 正整数透传，缺省 None（不设不透传）。"""

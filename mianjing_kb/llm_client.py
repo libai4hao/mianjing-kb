@@ -471,6 +471,20 @@ def _post(cfg: dict, payload: dict) -> tuple[int, dict]:
         return 0, {"error": scrub_secret(f"{type(e).__name__}: {e}", cfg)}
 
 
+# 各提供方把"输出被 max_tokens 截断"报成不同值：OpenAI 兼容端点与 Ollama 用 "length"，
+# Anthropic 用 "max_tokens"，部分网关用 "max_output_tokens"。三者都是截断，不能只认 length。
+TRUNCATED_FINISH = frozenset({"length", "max_tokens", "max_output_tokens"})
+
+
+def is_truncated(result: dict | None) -> bool:
+    """LLM 返回是否因 max_tokens 被截断（finish_reason 命中 TRUNCATED_FINISH）。
+
+    截断的文本/JSON 是"看起来完整"的残句：下游要么拒收（answer_backfill / 打标），
+    要么必须显式降级，不许当正常结果落库。
+    """
+    return bool(result) and (result.get("finish_reason") or "") in TRUNCATED_FINISH
+
+
 def strip_think(text: str) -> str:
     """线性剥离 <think>...</think> 思考链（#45）。
 
@@ -499,7 +513,8 @@ def chat(cfg: dict, system: str, user: str, *, json_mode: bool = False,
          retries: int = 3, sleep: float = 1.0) -> dict:
     """一次对话（含重试退避）。返回 {text, latency_ms, tokens, prompt_tokens,
     completion_tokens[, finish_reason]}（F5：in/out 拆分，tokens 为两者合计；
-    finish_reason="length" 表示答案被 max_tokens 截断，调用方需自行判定可信度）；
+    finish_reason="length" 表示答案被 max_tokens 截断，调用方需自行判定可信度，
+    统一判据用 `is_truncated()`）；
     重试耗尽抛 RuntimeError。cfg["num_ctx"] 设置时 payload 透传 options.num_ctx
     （Ollama 上下文窗口，R4）。
 
@@ -577,9 +592,15 @@ def chat(cfg: dict, system: str, user: str, *, json_mode: bool = False,
 
 def chat_json(cfg: dict, system: str, user: str, **kw) -> dict:
     """JSON 对话：chat + 宽松解析。解析失败返回 r（parse_failed=True, obj=None），
-    调用方按 r.get("obj") 判（obj=None 即失败，落 failed 队列）。"""
+    调用方按 r.get("obj") 判（obj=None 即失败，落 failed 队列）。
+
+    截断即不可信（与 R6-22 同口径）：`finish_reason` 命中 TRUNCATED_FINISH 时置
+    `truncated=True` 并强制 `obj=None`。宽松解析能从半截 JSON 里抢救出部分字段，
+    照常校验会把缺字段/被切半的结论当成有效标签落库；原文仍留在 r["text"] 供诊断。
+    """
     r = chat(cfg, system, user, json_mode=True, **kw)
-    obj = parse_json_loose(r["text"])
+    r["truncated"] = is_truncated(r)
+    obj = None if r["truncated"] else parse_json_loose(r["text"])
     if obj is None:
         r["parse_failed"] = True
     r["obj"] = obj

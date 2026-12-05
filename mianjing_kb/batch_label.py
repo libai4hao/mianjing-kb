@@ -205,6 +205,14 @@ def label_one(cfg: dict, q: dict, tax: dict | None = None) -> dict:
                 + "\n当前题目与答案片段：\n" + text)
     r = chat_json(cfg, system, text if context else f"题目与答案片段：\n{text}", max_tokens=200)
     obj = r.get("obj")
+    if r.get("truncated"):
+        # 打标 JSON 被 max_tokens 截断：宽松解析可能抢救出缺字段的半截结论，
+        # 校验器补上默认值后就成了"可信外观"的错标签——按不可信失败重试。
+        err = RuntimeError(f"LLM 输出被截断（finish_reason={r.get('finish_reason')}）")
+        err.usage = {"prompt_tokens": r.get("prompt_tokens") or 0,
+                     "completion_tokens": r.get("completion_tokens") or 0,
+                     "tokens": r.get("tokens") or 0}
+        raise err
     if obj is None:
         # #37：解析失败也消耗了 token——异常携带 usage，run_batch 计入预算，
         # 否则失败调用绕过 --budget 封顶。
@@ -924,6 +932,11 @@ def review_one(cfg: dict, row: dict) -> dict:
              "completion_tokens": r.get("completion_tokens") or 0,
              "tokens": r.get("tokens") or 0}
     obj = r.get("obj")
+    if r.get("truncated"):
+        # 复核裁定被截断（agree/disagree 可能被切在 JSON 尾部）：不一致的裁定不能落 review_state
+        err = RuntimeError(f"复核输出被截断（finish_reason={r.get('finish_reason')}）")
+        err.usage = usage
+        raise err
     if obj is None:
         err = RuntimeError(f"JSON 解析失败: {str(r.get('raw'))[:80]}")
         err.usage = usage

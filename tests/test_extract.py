@@ -144,6 +144,36 @@ def test_store_keeps_inherited_labels_when_label_facts_is_null(tmp_env):
     assert row["tags"] == '["缓存"]', row["tags"]
 
 
+def test_store_keeps_inherited_value_when_label_facts_field_is_empty(tmp_env):
+    """label_facts 的空串/空数组等于"没打这个字段"，不得覆盖题目上已有的治理值。
+
+    COALESCE 只挡 NULL：`qtype=''`、`tags='[]'` 这类占位值仍会抹掉已有值。四个字段
+    统一成 NULLIF + COALESCE 后，空占位与 NULL 同待遇。
+    """
+    corpus, conn = tmp_env
+    h1, _ = _seed_doc(conn, corpus, "a.md", MD_A)
+    rows1 = extract.extract_doc(h1, corpus / "a.md")
+    extract.store(conn, h1, rows1)
+    conn.commit()
+    q = conn.execute("SELECT qid, q_norm_hash FROM questions WHERE doc_hash=? "
+                     "ORDER BY seq LIMIT 1", (h1,)).fetchone()
+    conn.execute("UPDATE questions SET topic=?, qtype=?, difficulty=?, tags=? WHERE qid=?",
+                 ("旧主题", "算法", 4, '["并发"]', q["qid"]))
+    conn.execute("INSERT INTO label_facts (q_norm_hash, topic, qtype, difficulty, tags, merged_at) "
+                 "VALUES (?,?,?,?,?,?)", (q["q_norm_hash"], "Redis", "", "", "[]", "now"))
+    conn.commit()
+
+    extract.store(conn, h1, rows1)
+    conn.commit()
+
+    row = conn.execute("SELECT topic, qtype, difficulty, tags FROM questions WHERE doc_hash=? "
+                       "ORDER BY seq LIMIT 1", (h1,)).fetchone()
+    assert row["topic"] == "Redis"           # 有值 → 覆盖
+    assert row["qtype"] == "算法", row["qtype"]          # 空串 → 保留
+    assert row["difficulty"] == 4, row["difficulty"]
+    assert row["tags"] == '["并发"]', row["tags"]        # 空数组 → 保留
+
+
 def test_main_reports_label_facts_lost(tmp_env, capsys):
     """main 输出 label_reattached / label_facts_lost：重切后真正丢失的打标要可见。"""
     corpus, conn = tmp_env

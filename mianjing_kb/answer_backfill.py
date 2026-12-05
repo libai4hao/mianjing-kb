@@ -95,7 +95,8 @@ def stats(conn) -> dict:
 def _ask(cfg, q_text: str) -> tuple[str, str, dict, str]:
     """返回 (答案文本, source, usage, err)；拒答/截断/失败都给空文本 + 对应 source。
 
-    finish_reason="length" 的半截答案按不可信处理（R6-22）：llm_error 不落库、
+    finish_reason 命中 `llm_client.TRUNCATED_FINISH`（length / max_tokens /
+    max_output_tokens）的半截答案按不可信处理（R6-22）：llm_error 不落库、
     不写终态标记，下一轮仍可重试。max_tokens 抬到 400：默认 128 token 装不下
     SYSTEM 要求的 150 字中文答案，会把正常回答截成"可信外观"的残句。
     """
@@ -110,8 +111,8 @@ def _ask(cfg, q_text: str) -> tuple[str, str, dict, str]:
             f"{type(ex).__name__}: {ex}", cfg)[:160]
     if not text:
         return "", "llm_error", usage, "empty_text"
-    if r.get("finish_reason") == "length":
-        return "", "llm_error", usage, "truncated(finish_reason=length)"
+    if llm_client.is_truncated(r):
+        return "", "llm_error", usage, f"truncated(finish_reason={r.get('finish_reason')})"
     if text.upper().startswith("NO_ANSWER"):
         return "", REFUSED, usage, ""
     return text, "llm", usage, ""

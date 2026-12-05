@@ -38,6 +38,24 @@ from mianjing_kb.kb import config, db as kbdb  # noqa: E402
 from mianjing_kb.question_freq import normalize  # noqa: E402
 
 STATES = ("ok", "boundary_gap", "no_answer_source", "toc_noise")
+
+
+def _qnorm(text: str) -> str:
+    """样本里的归一题干身份：完整串，不截断（与 `extract` 落库的 `q_norm` 同口径）。
+
+    旧样本存的是 `[:500]` 截断值；extract 自 2026-12-05 取消截断后（B3-3：hash 按完整串算，
+    落库截断就再也复现不出 `q_norm_hash`），样本身份也必须跟着改成完整串，否则同一题在
+    样本和库里是两个值。
+    """
+    return normalize(text or "")
+
+
+def _qnorm_matches(stored: str, text: str) -> bool:
+    """stored 是否指向 text 这一题；兼容旧样本的 500 字截断值。"""
+    full = _qnorm(text)
+    return stored == full or stored == full[:500]
+
+
 LABELS = ("pass", "partial", "fail")
 DEFAULT_QUOTAS = {"ok": 120, "boundary_gap": 40, "no_answer_source": 30, "toc_noise": 10}
 
@@ -94,7 +112,7 @@ def make_set(rows: list[dict], n: int = 200, seed: int = 20261123,
         "pool_sizes": {k: len(v) for k, v in by_state.items()},
         "items": [{"qid": p["qid"], "doc_hash": p["doc_hash"], "qtype": p["qtype"],
                    "doc": p["doc"], "answer_state": p["answer_state"],
-                   "q_key": p.get("q_key", ""), "q_norm": normalize(p["q"])[:500],
+                   "q_key": p.get("q_key", ""), "q_norm": _qnorm(p["q"]),
                    "label": None, "reason": ""} for p in picked],
     }
 
@@ -125,7 +143,7 @@ def render(conn, items: list[dict]) -> tuple[str, list[dict]]:
                            "doc": "", "answer_state": it.get("answer_state"),
                            "label": None, "reason": "", "stale": "q_key_mismatch"})
             continue
-        if it.get("q_norm") and normalize(row[0])[:500] != it["q_norm"]:
+        if it.get("q_norm") and not _qnorm_matches(it["q_norm"], row[0]):
             detail.append({"qid": it["qid"], "q": row[0], "a": "", "qtype": row[2],
                            "doc": "", "answer_state": it.get("answer_state"),
                            "label": None, "reason": "", "stale": "q_norm_mismatch"})
@@ -228,8 +246,11 @@ def main(argv=None) -> int:
             # 重抽后 qid 会指向别的题，旧标签不得挂到新题上。
             by_qkey = {r["q_key"]: r for r in rows if r.get("q_key")}
             by_norm = {}
+            by_norm_trunc = {}
             for r in rows:
-                by_norm.setdefault(normalize(r["q"])[:500], r)
+                key = _qnorm(r["q"])
+                by_norm.setdefault(key, r)
+                by_norm_trunc.setdefault(key[:500], r)
             have = {it["qid"] for it in payload["items"]}
             by_sample_qid = {it["qid"]: it for it in payload["items"]}
             stale = 0
@@ -240,11 +261,12 @@ def main(argv=None) -> int:
                 if x.get("q_key"):
                     r = by_qkey.get(x["q_key"])
                 elif x.get("q_norm"):
-                    r = by_norm.get(x["q_norm"])
+                    # 新样本是完整串；旧样本是 500 字截断值，回退到截断索引
+                    r = by_norm.get(x["q_norm"]) or by_norm_trunc.get(x["q_norm"])
                 else:
                     # 旧样本无身份字段：退回 qid，但必须题干归一一致才认
                     cand = next((c for c in rows if c["qid"] == x.get("qid")), None)
-                    if cand is not None and normalize(cand["q"])[:500] == normalize(x.get("q", ""))[:500]:
+                    if cand is not None and _qnorm_matches(_qnorm(x.get("q", "")), cand["q"]):
                         r = cand
                 if r is None:
                     stale += 1
@@ -258,7 +280,7 @@ def main(argv=None) -> int:
                 payload["items"].append({
                     "qid": r["qid"], "doc_hash": r["doc_hash"], "qtype": r["qtype"],
                     "doc": r["doc"], "answer_state": r["answer_state"],
-                    "q_key": r.get("q_key", ""), "q_norm": normalize(r["q"])[:500],
+                    "q_key": r.get("q_key", ""), "q_norm": _qnorm(r["q"]),
                     "label": x["label"], "reason": x.get("reason", "")})
                 have.add(r["qid"])
             payload["carried"] = len(payload["items"]) - payload["n"]

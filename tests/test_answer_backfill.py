@@ -223,6 +223,19 @@ def test_truncated_answer_is_error_not_authoritative(conn, monkeypatch):
     assert row["a_text"] == "" and (row["answer_source"] or "") == ""
 
 
+def test_truncated_answer_via_max_tokens_also_rejected(conn, monkeypatch):
+    """截断信号不止 length：Anthropic/网关报 max_tokens / max_output_tokens 同样是残句。"""
+    def fake_chat(cfg, system, user, **kw):
+        return {"text": "半截答案", "finish_reason": "max_tokens",
+                "prompt_tokens": 90, "completion_tokens": 400}
+
+    monkeypatch.setattr(ab.llm_client, "chat", fake_chat)
+    res = ab.run(conn, [(1, "什么是 JVM 类加载？")], concurrency=1)
+    assert res["answered"] == 0 and res["error"] >= 1
+    row = conn.execute("SELECT a_text, answer_source FROM questions WHERE qid=1").fetchone()
+    assert row["a_text"] == "" and (row["answer_source"] or "") == ""
+
+
 def test_run_tracks_usage_and_stops_on_budget(conn, monkeypatch):
     """R6-9：付费链路要有 token/费用口径，超预算后不再提交新请求。"""
     calls = []

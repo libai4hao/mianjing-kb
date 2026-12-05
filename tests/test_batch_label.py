@@ -758,6 +758,34 @@ def test_label_one_no_vocab_keeps_free_topic(monkeypatch):
     assert row["topic"] == "玄学" and row["review_state"] is None
 
 
+def test_label_one_rejects_truncated_json(monkeypatch):
+    """finish_reason=length 时 chat_json 已强制 obj=None，label_one 必须给"截断"而不是
+    "解析失败"，并且异常带 usage（run_batch 才能计入预算）。"""
+    monkeypatch.setattr(bl, "topic_vocab", lambda: ("JVM", "Redis"))
+
+    def fake(cfg, system, user, **kw):
+        return {"obj": None, "truncated": True, "finish_reason": "length",
+                "text": "{\"topic\": \"JVM\", \"qtype\": \"八股\"",
+                "latency_ms": 5, "tokens": 10, "prompt_tokens": 7, "completion_tokens": 3}
+
+    monkeypatch.setattr(bl, "chat_json", fake)
+    with pytest.raises(RuntimeError, match="截断"):
+        bl.label_one(CFG, {"qid": 9, "q_norm_hash": "h9", "q_text": "题", "a_text": "答"})
+
+
+def test_review_one_rejects_truncated_json(monkeypatch):
+    """复核裁定被截断时不得落 agree/disagree（半截 JSON 的 verdict 不可信）。"""
+    def fake(cfg, system, user, **kw):
+        return {"obj": None, "truncated": True, "finish_reason": "max_tokens",
+                "text": "{\"verdict\": \"agree\"", "tokens": 4}
+
+    monkeypatch.setattr(bl, "chat_json", fake)
+    row = {"qid": 3, "q_text": "题", "a_text": "答", "topic": "JVM",
+           "qtype": "八股", "difficulty": 3, "tags": "[]"}
+    with pytest.raises(RuntimeError, match="截断"):
+        bl.review_one(CFG, row)
+
+
 def test_label_one_new_dims_and_tag_normalization(monkeypatch):
     """T21：prompt 覆盖 position/quality/canonical_q；标签同义归一；越界岗位降级并标 pending。"""
     monkeypatch.setattr(bl, "topic_vocab", lambda: ("JVM", "Redis", "其他"))

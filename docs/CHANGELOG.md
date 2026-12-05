@@ -208,6 +208,27 @@
     通过（题 9880 / 空答案 1494 / 弱题 465；生产链路 9294 / 1400 / 805，structure_loss 0）、
     privacy_scan 0 命中（333 文件）、doc_audit 通过（67 份 docs）。
 
+- **P2 收口 + LLM 截断检测**（2026-12-05，复审四条遗留 + 一处真实缺口）：
+  - **截断检测（新增能力）**：`llm_client` 新增 `TRUNCATED_FINISH = {length, max_tokens,
+    max_output_tokens}` 与 `is_truncated()`；`chat_json` 在截断时置 `truncated=True` 并
+    **强制 `obj=None`**——宽松解析能从半截 JSON 里抢救出部分字段，照常校验会把缺字段结论当有效
+    标签落库（`label_one` 的校验器还会给缺字段补默认值，产出"可信外观"的错标签）。
+    打标与复核两个调用点改为先判 `truncated` 再判 `obj is None`，抛带 usage 的 RuntimeError
+    （进 failed 队列可重试、计预算）；`answer_backfill` 的 `finish_reason == "length"` 改走
+    `is_truncated()`，Anthropic/网关的 `max_tokens` / `max_output_tokens` 同样拒收。
+  - **P2-1 `qcheck` 口径收口**：样本身份 `q_norm` 不再截断到 500（与 B3-3 后的 `extract.q_norm`
+    同口径），读取侧新增 `_qnorm_matches()` 兼容旧样本的截断值，`--carry` 增加截断索引回退。
+  - **P2-2 `chunk_regress` 假阳性**：`structure_loss` 增加 `prod_empty` 前置条件——`text_of`
+    对低于 `TEXT_MIN_CHARS` 的件返回 `""`，生产同样判 `no_questions`，此前会被误判成
+    "生产链路丢结构"并无条件 FAIL（回归集换短件即触发）。`prod_empty` 只计量不判定。
+  - **P2-3 `extract.store` COALESCE 不对称**：`qtype` / `difficulty` 补 `NULLIF(...,'')`，
+    空串占位与 NULL 同待遇，不再抹掉题目上已有的治理值（`topic` / `tags` 早已如此）。
+  - **P2-4 文档**：README「快速上手」补 `chunk_regress --check` 与 `verify_ledger` 两条只读门禁命令
+    （此前门禁说明只在 `docs/33`）。
+  - 新增 8 条测试：截断三态（provider 变体 / JSON 截断强制失效 / stop 回归护栏）、打标与复核
+    截断拒收、`answer_backfill` max_tokens 变体、`structure_loss` 短件不误报 + 真丢结构仍红、
+    `qcheck` 完整长度与旧样本兼容、`store` 空占位不覆盖。
+
 ## 2026-12-03
 
 - **全仓第六轮审查加固（新一轮 47 条，非 run-1 候选）**（`docs/63` §11）：

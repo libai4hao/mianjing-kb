@@ -57,12 +57,18 @@ def measure_chain(raw_text: str, prod_text: str) -> dict:
 
     `structure_loss`：原始 md 能切出题、生产链路却 0 题——`text_of` 的 NFKC 归一或
     非结构性标题剥离把可切题的结构弄丢了（docs/16 G2-b），不许静默 0 题。
+
+    生产链路文本为空**不算**丢结构：`text_of` 对低于 `config.TEXT_MIN_CHARS` 的件返回 `""`，
+    生产也会把它判成 no_questions（同一门槛），此时「0 题」是口径一致而不是结构被剥掉。
+    只有生产链路确实读到内容却切不出题，才说明归一/剥标题动了结构。
     """
     raw = measure(raw_text)
     prod = measure(prod_text) if prod_text else {k: 0 for k in KEYS}
     out = dict(raw)
     out.update({PROD_PREFIX + k: v for k, v in prod.items()})
-    out["structure_loss"] = bool(raw["questions"] and not prod["questions"])
+    out["prod_empty"] = not (prod_text or "").strip()
+    out["structure_loss"] = bool(raw["questions"] and not out["prod_empty"]
+                                 and not prod["questions"])
     return out
 
 

@@ -128,9 +128,31 @@ class TestIdentityBinding:
         assert all(x.get("label") is None for x in payload["items"] if x["qid"] == 1)
 
 
-# ---------- 第六轮审查回归（候选 R6-33） ----------
+# ---------- P2 口径收口：q_norm 不再截断到 500 ----------
 
-class TestReadOnlyDb:
+class TestQnormLength:
+    """extract 取消 500 截断后（B3-3），样本身份必须跟着不截断，旧样本仍要能认。"""
+
+    def test_make_set_writes_full_q_norm(self, tmp_path):
+        from mianjing_kb import qcheck as qc
+        long_q = "什么是 JVM 的类加载机制？" + "补充说明" * 200
+        payload = qc.make_set([{"qid": 1, "doc_hash": "d1", "qtype": "八股", "doc": "x.md",
+                                "answer_state": "ok", "q": long_q, "a": ""}], n=1)
+        assert len(payload["items"][0]["q_norm"]) > 500
+
+    def test_render_accepts_legacy_truncated_sample(self, tmp_path):
+        from mianjing_kb import qcheck as qc
+        from mianjing_kb.question_freq import normalize
+        long_q = "什么是 JVM 的类加载机制？" + "补充说明" * 200
+        conn = TestIdentityBinding()._db(tmp_path, q_text=long_q, q_key="d1:h1")
+        items = [{"qid": 1, "q_key": "d1:h1", "q_norm": normalize(long_q)[:500],
+                  "answer_state": "ok", "label": "pass"}]
+        _md, detail = qc.render(conn, items)
+        conn.close()
+        assert detail[0].get("stale") is None and detail[0]["label"] == "pass"
+
+
+# ---------- 第六轮审查回归（候选 R6-33） ----------class TestReadOnlyDb:
     def test_make_missing_db_errors_without_creating(self, tmp_path, capsys):
         """R6-33：make/render 用可写 connect——--db 拼错静默新建空库再报"0 题"。
         修复：只读 ro_uri，缺库直接报错，不落新文件。"""
