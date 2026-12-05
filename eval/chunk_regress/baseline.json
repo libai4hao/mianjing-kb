@@ -1,18 +1,20 @@
 {
- "docs": 20,
+ "docs": 24,
  "missing": 0,
  "structure_loss": 0,
  "total": {
-  "questions": 9791,
-  "empty_answers": 1470,
-  "weak_questions": 462,
-  "probe": 28,
-  "answer_head_dropped": 206,
-  "prod_questions": 9296,
-  "prod_empty_answers": 1431,
-  "prod_weak_questions": 802,
-  "prod_probe": 10,
-  "prod_answer_head_dropped": 300
+  "questions": 10480,
+  "empty_answers": 1525,
+  "weak_questions": 505,
+  "probe": 38,
+  "answer_head_dropped": 217,
+  "a_bleed": 5,
+  "prod_questions": 9764,
+  "prod_empty_answers": 1451,
+  "prod_weak_questions": 824,
+  "prod_probe": 20,
+  "prod_answer_head_dropped": 308,
+  "prod_a_bleed": 5
  },
  "per_doc": {
   "ea88f8e59c86222e": {
@@ -21,14 +23,26 @@
    "weak_questions": 5,
    "probe": 0,
    "answer_head_dropped": 0,
+   "a_bleed": 0,
    "prod_questions": 14,
    "prod_empty_answers": 14,
    "prod_weak_questions": 5,
    "prod_probe": 0,
    "prod_answer_head_dropped": 0,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "8ec9_17b1_2cec_99e1_927f_c1cc_5ce1_80c9_a360_c7d0_efa2_9d78_7255_27bd_151f_383c"
+   "md_hash": "8ec9_17b1_2cec_99e1_927f_c1cc_5ce1_80c9_a360_c7d0_efa2_9d78_7255_27bd_151f_383c",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 0,
+    "max_answer_chars": 1,
+    "long_answer_items": 0,
+    "no_qnum_ratio": 0.0
+   },
+   "meta": {
+    "layer": null
+   }
   },
   "eb26b6c7a608c191": {
    "questions": 14,
@@ -36,14 +50,26 @@
    "weak_questions": 5,
    "probe": 0,
    "answer_head_dropped": 0,
+   "a_bleed": 0,
    "prod_questions": 14,
    "prod_empty_answers": 14,
    "prod_weak_questions": 5,
    "prod_probe": 0,
    "prod_answer_head_dropped": 0,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "faae_b301_54d1_ccfb_066a_453b_779f_252d_2851_2210_fc5b_6ab4_d8bc_11f5_d4de_dd76"
+   "md_hash": "faae_b301_54d1_ccfb_066a_453b_779f_252d_2851_2210_fc5b_6ab4_d8bc_11f5_d4de_dd76",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 0,
+    "max_answer_chars": 1,
+    "long_answer_items": 0,
+    "no_qnum_ratio": 0.0
+   },
+   "meta": {
+    "layer": null
+   }
   },
   "217f011526bef412": {
    "questions": 14,
@@ -51,14 +77,26 @@
    "weak_questions": 5,
    "probe": 0,
    "answer_head_dropped": 0,
+   "a_bleed": 0,
    "prod_questions": 14,
    "prod_empty_answers": 13,
    "prod_weak_questions": 5,
    "prod_probe": 0,
    "prod_answer_head_dropped": 0,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "6263_f385_3dff_fb29_4e6e_5a7f_c876_8661_02ce_1983_1741_2931_7459_cafb_37b9_bde9"
+   "md_hash": "6263_f385_3dff_fb29_4e6e_5a7f_c876_8661_02ce_1983_1741_2931_7459_cafb_37b9_bde9",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 0,
+    "max_answer_chars": 7,
+    "long_answer_items": 0,
+    "no_qnum_ratio": 0.0
+   },
+   "meta": {
+    "layer": null
+   }
   },
   "ba0bcd6afd3c0b77": {
    "questions": 72,
@@ -66,14 +104,26 @@
    "weak_questions": 11,
    "probe": 3,
    "answer_head_dropped": 0,
+   "a_bleed": 0,
    "prod_questions": 59,
    "prod_empty_answers": 1,
    "prod_weak_questions": 4,
    "prod_probe": 3,
    "prod_answer_head_dropped": 0,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "c123_d962_627f_93e5_7352_cb0c_e2ab_cf8f_dc1d_b639_7d66_2185_0b2e_2256_cd96_1751"
+   "md_hash": "c123_d962_627f_93e5_7352_cb0c_e2ab_cf8f_dc1d_b639_7d66_2185_0b2e_2256_cd96_1751",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 74,
+    "max_answer_chars": 7252,
+    "long_answer_items": 14,
+    "no_qnum_ratio": 0.1528
+   },
+   "meta": {
+    "layer": null
+   }
   },
   "18d7763a36a7083b": {
    "questions": 9,
@@ -81,14 +131,26 @@
    "weak_questions": 1,
    "probe": 0,
    "answer_head_dropped": 0,
+   "a_bleed": 0,
    "prod_questions": 9,
    "prod_empty_answers": 9,
    "prod_weak_questions": 1,
    "prod_probe": 0,
    "prod_answer_head_dropped": 0,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "0ae1_db15_e29a_ac8d_33b7_738b_b965_aacd_d234_7995_18be_ef8e_7c39_ed2f_631a_eb16"
+   "md_hash": "0ae1_db15_e29a_ac8d_33b7_738b_b965_aacd_d234_7995_18be_ef8e_7c39_ed2f_631a_eb16",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 0,
+    "max_answer_chars": 1,
+    "long_answer_items": 0,
+    "no_qnum_ratio": 0.0
+   },
+   "meta": {
+    "layer": null
+   }
   },
   "69c2f4f12dc99293": {
    "questions": 14,
@@ -96,14 +158,26 @@
    "weak_questions": 5,
    "probe": 0,
    "answer_head_dropped": 0,
+   "a_bleed": 0,
    "prod_questions": 14,
    "prod_empty_answers": 13,
    "prod_weak_questions": 5,
    "prod_probe": 0,
    "prod_answer_head_dropped": 0,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "3693_0218_0f3a_6d6b_16cf_a1b7_49fb_846c_f618_6b85_7ad1_7e9d_4df2_85d1_1c04_0b23"
+   "md_hash": "3693_0218_0f3a_6d6b_16cf_a1b7_49fb_846c_f618_6b85_7ad1_7e9d_4df2_85d1_1c04_0b23",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 0,
+    "max_answer_chars": 7,
+    "long_answer_items": 0,
+    "no_qnum_ratio": 0.0
+   },
+   "meta": {
+    "layer": null
+   }
   },
   "77f3fc3c243b0c71": {
    "questions": 27,
@@ -111,14 +185,26 @@
    "weak_questions": 2,
    "probe": 0,
    "answer_head_dropped": 0,
+   "a_bleed": 0,
    "prod_questions": 27,
    "prod_empty_answers": 0,
    "prod_weak_questions": 2,
    "prod_probe": 0,
    "prod_answer_head_dropped": 0,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "65de_fb64_f386_02d9_df2c_4a70_1ebd_4866_5c87_1e59_a3a2_3fa2_eacd_564c_07c1_22bd"
+   "md_hash": "65de_fb64_f386_02d9_df2c_4a70_1ebd_4866_5c87_1e59_a3a2_3fa2_eacd_564c_07c1_22bd",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 0,
+    "max_answer_chars": 1319,
+    "long_answer_items": 2,
+    "no_qnum_ratio": 0.1111
+   },
+   "meta": {
+    "layer": null
+   }
   },
   "d78ad551ecb437a0": {
    "questions": 9,
@@ -126,14 +212,26 @@
    "weak_questions": 1,
    "probe": 0,
    "answer_head_dropped": 0,
+   "a_bleed": 0,
    "prod_questions": 9,
    "prod_empty_answers": 8,
    "prod_weak_questions": 1,
    "prod_probe": 0,
    "prod_answer_head_dropped": 0,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "2d16_95ae_ecf6_3e4c_4b57_5d19_bad8_867c_ed23_a5d2_0dd1_3940_6316_37a5_2b51_ccab"
+   "md_hash": "2d16_95ae_ecf6_3e4c_4b57_5d19_bad8_867c_ed23_a5d2_0dd1_3940_6316_37a5_2b51_ccab",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 0,
+    "max_answer_chars": 7,
+    "long_answer_items": 0,
+    "no_qnum_ratio": 0.0
+   },
+   "meta": {
+    "layer": null
+   }
   },
   "541e8a8a2bcd0318": {
    "questions": 1294,
@@ -141,14 +239,28 @@
    "weak_questions": 83,
    "probe": 3,
    "answer_head_dropped": 11,
+   "a_bleed": 0,
    "prod_questions": 1100,
    "prod_empty_answers": 234,
    "prod_weak_questions": 69,
    "prod_probe": 1,
    "prod_answer_head_dropped": 21,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "09c1_697a_9378_e819_ff88_0478_ece9_0c26_5824_8d6f_2e7d_fce4_0bcc_d44a_49c7_f0d5"
+   "md_hash": "09c1_697a_9378_e819_ff88_0478_ece9_0c26_5824_8d6f_2e7d_fce4_0bcc_d44a_49c7_f0d5",
+   "features": {
+    "code_fences": 4017,
+    "table_rows": 764,
+    "max_answer_chars": 37514,
+    "long_answer_items": 268,
+    "no_qnum_ratio": 0.7759
+   },
+   "meta": {
+    "layer": null,
+    "dup_group": "java-1685-核心讲义",
+    "dup_note": "与 74976f50a5f7b858 同书异版（核心讲 / 核心手册）：内容指纹不同，但 9 项计量完全相同、库内题数同为 763，等于同一份材料在门禁里权重翻倍。按决定标注保留两篇，不从清单移除。"
+   }
   },
   "74976f50a5f7b858": {
    "questions": 1294,
@@ -156,14 +268,28 @@
    "weak_questions": 83,
    "probe": 3,
    "answer_head_dropped": 11,
+   "a_bleed": 0,
    "prod_questions": 1100,
    "prod_empty_answers": 234,
    "prod_weak_questions": 69,
    "prod_probe": 1,
    "prod_answer_head_dropped": 21,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "01d4_4d24_b9f4_f85d_d417_3949_9c0a_9b81_ce04_e6a8_778b_baaf_0385_d5d6_88e3_58f8"
+   "md_hash": "01d4_4d24_b9f4_f85d_d417_3949_9c0a_9b81_ce04_e6a8_778b_baaf_0385_d5d6_88e3_58f8",
+   "features": {
+    "code_fences": 4017,
+    "table_rows": 764,
+    "max_answer_chars": 37514,
+    "long_answer_items": 268,
+    "no_qnum_ratio": 0.7759
+   },
+   "meta": {
+    "layer": null,
+    "dup_group": "java-1685-核心讲义",
+    "dup_note": "与 541e8a8a2bcd0318 同书异版，见对方 dup_note。"
+   }
   },
   "ffb5d631ecbee8b6": {
    "questions": 1146,
@@ -171,14 +297,26 @@
    "weak_questions": 45,
    "probe": 1,
    "answer_head_dropped": 42,
+   "a_bleed": 0,
    "prod_questions": 1289,
    "prod_empty_answers": 177,
    "prod_weak_questions": 125,
    "prod_probe": 0,
    "prod_answer_head_dropped": 48,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "d212_b932_be34_87d0_4c93_8263_fc6c_321d_6aac_2316_29b4_eedb_a735_8791_40b0_32c9"
+   "md_hash": "d212_b932_be34_87d0_4c93_8263_fc6c_321d_6aac_2316_29b4_eedb_a735_8791_40b0_32c9",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 36,
+    "max_answer_chars": 8973,
+    "long_answer_items": 203,
+    "no_qnum_ratio": 0.4729
+   },
+   "meta": {
+    "layer": null
+   }
   },
   "34cf2454aebfe34d": {
    "questions": 2282,
@@ -186,14 +324,26 @@
    "weak_questions": 95,
    "probe": 3,
    "answer_head_dropped": 68,
+   "a_bleed": 0,
    "prod_questions": 2210,
    "prod_empty_answers": 237,
    "prod_weak_questions": 223,
    "prod_probe": 3,
    "prod_answer_head_dropped": 98,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "7c28_8a0a_47a6_ac8d_cd65_e539_54f2_ae88_5c2f_536d_ee57_fd71_afd5_d38e_0990_f81b"
+   "md_hash": "7c28_8a0a_47a6_ac8d_cd65_e539_54f2_ae88_5c2f_536d_ee57_fd71_afd5_d38e_0990_f81b",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 408,
+    "max_answer_chars": 13541,
+    "long_answer_items": 308,
+    "no_qnum_ratio": 0.8339
+   },
+   "meta": {
+    "layer": null
+   }
   },
   "87e8e690abd166d4": {
    "questions": 212,
@@ -201,14 +351,26 @@
    "weak_questions": 22,
    "probe": 1,
    "answer_head_dropped": 0,
+   "a_bleed": 0,
    "prod_questions": 151,
    "prod_empty_answers": 24,
    "prod_weak_questions": 21,
    "prod_probe": 0,
    "prod_answer_head_dropped": 0,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "483c_7a39_f2d6_6596_bfbb_df91_b36f_7a0e_fdac_6879_e9e1_8f7e_9140_fe12_ae63_9229"
+   "md_hash": "483c_7a39_f2d6_6596_bfbb_df91_b36f_7a0e_fdac_6879_e9e1_8f7e_9140_fe12_ae63_9229",
+   "features": {
+    "code_fences": 114,
+    "table_rows": 14,
+    "max_answer_chars": 11800,
+    "long_answer_items": 26,
+    "no_qnum_ratio": 0.8679
+   },
+   "meta": {
+    "layer": null
+   }
   },
   "496d8f48fc88c61a": {
    "questions": 810,
@@ -216,14 +378,26 @@
    "weak_questions": 41,
    "probe": 2,
    "answer_head_dropped": 20,
+   "a_bleed": 0,
    "prod_questions": 905,
    "prod_empty_answers": 145,
    "prod_weak_questions": 229,
    "prod_probe": 0,
    "prod_answer_head_dropped": 52,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "4fc5_ff84_1d7b_a3b1_6e2b_bf44_1f6d_77c8_5c53_8387_f99c_43fd_ee61_fd41_4dcf_d468"
+   "md_hash": "4fc5_ff84_1d7b_a3b1_6e2b_bf44_1f6d_77c8_5c53_8387_f99c_43fd_ee61_fd41_4dcf_d468",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 31,
+    "max_answer_chars": 4141,
+    "long_answer_items": 130,
+    "no_qnum_ratio": 0.7568
+   },
+   "meta": {
+    "layer": null
+   }
   },
   "26a37758676a1a4d": {
    "questions": 211,
@@ -231,14 +405,26 @@
    "weak_questions": 0,
    "probe": 1,
    "answer_head_dropped": 0,
+   "a_bleed": 0,
    "prod_questions": 211,
    "prod_empty_answers": 2,
    "prod_weak_questions": 0,
    "prod_probe": 1,
    "prod_answer_head_dropped": 0,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "bc43_e29d_d327_a70e_5ecd_ed98_ad53_ac71_024e_da12_da8f_3eba_6566_0cf6_108b_6421"
+   "md_hash": "bc43_e29d_d327_a70e_5ecd_ed98_ad53_ac71_024e_da12_da8f_3eba_6566_0cf6_108b_6421",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 0,
+    "max_answer_chars": 1757,
+    "long_answer_items": 2,
+    "no_qnum_ratio": 0.0142
+   },
+   "meta": {
+    "layer": null
+   }
   },
   "2d0a05966f6ab922": {
    "questions": 615,
@@ -246,14 +432,26 @@
    "weak_questions": 35,
    "probe": 1,
    "answer_head_dropped": 0,
+   "a_bleed": 0,
    "prod_questions": 521,
    "prod_empty_answers": 206,
    "prod_weak_questions": 15,
    "prod_probe": 0,
    "prod_answer_head_dropped": 6,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "2145_b1da_1dd9_2e58_638d_d763_c0ca_27ec_177b_7936_1043_bc42_84b2_1fdd_d089_d458"
+   "md_hash": "2145_b1da_1dd9_2e58_638d_d763_c0ca_27ec_177b_7936_1043_bc42_84b2_1fdd_d089_d458",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 79,
+    "max_answer_chars": 2537,
+    "long_answer_items": 14,
+    "no_qnum_ratio": 0.8065
+   },
+   "meta": {
+    "layer": null
+   }
   },
   "d85bda695f8470f7": {
    "questions": 828,
@@ -261,14 +459,26 @@
    "weak_questions": 6,
    "probe": 2,
    "answer_head_dropped": 22,
+   "a_bleed": 4,
    "prod_questions": 822,
    "prod_empty_answers": 34,
    "prod_weak_questions": 4,
    "prod_probe": 0,
    "prod_answer_head_dropped": 22,
+   "prod_a_bleed": 4,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "c8b5_335f_19fa_233e_f2d4_03f6_4ee1_01fa_f10a_395e_5cf3_5110_86f1_bad2_c200_932b"
+   "md_hash": "c8b5_335f_19fa_233e_f2d4_03f6_4ee1_01fa_f10a_395e_5cf3_5110_86f1_bad2_c200_932b",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 29,
+    "max_answer_chars": 2543,
+    "long_answer_items": 23,
+    "no_qnum_ratio": 0.1087
+   },
+   "meta": {
+    "layer": null
+   }
   },
   "3da09be76d8cb124": {
    "questions": 224,
@@ -276,14 +486,26 @@
    "weak_questions": 1,
    "probe": 3,
    "answer_head_dropped": 1,
+   "a_bleed": 0,
    "prod_questions": 171,
    "prod_empty_answers": 14,
    "prod_weak_questions": 4,
    "prod_probe": 0,
    "prod_answer_head_dropped": 1,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "dab6_0e13_bcab_5e81_bd25_66a4_29e0_0a2e_0ede_d01c_f9c0_f985_e603_c21a_daf4_6a3c"
+   "md_hash": "dab6_0e13_bcab_5e81_bd25_66a4_29e0_0a2e_0ede_d01c_f9c0_f985_e603_c21a_daf4_6a3c",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 0,
+    "max_answer_chars": 1819,
+    "long_answer_items": 9,
+    "no_qnum_ratio": 0.9688
+   },
+   "meta": {
+    "layer": null
+   }
   },
   "1239c157c5f26cf6": {
    "questions": 218,
@@ -291,14 +513,26 @@
    "weak_questions": 1,
    "probe": 2,
    "answer_head_dropped": 1,
+   "a_bleed": 0,
    "prod_questions": 215,
    "prod_empty_answers": 11,
    "prod_weak_questions": 1,
    "prod_probe": 1,
    "prod_answer_head_dropped": 1,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "7701_0c9b_35fd_737a_6bde_f63e_e569_5c6b_ee37_f1ad_af2e_5b55_fb8c_2e24_01fa_7ca2"
+   "md_hash": "7701_0c9b_35fd_737a_6bde_f63e_e569_5c6b_ee37_f1ad_af2e_5b55_fb8c_2e24_01fa_7ca2",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 0,
+    "max_answer_chars": 7529,
+    "long_answer_items": 61,
+    "no_qnum_ratio": 0.9358
+   },
+   "meta": {
+    "layer": null
+   }
   },
   "65c8c775b1c6f540": {
    "questions": 484,
@@ -306,14 +540,142 @@
    "weak_questions": 15,
    "probe": 3,
    "answer_head_dropped": 30,
+   "a_bleed": 0,
    "prod_questions": 441,
    "prod_empty_answers": 41,
    "prod_weak_questions": 14,
    "prod_probe": 0,
    "prod_answer_head_dropped": 30,
+   "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "c4e0_23fd_5e63_c5b7_cd38_59aa_cda2_e5ec_a38a_2b8b_2d93_e33c_6d6d_d859_e541_1edf"
+   "md_hash": "c4e0_23fd_5e63_c5b7_cd38_59aa_cda2_e5ec_a38a_2b8b_2d93_e33c_6d6d_d859_e541_1edf",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 4,
+    "max_answer_chars": 4971,
+    "long_answer_items": 67,
+    "no_qnum_ratio": 0.8843
+   },
+   "meta": {
+    "layer": null
+   }
+  },
+  "fdb97d5363ea5965": {
+   "questions": 102,
+   "empty_answers": 7,
+   "weak_questions": 1,
+   "probe": 1,
+   "answer_head_dropped": 0,
+   "a_bleed": 0,
+   "prod_questions": 98,
+   "prod_empty_answers": 5,
+   "prod_weak_questions": 2,
+   "prod_probe": 1,
+   "prod_answer_head_dropped": 0,
+   "prod_a_bleed": 0,
+   "prod_empty": false,
+   "structure_loss": false,
+   "md_hash": "d6d0_210e_f3e2_30bb_adbe_53bd_c87a_0a15_01ed_9654_0860_9719_43a8_2254_6296_bb72",
+   "features": {
+    "code_fences": 142,
+    "table_rows": 0,
+    "max_answer_chars": 4785,
+    "long_answer_items": 29,
+    "no_qnum_ratio": 0.9216
+   },
+   "meta": {
+    "layer": null,
+    "shape": "无题号纯问答",
+    "shape_note": "2026-12-06 追加：实测无题号题占比 0.92、代码围栏 142、题数 102/98，补此前回归集缺少的无标号问答形态。"
+   }
+  },
+  "f890e2713f39895a": {
+   "questions": 303,
+   "empty_answers": 31,
+   "weak_questions": 13,
+   "probe": 3,
+   "answer_head_dropped": 3,
+   "a_bleed": 0,
+   "prod_questions": 168,
+   "prod_empty_answers": 6,
+   "prod_weak_questions": 5,
+   "prod_probe": 3,
+   "prod_answer_head_dropped": 2,
+   "prod_a_bleed": 0,
+   "prod_empty": false,
+   "structure_loss": false,
+   "md_hash": "7298_c5db_1e53_f87d_9d09_0509_48f1_420f_a5f0_f4cb_aad7_639c_4d02_702a_e045_a9c6",
+   "features": {
+    "code_fences": 1502,
+    "table_rows": 1,
+    "max_answer_chars": 4503,
+    "long_answer_items": 77,
+    "no_qnum_ratio": 0.8218
+   },
+   "meta": {
+    "layer": null,
+    "shape": "多代码块",
+    "shape_note": "2026-12-06 追加：实测代码围栏 1502、长答案 77 条、题数 303/168，补多代码块形态。"
+   }
+  },
+  "634b0acf83059821": {
+   "questions": 153,
+   "empty_answers": 12,
+   "weak_questions": 16,
+   "probe": 3,
+   "answer_head_dropped": 3,
+   "a_bleed": 1,
+   "prod_questions": 101,
+   "prod_empty_answers": 5,
+   "prod_weak_questions": 7,
+   "prod_probe": 3,
+   "prod_answer_head_dropped": 2,
+   "prod_a_bleed": 1,
+   "prod_empty": false,
+   "structure_loss": false,
+   "md_hash": "f7b1_43f3_af30_7b26_db9a_ab00_bee7_f3be_9c0d_32ab_bfe6_b45b_07a0_5911_a9cf_7533",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 3,
+    "max_answer_chars": 30577,
+    "long_answer_items": 76,
+    "no_qnum_ratio": 0.549
+   },
+   "meta": {
+    "layer": null,
+    "shape": "长答案",
+    "shape_note": "2026-12-06 追加：实测最长答案 30575 字、长答案 76 条、题数 153/101，补极端长答案形态。"
+   }
+  },
+  "039de87cc92c0909": {
+   "questions": 131,
+   "empty_answers": 5,
+   "weak_questions": 13,
+   "probe": 3,
+   "answer_head_dropped": 5,
+   "a_bleed": 0,
+   "prod_questions": 101,
+   "prod_empty_answers": 4,
+   "prod_weak_questions": 8,
+   "prod_probe": 3,
+   "prod_answer_head_dropped": 4,
+   "prod_a_bleed": 0,
+   "prod_empty": false,
+   "structure_loss": false,
+   "md_hash": "4909_621b_7363_378f_e290_b2ab_a0f9_92dc_fb60_8bfb_75bb_b95f_bafa_8006_1c87_d513",
+   "features": {
+    "code_fences": 0,
+    "table_rows": 364,
+    "max_answer_chars": 18946,
+    "long_answer_items": 86,
+    "no_qnum_ratio": 0.3511
+   },
+   "meta": {
+    "layer": null,
+    "shape": "表格密集",
+    "shape_note": "2026-12-06 追加：实测表格行 364、长答案 86 条、题数 131/101，补表格密集/跨页表格形态。"
+   }
   }
  }
 }
