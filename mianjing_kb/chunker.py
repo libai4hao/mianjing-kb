@@ -2475,7 +2475,10 @@ def chunk_v2(md_text: str) -> Dict:
     if missed_iv:
         note += f"; 疑似漏题 {len(missed_iv)} 处 {missed} 字"
     for it in items:                       # 兜底：续块/碎片合并与去重也可能拼回噪声
-        it["a"] = _clean_answer_text(it["a"])
+        # 换行归一只放这里（2026-12-05）：生产语料 100% CRLF，行尾 \r 会让整行锚点失配
+        # （`-----\r` 删不掉、多空行折不掉）。前面 add() 里的清洗保持原样，去重判据
+        # 仍读原始文本，题数不受影响；这里只决定最终展示文本。
+        it["a"] = _clean_answer_text(it["a"].replace("\r\n", "\n").replace("\r", "\n"))
     # R6-29：把 v2 内部的 leftovers/dropped_qnos 一并透出——评测侧（eval_cluster
     # md_stats）需要按 v2 口径重算 micro-coverage 与未识别正文，不再借 v1 chunk() 形状。
     return {"items": items, "probe": probe, "coverage": coverage, "note": note,

@@ -93,3 +93,51 @@ def test_source_span_unchanged_after_cleaning():
     before = chunker.chunk_v2(md)["items"][0]["span"]
     after = chunker.chunk_v2(md)["items"][0]["span"]
     assert before == after
+
+
+# ---- CRLF（2026-12-05）：生产语料 100% 是 CRLF，展示层清洗必须先归一换行 ----------
+
+def _crlf(s: str) -> str:
+    return s.replace("\n", "\r\n")
+
+
+def test_crlf_separator_removed():
+    """CRLF 下 `-----\r` 不会匹配 `-{5,}$`，清洗前必须归一换行，否则分隔线残留。"""
+    md = _crlf("1. 什么是压缩?\n\n压缩能减少体积。\n\n-----\n\n有损压缩会丢信息。")
+    a = _answer_of(md, "什么是压缩")
+    assert "-----" not in a
+    assert "\r" not in a
+    assert "压缩能减少体积" in a and "有损压缩会丢信息" in a
+
+
+def test_crlf_blank_run_collapsed():
+    """CRLF 下 `\\n\\r\\n` 折不掉连续空行，归一后应折叠为单个空行。"""
+    md = _crlf("1. 问题?\n\n第一行。\n\n\n\n\n第二行。")
+    a = _answer_of(md, "问题")
+    assert "\n\n\n" not in a, f"仍有 3+ 连续换行: {a!r}"
+    assert "\r" not in a
+    assert "第一行" in a and "第二行" in a
+
+
+def test_crlf_answer_has_no_trailing_cr():
+    """答案末尾不应残留 \\r（clean_question_text / 入库文本都会带着它）。"""
+    md = _crlf("1. 什么是索引?\n\nB+ 树。")
+    a = _answer_of(md, "什么是索引")
+    assert not a.endswith("\r")
+    assert "\r" not in a
+
+
+def test_crlf_fenced_code_content_preserved():
+    """CRLF 下围栏代码块内的分隔线与空行仍原样保留（换行归一后代码内容不变）。"""
+    md = _crlf("1. 问题?\n\n```\n-----\nint a = 1;\n\n\n\nint b = 2;\n```\n\n正文。")
+    a = _answer_of(md, "问题")
+    assert "-----" in a, f"代码内分割线被误删: {a!r}"
+    assert "int a = 1;" in a and "int b = 2;" in a
+
+
+def test_crlf_and_lf_answers_equal():
+    """同一文档的 LF 版与 CRLF 版，答案展示文本应一致。"""
+    lf = "1. 问题?\n\n第一段。\n\n-----\n\n第二段。"
+    a_lf = _answer_of(lf, "问题")
+    a_crlf = _answer_of(_crlf(lf), "问题")
+    assert a_lf == a_crlf
