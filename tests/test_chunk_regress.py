@@ -16,14 +16,77 @@ MD = """# 面经
 """
 
 
-def test_measure_reports_four_metrics():
+def test_measure_reports_six_metrics():
     m = cr.measure(MD)
     assert set(m) == {"questions", "empty_answers", "weak_questions", "probe",
-                      "answer_head_dropped"}
+                      "answer_head_dropped", "a_bleed"}
     assert m["questions"] >= 2
     assert m["empty_answers"] >= 0
     assert m["weak_questions"] >= 0
     assert m["answer_head_dropped"] >= 0
+    assert m["a_bleed"] >= 0
+
+
+def test_measure_counts_answer_bleed(monkeypatch):
+    """答案区里紧跟的独立问句行 = 疑似串题，门禁必须能量到（判据与 chunk_diag 同源）。"""
+    items = [{"q": "什么是 AQS？", "a": "AQS 是队列同步器。\n什么是 CAS？\n"},
+             {"q": "说说 GC？", "a": "垃圾回收。\n"}]
+    monkeypatch.setattr(cr.chunker, "chunk_v2",
+                        lambda text: {"items": items, "probe": [],
+                                      "answer_head_dropped": 0})
+    m = cr.measure("x")
+    assert m["questions"] == 2
+    assert m["a_bleed"] == 1
+
+
+def test_features_describe_doc_shape():
+    md = ("## 1. 什么是 JVM？\n"
+          "```java\n"
+          "int a = 1;\n"
+          "```\n"
+          "| 列 | 值 |\n"
+          "|---|---|\n"
+          "## 2. 说说 GC？\n"
+          "垃圾回收。\n")
+    f = cr.features(md)
+    assert set(f) == {"code_fences", "table_rows", "max_answer_chars",
+                      "long_answer_items", "no_qnum_ratio"}
+    assert f["code_fences"] == 2
+    assert f["table_rows"] == 2
+    assert f["max_answer_chars"] > 0
+    assert 0.0 <= f["no_qnum_ratio"] <= 1.0
+
+
+def test_load_meta_tolerates_missing_and_broken(tmp_path):
+    assert cr.load_meta(tmp_path / "nope.json") == {}
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    assert cr.load_meta(bad) == {}
+    good = tmp_path / "good.json"
+    good.write_text('{"docs": {"h1": {"layer": "正常"}}}', encoding="utf-8")
+    assert cr.load_meta(good) == {"h1": {"layer": "正常"}}
+
+
+def test_compare_fails_when_probe_grows():
+    """probe（未归属区块）只许减不许增：涨了说明边界更没处理干净。"""
+    base = _base(probe=2, prod_probe=1)
+    cur = _base(probe=3, prod_probe=1)
+    v = cr.compare(cur, base)
+    assert v["verdict"] == "FAIL" and any("probe" in f for f in v["fails"])
+
+
+def test_compare_fails_when_bleed_grows():
+    """答案串题（a_bleed）只许减不许增：涨了说明下一题题干被吞进上一题答案。"""
+    base = _base(a_bleed=4, prod_a_bleed=2)
+    cur = _base(a_bleed=5, prod_a_bleed=2)
+    v = cr.compare(cur, base)
+    assert v["verdict"] == "FAIL" and any("a_bleed" in f for f in v["fails"])
+
+
+def test_compare_passes_when_probe_and_bleed_shrink():
+    base = _base(probe=2, prod_probe=1, a_bleed=4, prod_a_bleed=2)
+    cur = _base(probe=1, prod_probe=0, a_bleed=3, prod_a_bleed=1)
+    assert cr.compare(cur, base)["verdict"] == "PASS"
 
 
 def test_compare_passes_on_identical():
@@ -97,7 +160,7 @@ def test_make_refuses_incomplete_baseline(tmp_path, monkeypatch, capsys):
     docs = tmp_path / "docs.txt"
     docs.write_text("h1\nh2\n", encoding="utf-8")
     baseline = tmp_path / "base.json"
-    monkeypatch.setattr(cr, "run", lambda *a: {
+    monkeypatch.setattr(cr, "run", lambda *a, **k: {
         "docs": 2, "missing": 2,
         "total": {"questions": 0, "empty_answers": 0, "weak_questions": 0, "probe": 0},
         "per_doc": {"h1": {"missing": True}, "h2": {"missing": True}}})
@@ -171,7 +234,7 @@ def test_make_refuses_structure_loss_baseline(tmp_path, monkeypatch, capsys):
     docs = tmp_path / "docs.txt"
     docs.write_text("h1\n", encoding="utf-8")
     baseline = tmp_path / "base.json"
-    monkeypatch.setattr(cr, "run", lambda *a: {
+    monkeypatch.setattr(cr, "run", lambda *a, **k: {
         "docs": 1, "missing": 0, "structure_loss": 1,
         "total": {"questions": 2, "empty_answers": 0, "weak_questions": 0, "probe": 0,
                   "prod_questions": 0, "prod_empty_answers": 0,

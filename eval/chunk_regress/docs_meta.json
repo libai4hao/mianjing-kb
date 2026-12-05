@@ -1,0 +1,34 @@
+{
+  "note": "切题回归集的分层与重复对标注（2026-12-06）。docs.txt 的注释只记了「8 目录噪声 / 6 切块错位 / 6 正常」的构成，没有记逐篇归属，因此 layer 一律留 null 待人工补，不做推断。形态特征（代码围栏数 / 表格行数 / 最长答案 / 无题号题占比）由 chunk_regress.features() 自动落进 baseline.json，不在这里维护。",
+  "layer_values": ["目录噪声", "切块错位", "正常"],
+  "docs": {
+    "ea88f8e59c86222e": {"layer": null},
+    "eb26b6c7a608c191": {"layer": null},
+    "217f011526bef412": {"layer": null},
+    "ba0bcd6afd3c0b77": {"layer": null},
+    "18d7763a36a7083b": {"layer": null},
+    "69c2f4f12dc99293": {"layer": null},
+    "77f3fc3c243b0c71": {"layer": null},
+    "d78ad551ecb437a0": {"layer": null},
+    "541e8a8a2bcd0318": {
+      "layer": null,
+      "dup_group": "java-1685-核心讲义",
+      "dup_note": "与 74976f50a5f7b858 同书异版（核心讲 / 核心手册）：内容指纹不同，但 9 项计量完全相同、库内题数同为 763，等于同一份材料在门禁里权重翻倍。按决定标注保留两篇，不从清单移除。"
+    },
+    "74976f50a5f7b858": {
+      "layer": null,
+      "dup_group": "java-1685-核心讲义",
+      "dup_note": "与 541e8a8a2bcd0318 同书异版，见对方 dup_note。"
+    },
+    "ffb5d631ecbee8b6": {"layer": null},
+    "34cf2454aebfe34d": {"layer": null},
+    "87e8e690abd166d4": {"layer": null},
+    "496d8f48fc88c61a": {"layer": null},
+    "26a37758676a1a4d": {"layer": null},
+    "2d0a05966f6ab922": {"layer": null},
+    "d85bda695f8470f7": {"layer": null},
+    "3da09be76d8cb124": {"layer": null},
+    "1239c157c5f26cf6": {"layer": null},
+    "65c8c775b1c6f540": {"layer": null}
+  }
+}

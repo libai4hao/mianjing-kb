@@ -10,8 +10,15 @@
     python -m mianjing_kb.chunk_regress --check          # 对比基线，超容差即 FAIL
     python -m mianjing_kb.chunk_regress --make           # 有意改变行为后重建基线
 
-计量四项：题数、空答案、**弱题**（不满足 `_heading_questionish` 的题，即"章节标题/碎句被当题"）、
-probe 数。容差（默认）：单篇题数 ±5%，总题数 ±2%，空答案总数 ±2%，弱题只许减不许增。
+计量六项：题数、空答案、**弱题**（不满足 `_heading_questionish` 的题，即"章节标题/碎句被当题"）、
+probe 数、`answer_head_dropped`、**a_bleed**（答案区里疑似吞了下一题题干，判据复用
+`chunk_diag.bleed_lines`，避免诊断与门禁两套口径）。
+容差（默认）：单篇题数 ±5%，总题数 ±2%，空答案总数 ±2%；
+弱题 / probe / answer_head_dropped / a_bleed 一律**只许减不许增**（都是"边界没处理干净"的信号）。
+
+`--meta` 侧车（`eval/chunk_regress/docs_meta.json`，可选）记录分层与重复对标注；
+`features()` 把每篇的形态特征（代码围栏数、表格行数、最长答案、无题号题占比）落进基线，
+用来回答"长答案 / 多代码块 / 无题号纯问答是否被回归集覆盖"。特征只记录、不参与判定。
 
 **双口径**：生产抽题走 `extract.text_of() → chunk_v2()`，不是原始 md。2026-12-05 实测 20 篇
 回归集上两者差异巨大（`541e8a8a2bcd0318` 1328 → 1100、`ffb5d631ecbee8b6` 1145 → 1288），
@@ -28,19 +35,24 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mianjing_kb import chunker, extract  # noqa: E402
+from mianjing_kb.chunk_diag import bleed_lines  # noqa: E402  同款串题判据，门禁与诊断不许两套口径
 from mianjing_kb.kb import config, db as kbdb, paths  # noqa: E402
 
 DOC_TOL = 0.05          # 单篇题数相对容差
 TOTAL_TOL = 0.02        # 总题数相对容差
 EMPTY_TOL = 0.02        # 空答案总数相对容差
 WEAK_ABS = 0            # 弱题只许减不许增
-KEYS = ("questions", "empty_answers", "weak_questions", "probe", "answer_head_dropped")
+KEYS = ("questions", "empty_answers", "weak_questions", "probe", "answer_head_dropped",
+        "a_bleed")
+# 只许减不许增的指标：都是"边界没处理干净"的信号，涨了就是回归。
+MONOTONIC_KEYS = ("weak_questions", "probe", "answer_head_dropped", "a_bleed")
 PROD_PREFIX = "prod_"   # 生产链路（text_of → chunk_v2）口径前缀
 PROD_KEYS = tuple(PROD_PREFIX + k for k in KEYS)
+DEFAULT_META = "eval/chunk_regress/docs_meta.json"
 
 
 def measure(md_text: str) -> dict:
-    """一篇文档的回归计量：题/空答案/弱题/probe。"""
+    """一篇文档的回归计量：题/空答案/弱题/probe/答案吞行/答案串题。"""
     v2 = chunker.chunk_v2(md_text)
     items = v2.get("items") or []
     weak = sum(1 for it in items if not chunker._heading_questionish(it["q"]))
@@ -51,7 +63,42 @@ def measure(md_text: str) -> dict:
         "probe": len(v2.get("probe") or []),
         # 题干后首行（判断词/纯数字）被水印或页码规则吞掉的数量：必须恒为 0
         "answer_head_dropped": int(v2.get("answer_head_dropped") or 0),
+        # 答案区里"非空行前置"的问句/编号问句行：疑似下一题题干被吞进上一题答案
+        "a_bleed": sum(1 for it in items if bleed_lines(it.get("a") or "")),
     }
+
+
+def features(md_text: str) -> dict:
+    """文档形态特征（只记录、不参与判定）：用来核对回归集的覆盖面。
+
+    - `code_fences`：围栏行数（``` / ~~~），多代码块样本的判据
+    - `table_rows`：以 `|` 开头的行数，表格密集/跨页表格样本的判据
+    - `max_answer_chars` / `long_answer_items`：长答案样本的判据
+    - `no_qnum_ratio`：无题号题占比，无标号纯问答样本的判据
+    """
+    v2 = chunker.chunk_v2(md_text)
+    items = v2.get("items") or []
+    fences = sum(1 for ln in md_text.splitlines() if ln.strip().startswith(("```", "~~~")))
+    tables = sum(1 for ln in md_text.splitlines() if ln.lstrip().startswith("|"))
+    lens = [len(it.get("a") or "") for it in items]
+    no_qnum = sum(1 for it in items if chunker._match_question(it["q"]) is None)
+    return {
+        "code_fences": fences,
+        "table_rows": tables,
+        "max_answer_chars": max(lens) if lens else 0,
+        "long_answer_items": sum(1 for n in lens if n >= 1000),
+        "no_qnum_ratio": round(no_qnum / len(items), 4) if items else 0.0,
+    }
+
+
+def load_meta(path: Path) -> dict:
+    """读分层/重复对标注侧车；文件不存在或格式不对都视为"没标注"，不拦门禁。"""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    docs = data.get("docs")
+    return docs if isinstance(docs, dict) else {}
 
 
 def measure_chain(raw_text: str, prod_text: str) -> dict:
@@ -109,7 +156,8 @@ def _digest(data: bytes) -> str:
     return "_".join(h[i:i + 4] for i in range(0, len(h), 4))
 
 
-def run(doc_hashes: list[str], db_path: Path, corpus_root: Path) -> dict:
+def run(doc_hashes: list[str], db_path: Path, corpus_root: Path,
+        meta: dict | None = None) -> dict:
     import sqlite3
     conn = sqlite3.connect(kbdb.ro_uri(db_path), uri=True)
     per = {}
@@ -124,7 +172,11 @@ def run(doc_hashes: list[str], db_path: Path, corpus_root: Path) -> dict:
             if prod is None:      # 读取/解析失败，与镜像缺失同待遇
                 per[h] = {"missing": True}
                 continue
-            per[h] = {**measure_chain(text, prod), "md_hash": md_hash}
+            per[h] = {**measure_chain(text, prod), "md_hash": md_hash,
+                      "features": features(text)}
+            note = (meta or {}).get(h)
+            if isinstance(note, dict):
+                per[h]["meta"] = note
     finally:
         conn.close()
     ok = [v for v in per.values() if not v.get("missing")]
@@ -163,6 +215,12 @@ def compare(cur: dict, base: dict) -> dict:
         b, c = b_total.get(key, 0), c_total.get(key, 0)
         if c - b > 0:
             fails.append(f"{key}: {b} → {c}（题干后首行被水印/页码吞掉）")
+    # probe（未归属区块）与 a_bleed（答案串题）同口径：只许减不许增
+    for key in ("probe", "prod_probe", "a_bleed", "prod_a_bleed"):
+        b, c = b_total.get(key, 0), c_total.get(key, 0)
+        if c - b > 0:
+            why = "未归属区块（probe）" if key.endswith("probe") else "答案串题（bleed）"
+            fails.append(f"{key}: {b} → {c}（{why}只许减不许增）")
     cur_per = cur.get("per_doc") or {}
     for h, cur_doc in cur_per.items():
         if cur_doc.get("structure_loss"):
@@ -192,6 +250,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="切题回归基线：固定 doc_hash 清单，改 chunker 前后比数")
     ap.add_argument("--docs", default="eval/chunk_regress/docs.txt", help="每行一个 doc_hash")
     ap.add_argument("--baseline", default="eval/chunk_regress/baseline.json")
+    ap.add_argument("--meta", default=DEFAULT_META,
+                    help="分层/重复对标注侧车（可选，缺失不拦门禁）")
     ap.add_argument("--db", default=str(config.DB_PATH))
     ap.add_argument("--corpus-root", default=str(config.CORPUS_ROOT))
     ap.add_argument("--make", action="store_true", help="重建基线（有意改变行为后才用）")
@@ -205,7 +265,8 @@ def main(argv=None) -> int:
     if not hashes:
         print(f"[fatal] 清单为空：{docs_path}", file=sys.stderr)
         return 2
-    result = run(hashes, Path(args.db), Path(args.corpus_root))
+    result = run(hashes, Path(args.db), Path(args.corpus_root),
+                 meta=load_meta(Path(args.meta)))
 
     if args.make:
         # #5：不完整测量不得成为基线——全缺失/部分缺失的基线会让 --check 空过。
@@ -243,9 +304,15 @@ def main(argv=None) -> int:
               f"(基线 {base.get('total', {}).get('questions')})，"
               f"空答案 {result['total']['empty_answers']}，"
               f"弱题 {result['total']['weak_questions']}，缺 {result['missing']} 篇")
+        print(f"       原始 md：probe {result['total']['probe']}，"
+              f"答案吞行 {result['total']['answer_head_dropped']}，"
+              f"答案串题 {result['total']['a_bleed']}")
         print(f"       生产链路：题 {result['total']['prod_questions']}，"
               f"空答案 {result['total']['prod_empty_answers']}，"
               f"弱题 {result['total']['prod_weak_questions']}，"
+              f"probe {result['total']['prod_probe']}，"
+              f"答案吞行 {result['total']['prod_answer_head_dropped']}，"
+              f"答案串题 {result['total']['prod_a_bleed']}，"
               f"structure_loss {result['structure_loss']} 篇")
         for f in verdict["fails"]:
             print("  - " + f)

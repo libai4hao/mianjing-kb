@@ -35,6 +35,8 @@ python -m pytest tests -q                # 全量测试（含 e2e demo、聚类�
 
 ```powershell
 python -m mianjing_kb.chunk_regress --check   # 切题回归：原始 md 与生产链路双口径，丢题/新增弱题/structure_loss 即 FAIL
+                                              # 弱题、probe、答案吞行、答案串题（a_bleed）一律只许减不许增
+                                              # --meta 读 eval/chunk_regress/docs_meta.json 的分层与重复对标注（可选）
 python -m mianjing_kb.verify_ledger           # G1-G8 台账核账：题数、向量、标签行、键一致性，硬门禁 FAIL 非零退出
 ```
 
