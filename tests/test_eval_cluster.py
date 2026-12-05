@@ -117,6 +117,18 @@ def test_md_stats_coverage_and_zero_docs(tmp_path):
     assert s["leftover_unrecognized_ratio"] >= 0
 
 
+def test_md_stats_reports_deduct_suspect(tmp_path):
+    """P2-1：扣除区盲区要能从语料统计里看到，不能只藏在 chunk_v2 的 note 里。"""
+    root = tmp_path / "md"
+    root.mkdir()
+    (root / "q.md").write_text(
+        "1. 什么是 JVM？\n\nJVM 是 Java 虚拟机，负责执行字节码。\n", encoding="utf-8")
+    s = ec.md_stats(root)
+    assert s["deduct_suspect_inside_lines"] >= 0
+    assert s["deduct_suspect_adjacent_lines"] >= 0
+    assert s["deduct_suspect_docs"] >= 0
+
+
 def test_cli_writes_report_and_exit_codes(tmp_path):
     p = _pairs(tmp_path, [
         {"id": "N1", "kind": "normalize", "same": True, "a": "什么是Spring", "b": "什么是 Spring？"},

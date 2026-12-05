@@ -181,6 +181,8 @@ def md_stats(md_root: Path, limit: int = 0) -> dict:
     covs: list[float] = []
     left_chars = 0
     left_by: dict[str, int] = {}
+    suspect_in = suspect_adj = 0
+    suspect_docs = 0
     for p in files:
         text = p.read_text(encoding="utf-8", errors="replace")
         if not text:
@@ -198,6 +200,14 @@ def md_stats(md_root: Path, limit: int = 0) -> dict:
         denom += max(1, len(text) - _merged_len(ded_iv))
         if not v2["items"]:
             zero += 1
+        # P2-1：扣除区盲区——被水印/页码/目录规则扣掉的行既不进 item 又从分母剔除，
+        # 误吞正文时 coverage 不降、leftovers 也不涨，只能靠这组计数发现。
+        sus = v2.get("deduct_suspect") or {}
+        n_in, n_adj = int(sus.get("inside_items") or 0), int(sus.get("adjacent_items") or 0)
+        suspect_in += n_in
+        suspect_adj += n_adj
+        if n_in or n_adj:
+            suspect_docs += 1
         for l in v2["leftovers"]:
             if l["why"] == "未识别正文":
                 n = l["span"][1] - l["span"][0]
@@ -211,6 +221,9 @@ def md_stats(md_root: Path, limit: int = 0) -> dict:
         "leftover_unrecognized_chars": left_chars,
         "leftover_unrecognized_ratio": _ratio(left_chars, total),
         "leftover_by_why": left_by,
+        "deduct_suspect_inside_lines": suspect_in,
+        "deduct_suspect_adjacent_lines": suspect_adj,
+        "deduct_suspect_docs": suspect_docs,
     }
 
 

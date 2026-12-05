@@ -502,3 +502,23 @@ HashMap 允许 null。
     qs = [it["q"] for it in v2["items"]]
     assert qs == ["什么是HashMap？"], qs
     assert "这个功能常用吗" in v2["items"][0]["a"], v2["items"][0]["a"]
+
+
+def test_deduct_suspect_counts_inside_and_adjacent():
+    """P2-1：扣除区盲区按行计数——落在 item 内 / 紧邻 item 边界（前后 2 行）。"""
+    md = "题干行\n答案行\n- 12 -\n尾行\n"
+    s0, s1 = md.index("- 12 -"), md.index("尾行")
+    # 扣除行紧跟在 item 之后 → adjacent
+    a = chunker._deduct_suspect(md, [(0, s0)], [(s0, s1)])
+    assert a == {"inside_items": 0, "adjacent_items": 1}, a
+    # item 覆盖全文 → 扣除行落在 item 内
+    b = chunker._deduct_suspect(md, [(0, len(md))], [(s0, s1)])
+    assert b == {"inside_items": 1, "adjacent_items": 0}, b
+
+
+def test_chunk_v2_exposes_deduct_suspect_and_keeps_items():
+    """计数只透出、不改切题结果：items 与题数必须不变。"""
+    md = "## 1. 什么是 JVM？\n分五步。\n\n## 2. 说说 GC？\n垃圾回收。\n"
+    v2 = chunker.chunk_v2(md)
+    assert set(v2["deduct_suspect"]) == {"inside_items", "adjacent_items"}
+    assert len(v2["items"]) == 2

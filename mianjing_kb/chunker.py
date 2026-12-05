@@ -2395,6 +2395,55 @@ def _clean_answer_text(a: str) -> str:
 _DEDUP_ENABLED = True
 
 
+def _line_starts(md_text: str) -> List[int]:
+    """每行起始偏移 + 末尾哨兵，供"偏移 → 行号"反查。"""
+    starts, pos = [], 0
+    for ln in md_text.splitlines(keepends=True):
+        starts.append(pos)
+        pos += len(ln)
+    starts.append(pos)
+    return starts
+
+
+def _deduct_suspect(md_text: str, item_iv, deduct_iv) -> Dict[str, int]:
+    """P2-1：扣除区盲区的显式计数（按行）。
+
+    coverage 对"被水印/页码/目录规则扣掉的行"是盲的：这些行既不进 item，又从分母里
+    剔除，所以误吞正文时 coverage 不降、leftovers 也不涨（leftovers 只统计
+    `why=未识别正文`）。这里把最可疑的两类扣除行数出来：
+
+    - `inside_items`：落在某个 item span 内部（与既有 `noise_in_items` 同源，但按行计）
+    - `adjacent_items`：不落在 item 内，但紧邻 item 边界（前后 2 行内）——最可能是
+      上一题答案尾部或下一题题干被当成水印/页码吞掉
+
+    只计数、不改切题结果：items / coverage / leftovers 全部保持原样。
+    """
+    starts = _line_starts(md_text)
+    if len(starts) < 2:
+        return {"inside_items": 0, "adjacent_items": 0}
+
+    def li(off: int) -> int:
+        i = bisect.bisect_right(starts, max(0, off)) - 1
+        return max(0, min(i, len(starts) - 2))
+
+    inside: set = set()
+    adjacent: set = set()
+    for s, e in item_iv:
+        a, b = li(s), li(max(s, e - 1))
+        inside.update(range(a, b + 1))
+        adjacent.update(range(a - 2, a))
+        adjacent.update(range(b + 1, b + 3))
+    adjacent -= inside
+    n_in = n_adj = 0
+    for s, e in deduct_iv:
+        for i in range(li(s), li(max(s, e - 1)) + 1):
+            if i in inside:
+                n_in += 1
+            elif i in adjacent:
+                n_adj += 1
+    return {"inside_items": n_in, "adjacent_items": n_adj}
+
+
 def chunk_v2(md_text: str) -> Dict:
     """切题器 v2：items/probe/coverage/note/leftovers/dropped_qnos（判据见模块 docstring）。"""
     res = chunk(md_text, split_long=False)
@@ -2535,6 +2584,7 @@ def chunk_v2(md_text: str) -> Dict:
         deduct_detail[l["why"]] = deduct_detail.get(l["why"], 0) + (e - s)
     covered = _span_len(item_iv)
     noise_in_items = _overlap_len(item_iv, deduct_iv)
+    suspect = _deduct_suspect(md_text, item_iv, deduct_iv)
     # 疑似漏题（评审 #3）：两类「未成题」的题号行——①未识别正文里含题号特征的行；
     # ②chunk() 诊断的跳号无问号未成题行（dropped_qnos，bleed 进上一题答案区，
     # 不产生 leftover）。与 item span 重叠的部分从净覆盖中扣回，note 单列报警；
@@ -2553,6 +2603,9 @@ def chunk_v2(md_text: str) -> Dict:
            + f"; 总长 {total}, 覆盖 {covered}(其中噪声 {noise_in_items}), 净覆盖 {net}, 扣除 {deduct}"
     if missed_iv:
         note += f"; 疑似漏题 {len(missed_iv)} 处 {missed} 字"
+    if suspect["inside_items"] or suspect["adjacent_items"]:
+        note += (f"; 扣除区可疑行 内部 {suspect['inside_items']} / "
+                 f"紧邻 {suspect['adjacent_items']}")
     for it in items:                       # 兜底：续块/碎片合并与去重也可能拼回噪声
         # 换行归一只放这里（2026-12-05）：生产语料 100% CRLF，行尾 \r 会让整行锚点失配
         # （`-----\r` 删不掉、多空行折不掉）。前面 add() 里的清洗保持原样，去重判据
@@ -2566,7 +2619,8 @@ def chunk_v2(md_text: str) -> Dict:
         note += "; 题干后首行被扣除 " + ", ".join(f"{k} {v}" for k, v in sorted(by_why.items()))
     return {"items": items, "probe": probe, "coverage": coverage, "note": note,
             "leftovers": res["leftovers"], "dropped_qnos": res.get("dropped_qnos", []),
-            "answer_head_dropped": len(head_drops)}
+            "answer_head_dropped": len(head_drops),
+            "deduct_suspect": suspect}
 
 
 def _summary(q: str) -> str:
