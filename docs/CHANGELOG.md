@@ -8,6 +8,24 @@
 
 ## 2026-12-05
 
+- **P1 费用保护闭环（外部 review 复核后修复，提交 `934396f`、`3bede7f`）**：远程 LLM 的
+  `--budget` 在 `batch_label` 与 `pilot` 两处存在绕过路径，本轮统一收口。
+  - 统一守卫：新增 `llm_client.require_remote_budget(cfg, budget)`，以真实 `local_endpoint`
+    判定（不看 `LLM_PROVIDER`），远程端点必须"有限非负价格且至少一项 > 0"+"有限且 > 0 的预算"。
+    `batch_label.run_batch` / `run_review`、`answer_backfill.run`（含 dry-run 预览）/ `main`、
+    `scripts/pilot_answer_backfill.py` 全部接入；`--offline` 规则打标显式 `local_endpoint=True`。
+    修掉 `LLM_PROVIDER=local` + 远程 `LLM_BASE` + 零价时 cost 恒 0、`--budget` 永不触发的缺口
+    （此前只有 `answer_backfill.main` 有独立校验，口径分叉）。
+  - NaN/Inf 收口：`_parse_price` / `_parse_positive_float` 增加 `math.isfinite`
+    （`nan` / `inf` / `-inf` / `1e9999` 全部拒绝）；`--budget` 在 `batch_label` /
+    `answer_backfill` / `pilot` 的 argparse 层拒绝非有限值。修掉 `nan` 参与比较恒 False
+    导致费用熔断静默失效的问题。
+  - pilot 脚本：配置解析前移到连库之前（远程零价/缺预算在建库前拒跑，不发任何请求），
+    新增可选 `--budget`，按 usage 累计、超限停发，`meta` 输出 `est_cost_yuan` / `budget_stopped`。
+  - 新增 37 条回归用例（`test_llm_client` / `test_batch_label` / `test_answer_backfill` /
+    `test_pilot_answer_backfill`）。全量 1350 passed / 2 skipped / 6 xfailed。
+  - 未处置（P2）：Wheel 安装缺 meta 资源、`safe_join` 之后的 TOCTOU 窗口、Linux 测试覆盖。
+
 - **第七轮切题审查 B3 落地**（抽取身份口径统一 + 静默丢弃留痕）：
   - B3-1 身份口径统一为"可由 `q_text` 复现"（`extract.py` / `qsalvage.py` /
     `kb/config.py`）：`q_norm` 原按 chunker 原串算，题号（`9：`、`**81、`）留在身份里；
