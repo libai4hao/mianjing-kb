@@ -132,10 +132,13 @@ def iter_files(root: Path, all_exts: bool):
                 print(f"[warn] 跳过符号链接文件 {rel}（不登记语料根外内容）", file=sys.stderr)
                 continue
             try:
-                paths.safe_join(base, rel)   # rel 相对 base（scan_base）算，校验必须同基准（R6-15）
+                checked = paths.safe_join(base, rel)   # rel 相对 base（scan_base）算，校验必须同基准（R6-15）
             except paths.UnsafePath as ex:
                 print(f"[warn] 跳过越界路径 {rel}: {ex}", file=sys.stderr)
                 continue
+            # P2：校验结果真正用于后续 stat/哈希——此前只校验、仍按原始路径 p 访问，
+            # 校验与使用之间可被换成链接/另一对象（TOCTOU，docs/63 #64）。
+            p = checked
             if not all_exts and ext not in config.DOC_EXTS:
                 entries.append((quarantined, rel.casefold(), p, rel, ext, None, quarantined))
                 continue

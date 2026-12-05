@@ -11,12 +11,18 @@ import re
 import unicodedata
 from pathlib import Path
 
+# 绝对导入：历史上 `from kb import hashing` 的别名写法会二次执行本模块，
+# 相对导入 `from .paths` 会连带把 `kb.paths` 加载成第二个实例（UnsafePath 变成两个类，
+# `pytest.raises` / except 全部失配）。固定到正规包名，别名加载也复用同一份 paths。
+from mianjing_kb.kb.paths import open_verified
+
 CHUNK = 1 << 20
 
 
 def sha256_file(path: Path | str) -> str:
     h = hashlib.sha256()
-    with open(path, "rb") as f:
+    # P2：打开后复核句柄与路径指向同一对象，收口"校验后按原始路径打开"的竞态窗口。
+    with open_verified(path) as f:
         while True:
             b = f.read(CHUNK)
             if not b:
@@ -29,11 +35,12 @@ def sha256_file_sized(path: Path | str) -> tuple[str, int]:
     """一次读取同时返回 (sha256, 字节数)。
 
     intake 之前用 stat() 取 size、再读一遍算 hash；文件在两次调用之间被改写时
-    size 与 hash 会对不上。size 直接数读到的字节，消除这个竞态。
+    size 与 hash 会对不上。size 直接数读到的字节，消除这个竞态；
+    打开本身走 open_verified，挡住路径在打开前被换成另一对象。
     """
     h = hashlib.sha256()
     size = 0
-    with open(path, "rb") as f:
+    with open_verified(path) as f:
         while True:
             b = f.read(CHUNK)
             if not b:

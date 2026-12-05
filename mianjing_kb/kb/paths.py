@@ -63,6 +63,49 @@ def is_link(path: Path) -> bool:
     return bool(getattr(st, "st_file_attributes", 0) & _REPARSE)
 
 
+# 校验快照：dev/ino 定位对象身份，size/mtime_ns 兜住 ino 不可用的文件系统
+StatKey = tuple[int, int, int, int]
+
+
+def stat_key(st) -> StatKey:
+    """(dev, ino, size, mtime_ns)：校验时记下，打开后复核。"""
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def open_verified(path, *, root=None, expected: StatKey | None = None,
+                  mode: str = "rb", encoding: str | None = None):
+    """打开文件并复核"打开的就是校验过的那个对象"，收口 safe_join 之后的 TOCTOU 窗口。
+
+    三道检查：
+    1. 句柄 fstat 与路径当前 stat 的 (dev, ino) 一致——打开前后路径被换成别的文件
+       （含换成链接指向别处）会在这里对不上；
+    2. 给了 root 时路径 resolve 后仍在 root 内——打开后路径再被换成越界链接也拦得住；
+    3. 给了 expected（safe_join 时的 stat_key）时逐字段比对——发现校验后内容被替换。
+
+    注意这是"打开后复核"，不是 Windows no-follow 句柄原语（#64）：Windows 不支持
+    O_NOFOLLOW，完整方案需要 CreateFileW + FILE_FLAG_OPEN_REPARSE_POINT 并按句柄读取，
+    见 docs/63。本函数把"校验路径 → 用原始路径打开"的裸窗口收窄到打开后复核。
+    """
+    p = Path(path)
+    fh = open(p, mode, encoding=encoding)
+    try:
+        st_fd = os.fstat(fh.fileno())
+        try:
+            st_path = p.stat()
+        except OSError as ex:
+            raise UnsafePath(f"打开后路径不可用（疑似被替换）: {p}: {ex}") from ex
+        if (st_fd.st_dev, st_fd.st_ino) != (st_path.st_dev, st_path.st_ino):
+            raise UnsafePath(f"打开前后文件身份不一致（疑似被替换）: {p}")
+        if root is not None and not resolves_inside(root, p):
+            raise UnsafePath(f"打开后路径越出根目录（疑似被替换为链接）: {p}")
+        if expected is not None and stat_key(st_fd) != tuple(expected):
+            raise UnsafePath(f"打开后文件与校验快照不一致（疑似被替换）: {p}")
+        return fh
+    except BaseException:
+        fh.close()
+        raise
+
+
 def resolves_inside(root: Path, path: Path) -> bool:
     """path 解析后是否仍在 root 内（junction/symlink 逃逸判定）。"""
     try:

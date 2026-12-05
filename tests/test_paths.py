@@ -35,3 +35,52 @@ def test_safe_join_rejects_symlink_escape(tmp_path):
         pytest.skip("当前平台/权限不支持 symlink")
     with pytest.raises(paths.UnsafePath):
         paths.safe_join(root, "link.txt", must_exist=True)
+
+
+# ---------------- P2：safe_join 之后的 TOCTOU 收口 ----------------
+def test_open_verified_reads_normal_file(tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("hello", encoding="utf-8")
+    with paths.open_verified(f) as fh:
+        assert fh.read() == b"hello"
+
+
+def test_open_verified_rejects_replacement_after_check(tmp_path):
+    """校验拿到快照后、打开前文件被整份替换：必须拒绝，而不是读进新内容。"""
+    root = tmp_path / "root"
+    root.mkdir()
+    f = root / "a.txt"
+    f.write_text("old-content", encoding="utf-8")
+    key = paths.stat_key(f.stat())
+    f.unlink()
+    f.write_text("new-content!", encoding="utf-8")     # 同路径，换了对象
+    with pytest.raises(paths.UnsafePath):
+        paths.open_verified(f, expected=key)
+
+
+def test_open_verified_rejects_symlink_escape_after_open(tmp_path):
+    """打开的是通向根外的链接：句柄与路径 stat 一致也拦得住（resolve 边界复检）。"""
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "s.txt"
+    secret.write_text("secret", encoding="utf-8")
+    link = root / "l.txt"
+    try:
+        link.symlink_to(secret)
+    except (OSError, NotImplementedError):
+        pytest.skip("当前平台/权限不支持 symlink")
+    with pytest.raises(paths.UnsafePath):
+        paths.open_verified(link, root=root)
+
+
+def test_open_verified_rejects_missing_file(tmp_path):
+    with pytest.raises(OSError):
+        paths.open_verified(tmp_path / "nope.txt")
+
+
+def test_stat_key_is_stable_across_repeated_stat(tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("x", encoding="utf-8")
+    assert paths.stat_key(f.stat()) == paths.stat_key(f.stat())

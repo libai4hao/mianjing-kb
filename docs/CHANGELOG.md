@@ -8,6 +8,22 @@
 
 ## 2026-12-05
 
+- **P2 局部收口：`safe_join` 之后的 TOCTOU 窗口**：此前 `safe_join()` 只返回校验过的路径快照，
+  `intake.iter_files` 连返回值都没用，后续 `stat`/哈希仍按原始路径访问——校验与使用之间路径
+  可被换成链接或另一对象。
+  - 新增 `paths.open_verified(path, *, root=None, expected=None, mode="rb")`：打开后 `fstat`
+    与路径当前 `stat` 的 `(dev, ino)` 比对；给了 `root` 再复检 resolve 边界；给了 `expected`
+    （`paths.stat_key` 快照）再逐字段比对。三条任一不满足即抛 `UnsafePath`。
+  - `kb/hashing.py` 的 `sha256_file` / `sha256_file_sized` 改为经 `open_verified` 读取，
+    intake 指纹与全库哈希口径一并覆盖；`intake.iter_files` 改用 `safe_join` 的返回值做后续
+    stat，消除"校验 A、使用 B"。
+  - 顺带修掉一处因别名导入放大的既有隐患：`from kb import hashing` 会二次执行模块，相对导入
+    `from .paths` 会把 `kb.paths` 加载成第二个实例（`UnsafePath` 变成两个类，`except` /
+    `pytest.raises` 全部失配）；改为绝对导入固定到 `mianjing_kb.kb.paths`。
+  - 未做：Windows `CreateFileW` + `FILE_FLAG_OPEN_REPARSE_POINT` 的句柄级 no-follow
+    （docs/63 #64）。当前是"打开后复核"，仍是校验与打开之间的极窄窗口。
+  - 新增 5 条回归用例（`tests/test_paths.py`）。全量 1355 passed / 2 skipped / 6 xfailed。
+
 - **P1 费用保护闭环（外部 review 复核后修复，提交 `934396f`、`3bede7f`）**：远程 LLM 的
   `--budget` 在 `batch_label` 与 `pilot` 两处存在绕过路径，本轮统一收口。
   - 统一守卫：新增 `llm_client.require_remote_budget(cfg, budget)`，以真实 `local_endpoint`
