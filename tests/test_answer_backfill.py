@@ -289,3 +289,19 @@ def test_online_endpoint_zero_price_cannot_defeat_budget(conn, monkeypatch):
         with pytest.raises(llm_client.ConfigError, match="价格"):
             ab.main(["--db", str(tmp_file(conn)), "--apply", "--limit", "2",
                      "--budget", "1"])
+
+
+# ---------------- P1：非有限价格/预算不得让封顶失效 ----------------
+def test_online_endpoint_nan_price_rejected(conn, monkeypatch):
+    """P1-2.2：price=(nan,4) 能过旧口径 any(p>0) 闸，但累计 cost 恒 nan、预算永不触发。"""
+    cfg = {"model": "m", "local_endpoint": False, "price": (float("nan"), 4.0)}
+    monkeypatch.setattr(ab.llm_client, "resolve_config", lambda: cfg)
+    with pytest.raises(llm_client.ConfigError, match="价格"):
+        ab.main(["--db", str(tmp_file(conn)), "--apply", "--limit", "2", "--budget", "1"])
+
+
+def test_cli_budget_nan_rejected(conn):
+    """--budget nan 在参数层就被拒绝（argparse 的 type=float 本身允许 nan）。"""
+    with pytest.raises(SystemExit) as ei:
+        ab.main(["--db", str(tmp_file(conn)), "--apply", "--budget", "nan"])
+    assert ei.value.code == 2

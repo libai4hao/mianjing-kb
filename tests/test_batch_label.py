@@ -271,6 +271,44 @@ def test_run_batch_budget_stops(mini_db, monkeypatch, tmp_path):
     assert mini_db.execute("SELECT COUNT(*) FROM labels_staging").fetchone()[0] == out["labeled"]
 
 
+def test_remote_zero_price_is_rejected_before_any_call(mini_db):
+    """P1-2.1：provider=local + 远程 base → price=(0,0)，旧口径 cost 恒 0、预算永不触发。"""
+    called = []
+    cfg = bl.resolve_config(env={"LLM_PROVIDER": "local",
+                                 "LLM_BASE": "https://api.example.com/v1",
+                                 "LLM_KEY": "k", "LLM_ALLOW_CONTENT_UPLOAD": "1"})
+    assert cfg["local_endpoint"] is False and cfg["price"] == (0.0, 0.0)
+    with pytest.raises(bl.ConfigError, match="价格"):
+        bl.run_batch(cfg, mini_db, budget=10.0,
+                     label_fn=lambda c, q: called.append(q) or {})
+    assert called == []          # 守卫在建文件/选题/调用之前拦下
+
+
+def test_run_batch_remote_nan_price_rejected(mini_db):
+    """P1-2.2：价格含 nan 时 `any(p > 0)` 会放行，但累计费用恒 nan、封顶失效。"""
+    cfg = {"provider": "online", "base": "https://api.example.com/v1", "model": "m",
+           "concurrency": 1, "price": (float("nan"), 4.0), "local_endpoint": False}
+    with pytest.raises(bl.ConfigError, match="价格"):
+        bl.run_batch(cfg, mini_db, budget=10.0)
+
+
+def test_run_review_remote_zero_price_rejected(mini_db):
+    cfg = {"provider": "online", "base": "https://api.example.com/v1", "model": "m",
+           "concurrency": 1, "price": (0.0, 0.0), "local_endpoint": False}
+    with pytest.raises(bl.ConfigError, match="价格"):
+        bl.run_review(cfg, mini_db, budget=10.0)
+
+
+def test_cli_budget_nan_rejected(tmp_path):
+    """argparse 的 type=float 接受 nan；NaN 会让 `cost > budget` 恒为 False。"""
+    from mianjing_kb.kb import db as kbdb
+    db_path = tmp_path / "kb.sqlite"
+    kbdb.connect(db_path).close()
+    with pytest.raises(SystemExit) as ei:
+        bl.main(["--budget", "nan", "--db", str(db_path)])
+    assert ei.value.code == 2
+
+
 def test_run_batch_cost_splits_in_out(mini_db, monkeypatch, tmp_path):
     """bug4/F5：成本按 in/out 单价分开计（与 health 口径一致），staging 落两列。"""
     monkeypatch.setattr(bl, "label_one", _fake_label())

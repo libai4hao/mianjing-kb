@@ -167,6 +167,66 @@ def test_numeric_config_rejects_nonpositive(key, val):
         resolve_config(env={key: val})
 
 
+# ---------------- P1：NaN/Inf 不得绕过价格与预算校验 ----------------
+@pytest.mark.parametrize("raw", ["nan,1", "1,nan", "inf,4", "4,inf", "-inf,4",
+                                 "1e9999,4", "1,-1e9999"])
+def test_price_non_finite_rejected(raw):
+    """nan 参与 `< 0` 比较恒为 False；价格变 nan 后 cost>budget 永不成立 → 必须拒。"""
+    with pytest.raises(ConfigError, match="LLM_PRICE"):
+        resolve_config(env={"LLM_PRICE": raw})
+
+
+@pytest.mark.parametrize("key,raw", [
+    ("LLM_TIMEOUT", "nan"), ("LLM_TIMEOUT", "inf"), ("LLM_TIMEOUT", "-inf"),
+    ("LLM_TIMEOUT", "1e9999"), ("LLM_RPM", "nan"), ("LLM_RPM", "inf"),
+])
+def test_non_finite_numeric_config_rejected(key, raw):
+    """超时/限流配成 nan/inf 会让 `<= 0` 检查失效，请求可能永不超时或节流失常。"""
+    with pytest.raises(ConfigError, match=key):
+        resolve_config(env={key: raw})
+
+
+def test_remote_zero_price_passes_resolve_but_fails_budget_guard():
+    """P1-2.1 的配置组合：provider=local + 远程 base + 已开外发 → 价格仍为 0。
+
+    resolve_config 允许（单次 chat 由 opt-in 闸把关），批量入口必须被预算守卫拦下，
+    否则 cost 恒为 0、--budget 永不触发。
+    """
+    cfg = resolve_config(env={"LLM_PROVIDER": "local", "LLM_BASE": "https://api.example.com/v1",
+                              "LLM_KEY": "k", "LLM_ALLOW_CONTENT_UPLOAD": "1"})
+    assert cfg["local_endpoint"] is False and cfg["price"] == (0.0, 0.0)
+    with pytest.raises(ConfigError, match="价格"):
+        lc.require_remote_budget(cfg, 10.0)
+
+
+def test_budget_guard_allows_local_endpoint():
+    cfg = resolve_config(env={})
+    assert cfg["local_endpoint"] is True
+    lc.require_remote_budget(cfg, 0.0)          # 本机回环不产生 API 费用
+
+
+@pytest.mark.parametrize("budget", [None, 0.0, -1.0, float("nan"), float("inf")])
+def test_budget_guard_rejects_bad_budget_on_remote(budget):
+    cfg = {"base": "https://api.example.com/v1", "price": (1.0, 4.0), "local_endpoint": False}
+    with pytest.raises(ConfigError, match="budget"):
+        lc.require_remote_budget(cfg, budget)
+
+
+@pytest.mark.parametrize("price", [(0.0, 0.0), (float("nan"), 4.0), (float("inf"), 4.0),
+                                   (-1.0, 4.0), (1.0,)])
+def test_budget_guard_rejects_bad_price_on_remote(price):
+    cfg = {"base": "https://api.example.com/v1", "price": price, "local_endpoint": False}
+    with pytest.raises(ConfigError, match="价格"):
+        lc.require_remote_budget(cfg, 1.0)
+
+
+def test_budget_guard_infers_endpoint_when_key_missing():
+    """手工构造的 cfg（脚本/测试替身）没有 local_endpoint：必须按 base 推断，不能默认放行。"""
+    with pytest.raises(ConfigError, match="价格"):
+        lc.require_remote_budget({"base": "https://api.example.com/v1", "price": (0.0, 0.0)}, 5.0)
+    lc.require_remote_budget({"base": "", "price": (0.0, 0.0)}, 0.0)    # 纯离线规则配置
+
+
 # ---------------- 脱敏 ----------------
 def test_redact_all_kinds():
     t, hit = redact("联系 13812345678 或 me@qq.com，微信 wx_abc123，"       # privacy-scan: allow 合成样例

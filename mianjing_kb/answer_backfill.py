@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import time
 from collections import deque
@@ -128,6 +129,8 @@ def run(conn, qids: list[tuple], *, concurrency: int = 2, dry_run: bool = False,
     submit 会让 cancel 永远来不及。
     """
     cfg = llm_client.resolve_config()
+    # P1：预览（dry-run）同样会真实调用模型，远程端点下也必须先过价格/预算守卫。
+    llm_client.require_remote_budget(cfg, budget, tool="answer_backfill 补答")
     price = cfg.get("price") or (0.0, 0.0)
     todo = [(q, t) for q, t in qids if len((t or "").strip()) >= MIN_Q_CHARS]
     skipped_short = len(qids) - len(todo)
@@ -250,26 +253,17 @@ def main(argv=None) -> int:
     if args.limit is not None and args.limit < 0:
         # SQL 的 LIMIT -1 等于不限制：--limit -1 会把"预览"变成全量调用（ISSUE-07 同类）
         ap.error("--limit 必须大于等于 0（0 表示不限制）")
-    if args.budget < 0:
-        ap.error("--budget 必须大于等于 0（0 表示不限制）")
+    if not math.isfinite(args.budget) or args.budget < 0:
+        ap.error("--budget 必须是有限的非负数（0 表示不限制）")
     apply = bool(args.apply)
     limit = args.limit if args.limit is not None else (0 if apply else DRY_RUN_LIMIT)
     path = Path(args.db)
     write = bool(apply and not args.stats)
     if write:
         cfg = llm_client.resolve_config()
-        if not cfg.get("local_endpoint"):
-            price = cfg.get("price") or (0.0, 0.0)
-            if not any(isinstance(p, (int, float)) and p > 0 for p in price):
-                # R6-47：价格缺失/全 0 时旧口径要么不要求 --budget（缺键），要么要求了
-                # 也封顶不了（run 里 price!=(0,0) 守卫短路）——付费链路裸奔，必须拒跑。
-                raise llm_client.ConfigError(
-                    "在线端点价格配置缺失或为 0（LLM_PRICE）：无法估算费用，--budget 封顶形同虚设。"
-                    "请先配置真实每百万 token 单价，或改用 local 端点")
-            if not args.budget:
-                raise llm_client.ConfigError(
-                    "在线端点写库补答必须设 --budget 上限（元）：全库空答案一次性补完"
-                    "按现价可烧数十元。确认外发费用后再跑，如 --budget 2")
+        # R6-47 + P1：远程端点价格/预算守卫统一到 llm_client.require_remote_budget，
+        # 避免各入口口径分叉（零价、缺价、NaN 价格都会让费用累计失真、封顶失效）。
+        llm_client.require_remote_budget(cfg, args.budget, tool="answer_backfill 写库补答")
     lock = (lambda: wlock.write_lock("kb", tool="answer_backfill", build_dir=path.parent,
                                      wait_sec=30.0, target=path)) if write else None
     try:

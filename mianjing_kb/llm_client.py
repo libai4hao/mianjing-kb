@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import os
 import random
 import re
@@ -98,14 +99,15 @@ def _parse_positive_int(name: str, raw: str) -> int:
 
 
 def _parse_positive_float(name: str, raw: str) -> float:
-    """正浮点配置（超时秒）；非法/非正数抛 ConfigError 带指引。"""
+    """正浮点配置（超时秒/限流）；非法、非正数、非有限（NaN/±Inf）抛 ConfigError。"""
     v = _as_str(name, raw).strip()
     try:
         f = float(v)
     except ValueError:
         raise ConfigError(f"{name} 须为正数，当前: {raw!r}") from None
-    if f <= 0:
-        raise ConfigError(f"{name} 须为正数，当前: {raw!r}")
+    # P1：nan <= 0 恒为 False 会绕过下面的非正检查；inf 则让超时/限流失去意义。
+    if not math.isfinite(f) or f <= 0:
+        raise ConfigError(f"{name} 须为有限正数，当前: {raw!r}")
     return f
 
 
@@ -118,8 +120,10 @@ def _parse_price(raw: str) -> tuple[float, float]:
         pin, pout = float(parts[0]), float(parts[1])
     except ValueError:
         raise ConfigError(f'LLM_PRICE 须为数字对（如 "1,4"），当前: {raw!r}') from None
-    if pin < 0 or pout < 0:
-        raise ConfigError(f"LLM_PRICE 不可为负数，当前: {raw!r}")
+    # P1：nan 参与 < 0 比较恒为 False，价格变 nan 后累计费用也是 nan，
+    # `cost > budget` 永远不成立——预算保护静默失效。inf 同样让费用估算失真。
+    if not (math.isfinite(pin) and math.isfinite(pout)) or pin < 0 or pout < 0:
+        raise ConfigError(f"LLM_PRICE 须为有限的非负数，当前: {raw!r}")
     return pin, pout
 
 
@@ -207,6 +211,39 @@ def resolve_config(env: dict | None = None) -> dict:
             "（PowerShell: [Environment]::SetEnvironmentVariable('LLM_KEY','sk-xxx','User')），"
             "或临时 $env:LLM_KEY='sk-xxx'。key 绝不进 git。")
     return cfg
+
+
+def require_remote_budget(cfg: dict, budget: float | None, *, tool: str = "LLM 批量调用") -> None:
+    """远程端点费用守卫：非回环 endpoint 必须有有效单价与非零预算上限。
+
+    fail-closed：只要内容会离开本机，就不能因为"provider 写的是 local""LLM_PRICE 没配"
+    "价格配成 0/NaN"等原因让 --budget 静默失效。所有会累计费用的批量入口都必须调用。
+    本地回环（以及显式 local_endpoint=True 的离线规则调用）不产生 API 费用，不做限制。
+    """
+    local = cfg.get("local_endpoint")
+    if local is None:
+        # 手工构造的 cfg（脚本/测试替身）没有 local_endpoint：按真实 base 推断；
+        # 连 base 都没有的纯离线配置按本地处理。
+        base = cfg.get("base") or ""
+        local = is_local_endpoint(base) if base else True
+    if local:
+        return
+    price = cfg.get("price") or (0.0, 0.0)
+    if (len(price) != 2
+            or not all(isinstance(p, (int, float)) and not isinstance(p, bool)
+                       and math.isfinite(p) and p >= 0 for p in price)
+            or not any(p > 0 for p in price)):
+        raise ConfigError(
+            f"{tool}：远程端点（{cfg.get('base') or '?'}）必须配置有效的每百万 token 价格"
+            '（LLM_PRICE="输入价,输出价"，有限的非负数且至少一项大于 0）。'
+            "零价/缺价/非法价格时费用估算恒为 0，--budget 形同虚设；请先配置真实单价，"
+            "或把 LLM_BASE 改回本机回环端点")
+    if (budget is None or not isinstance(budget, (int, float)) or isinstance(budget, bool)
+            or not math.isfinite(budget) or budget <= 0):
+        raise ConfigError(
+            f"{tool}：远程端点必须设置有限且大于 0 的预算上限"
+            "（--budget，单位元）。缺省或 NaN/Infinity 会让费用封顶失效，"
+            "确认外发费用后再跑，如 --budget 2")
 
 
 # ---------------- 脱敏（docs/15 §3.7：上传前必做） ----------------

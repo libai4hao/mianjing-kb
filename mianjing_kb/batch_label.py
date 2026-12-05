@@ -29,6 +29,7 @@ import csv
 import inspect
 import io
 import json
+import math
 import os
 import random
 import sys
@@ -53,7 +54,14 @@ from mianjing_kb.quality_rules import (  # noqa: E402
     deterministic_quality_flags,
     manual_review_flags,
 )
-from mianjing_kb.llm_client import ConfigError, chat, chat_json, redact, resolve_config  # noqa: E402
+from mianjing_kb.llm_client import (  # noqa: E402
+    ConfigError,
+    chat,
+    chat_json,
+    redact,
+    require_remote_budget,
+    resolve_config,
+)
 
 NOW_FMT = "%Y-%m-%dT%H:%M:%S"
 QTYPES = labelspec.qtypes()          # T21：单一来源（meta/label_schema.yaml）
@@ -409,6 +417,8 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
     `label_fn` 可替换单题打标实现（离线规则/手动印入的测试用）；缺省走 LLM。
     标签配置表（taxonomy）在这里一次性加载，避免每题查库。
     """
+    # P1 费用守卫：远程端点零价/缺价/NaN 价格 + 无效预算一律拒跑，先于选题与建文件。
+    require_remote_budget(cfg, budget, tool="batch_label 打标")
     run_id = datetime.now().strftime("%Y%m%dT%H%M%S-%f")
     stats: dict = {}
     targets = pick_targets(conn, limit, qids=qids, skip_code=skip_code, stats=stats)
@@ -963,6 +973,8 @@ def run_review(cfg, conn, *, limit: int = 0, budget: float = 10.0,
     建议 JSON）——分歧行 merge 不落库，人工 --review-resolve 终审后放行；
     单题失败不阻塞（build/review_failed.jsonl）。--limit/--budget 与打标共用。
     """
+    # P1 费用守卫：与 run_batch 同一套远程端点价格/预算校验。
+    require_remote_budget(cfg, budget, tool="batch_label 复核")
     targets = review_targets(conn, limit)
     failed_path = failed_path or (Path(config.BUILD_DIR) / "review_failed.jsonl")
     failed_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1441,6 +1453,9 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if args.limit < 0:
         ap.error("--limit 必须大于等于 0（0 表示不限制）")
+    # P1：argparse 的 type=float 接受 nan/inf；NaN 会让 `cost > budget` 恒为 False。
+    if not math.isfinite(args.budget) or args.budget < 0:
+        ap.error("--budget 必须是有限的非负数（0 表示不限制）")
 
     if args.provider:
         os.environ["LLM_PROVIDER"] = args.provider
@@ -1492,7 +1507,8 @@ def main(argv=None) -> int:
             return 0 if out.get("ok") else 1
         if args.offline:
             cfg = {"provider": "offline", "model": "rules-v1", "base": "", "key": "",
-                   "concurrency": 4, "timeout": 1, "json_mode": False, "price": (0.0, 0.0)}
+                   "concurrency": 4, "timeout": 1, "json_mode": False, "price": (0.0, 0.0),
+                   "local_endpoint": True}   # 纯规则打标，不联网不产生费用
             tax = taxonomy.load(conn)
             out = run_batch(cfg, conn, limit=args.limit, budget=0.0,
                             label_fn=lambda c, q: label_one_offline(q, tax))
