@@ -32,8 +32,9 @@ def test_inline_question_mark_starts_new_question():
     stems = _stems(md)
     assert len(stems) == 2
     assert stems[1].startswith("一个类的构造方法的作用是什么？")
-    # 问号后的尾巴可能是同一行的第二个问句（“A？B？”），不切，整行留在题干
-    assert "若一个类没有声明构造方法" in stems[1]
+    # 问号后的尾巴不是问句、而是正文说明时，切下并入答案（文本不丢），题干只留问句
+    assert "若一个类没有声明构造方法" not in stems[1]
+    assert "若一个类没有声明构造方法" in _items(md)[1][1]
 
 
 def test_two_questions_in_one_line_are_both_kept():

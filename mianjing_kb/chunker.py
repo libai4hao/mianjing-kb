@@ -104,17 +104,17 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 CJK = re.compile(r'[\u4e00-\u9fff\u3400-\u4dbf]')
 
-RE_NUM_DOT = re.compile(r'^\s*(?:#{1,6}\s+)?(\d{1,3})\s*[.、．]\s*(.+?)\s*$')           # 1. 2、 3．
-RE_NUM_PAREN = re.compile(r'^\s*(?:#{1,6}\s+)?[（(](\d{1,3})[)）]\s*(.+?)\s*$')         # (1)
-RE_NUM_TAIL = re.compile(r'^\s*(?:#{1,6}\s+)?(\d{1,3})\s*[)）]\s*(.+?)\s*$')           # 1) 1）
-RE_DI = re.compile(r'^\s*(?:#{1,6}\s+)?第\s*(\d{1,3})\s*题[:：]?\s*(.*?)\s*$')          # 第N题
+RE_NUM_DOT = re.compile(r'^\s*(?:#{1,6}\s+)?(\d{1,4})\s*[.、．]\s*(.+?)\s*$')           # 1. 2、 3．
+RE_NUM_PAREN = re.compile(r'^\s*(?:#{1,6}\s+)?[（(](\d{1,4})[)）]\s*(.+?)\s*$')         # (1)
+RE_NUM_TAIL = re.compile(r'^\s*(?:#{1,6}\s+)?(\d{1,4})\s*[)）]\s*(.+?)\s*$')           # 1) 1）
+RE_DI = re.compile(r'^\s*(?:#{1,6}\s+)?第\s*(\d{1,4})\s*题[:：]?\s*(.*?)\s*$')          # 第N题
 RE_HAN = re.compile(r'^\s*(?:#{1,6}\s+)?([一二三四五六七八九十]{1,3})\s*、\s*(.+?)\s*$')  # 一、
 RE_HEADING = re.compile(r'^\s*(#{1,6})\s+(.+?)\s*$')
-RE_DECIMAL = re.compile(r'^\s*(?:#\s*)?\d{1,3}\s*[.、．]\d')                             # 1.5 小数排除
+RE_DECIMAL = re.compile(r'^\s*(?:#\s*)?\d{1,4}\s*[.、．]\d')                             # 1.5 小数排除
 RE_TOC = re.compile(r'[.．·•…]{3,}\s*\d{1,4}\s*$')
 RE_PAGE = re.compile(r'^\s*(?:第\s*\d{1,4}\s*页(?:\s*[/共]\s*\d{1,4}\s*页)?|[-—–]\s*\d{1,4}\s*[-—–]?|\d{1,4}|=+\s*page\s*\d{1,4}\s*=+)\s*$', re.I)
 RE_IMG = re.compile(r'!\[[^\]]*\]\([^)]+\)')
-RE_GLUED = re.compile(r'(?:^|[\u4e00-\u9fff。？?!，,、；;：:\s])(\d{1,3})\s*[.、．]\s*(?=[^\d\s])')
+RE_GLUED = re.compile(r'(?:^|[\u4e00-\u9fff。？?!，,、；;：:\s])(\d{1,4})\s*[.、．]\s*(?=[^\d\s])')
 
 # ---- v2 信号 ----
 RE_INTERROGATIVE = re.compile(r'什么是|如何|为什么|区别|谈谈|介绍|说说|有没有|怎么办|怎么实现')
@@ -130,7 +130,7 @@ RE_PROMO_WEAK = re.compile(r'公众号|关注我|感谢阅读|欢迎关注|加�
 RE_BOLD_LINE = re.compile(r'^\*\*(.+?)\*\*\s*:?\s*$')
 RE_PROBLEM_N = re.compile(r'^\s*(?:#{1,6}\s+)?问题\s*([一二三四五六七八九十]{1,3}|\d{1,3})\s*[：:．.]?\s*(.*)$')
 # `*` 分支负向前瞻：`**粗体行**` 不再被误判为列表项（曾挡住粗体问句信号）
-RE_LIST_ITEM = re.compile(r'^\s*(?:[-+•]|(?!\*)\*|[>|\]]|#{1,6}\s|\d{1,3}\s*[.、．)）]|[（(]\d{1,3}[)）])')
+RE_LIST_ITEM = re.compile(r'^\s*(?:[-+•]|(?!\*)\*|[>|\]]|#{1,6}\s|\d{1,4}\s*[.、．)）]|[（(]\d{1,4}[)）])')
 
 # docx 转文本没有 ``` 围栏时，代码会被当正文切成一题一行；这里做兜底识别。
 RE_CJK = re.compile(r'[\u4e00-\u9fff]')
@@ -141,7 +141,7 @@ RE_CODE_ASSIGN = re.compile(r'^[A-Za-z_]\w*(?:\s*\[[^\]]*\])?\s*=\s*[^=]')
 
 # ---- 文档结构识别（2026-11-20 切题回归修复）----
 RE_TOC_HEADER = re.compile(r'^\s*(?:目\s*录|contents|table\s+of\s+contents)\s*$', re.I)
-RE_MD_NUM_HEADING = re.compile(r'^\s*#{1,6}\s+\d{1,3}(?:\s*[.、．]|\s*[)）])')
+RE_MD_NUM_HEADING = re.compile(r'^\s*#{1,6}\s+\d{1,4}(?:\s*[.、．]|\s*[)）])')
 RE_MD_H12 = re.compile(r'^\s*#{1,2}\s+\S')
 RE_LIST_LEAD = re.compile(
     r'(?:如下|以下|下列|包括|包含|分为|分成|分别是|基本要素|几个方面|哪几种|哪些|几种|四种|三种'
@@ -812,13 +812,41 @@ def _strip_explanation_tail(s: str) -> str:
     return s
 
 
-def _trim_question_text(s: str) -> str:
-    """一行里“问句 + 紧跟的答案说明”只保留问句部分。"""
+def _trim_question_text(s: str) -> Tuple[str, str]:
+    """拆「问句 + 尾部」：返回 (题干, 被摘下并应并入答案的尾巴)。
+
+    三种尾巴分开处理（报告第 4 条）：
+    - `答案：/答：/解析：` 开头 → 切下，放回答案首行（原本就丢在中间）；
+    - 仍是问句（`…？B 是什么？`）→ 留在题干，两条问句都不能丢；
+    - 正文解释（`…？对比面向过程，是两种不同的角度…`）→ 切下并入答案，
+      否则题干会被一整段解释撑长（实测 541e8a8a 这类文档）。
+    旧实现在首个问号处一律截断，第二种情况的两个问句文本直接消失。
+    """
     s = s.strip()
-    m = re.match(r'^(.{1,120}?[?？])\s*(.{4,})$', s)
+    m = re.match(r"^(.{1,120}?[?？])\s*(.{4,})$", s)
     if m:
-        return m.group(1)
-    return _strip_explanation_tail(s)
+        head, tail = m.group(1).strip(), m.group(2).strip()
+        if re.match(r"^(?:参考答案|答案|解析|答)\s*[：:]", tail):
+            return head, tail
+        # 尾巴里还夹着后续题号（PDF 抽出的整段没有换行，`…嘛？我回答。8、手撕算法…`）：
+        # 切了会把后面的题吞进答案，整行留给后续编号切分。
+        if re.search(r"\d{1,4}\s*[.、．)）]\s*\S", tail):
+            return s, ""
+        if tail.endswith(("?", "？")):
+            return s, ""
+        # 短尾巴才算第二问句；长尾巴即使含「区别/什么」也是正文解释
+        # （实测有 90 字的线程池段落被 _is_qline 误判成问句灌进题干）。
+        if len(tail) <= 40 and _is_qline(tail):
+            return s, ""
+        # 没有句末标点的短尾巴多半是折行后的题干续行（“接口是否可继承…？抽象类是否可实现”
+        # 下一行才是“（implements）接口？”），切了会把题干拆断。但 PDF 抽出的正文常常整段
+        # 没句号，长尾巴仍按正文切走（“< 106”这类页码残渣也在这里切走）。
+        if not tail.endswith(("。", "！", "!")):
+            if len(tail) <= 20 and (CJK.search(tail) or re.match(r"^[（(\[A-Za-z]", tail)):
+                return s, ""
+            return head, tail
+        return head, tail
+    return _strip_explanation_tail(s), ""
 
 
 # D1 题干续行回接（docs/37 line_wrap_split）：题干以连接词/介词悬空结尾，
@@ -1046,6 +1074,9 @@ def _is_coding_doc(lines: List[str]) -> bool:
     samples = sum(1 for ln in norm if RE_CODING_SAMPLE.match(ln))
     return (heads >= 1 and samples >= 1) or heads >= 2 or samples >= 3
 RE_TOC_DOTS = re.compile(r"(?:\.{4,}|…{2,}|·{4,})")
+# 只认全角页码：生产链路先 NFKC（１１０→110），全角页尾不可达；而放宽到半角会
+# 误伤「…一个逻辑记录长度为80」这类题干末尾数值（抽样 2595 条命中 0 例真目录、2 例真数值），
+# 故 T39 不实施，只保留全角规则与行为测试。
 RE_TOC_PAGE_TAIL = re.compile(r'(?<=[\u4e00-\u9fff])[０-９]{2,4}\s*$')
 
 
@@ -1658,8 +1689,11 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
             # 剥出面试官问句部分成题，节标题前缀丢弃。
             m_iv = re.search(r'(?:⾯试官|面试官|追问|继续问|接着问)\s*[：:]\s*(.+)$', s)
             if m_iv and _is_qline(m_iv.group(1).strip()):
+                qt, tail = _trim_question_text(m_iv.group(1).strip())
+                if tail:
+                    inline_tails[i] = tail
                 bounds.append({"line": i,
-                               "parts": [(None, _trim_question_text(m_iv.group(1).strip()))],
+                               "parts": [(None, qt)],
                                "style": "问句"})
                 list_active = False
                 list_pending = False
@@ -1699,29 +1733,29 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
                     ((prev_blank or last_problem_mark)
                      and (_is_qline(inner) or _is_standalone_question_intent(inner)))
                     or _is_strong_qline(inner)):
-                bounds.append({"line": i, "parts": [(None, _trim_question_text(inner))], "style": "问句"})
+                qt, tail = _trim_question_text(inner)
+                if tail:
+                    inline_tails[i] = tail
+                bounds.append({"line": i, "parts": [(None, qt)], "style": "问句"})
                 list_pending = False
                 list_active = False
             last_problem_mark = False
             prev_blank = False
             continue
         qid, qtext, style = q
-        qtext = re.sub(r'^\d{1,3}\s*[，,]\s*', '', qtext)
+        qtext = re.sub(r'^\d{1,4}\s*[，,]\s*', '', qtext)
         qtext = qtext.replace("**", "").strip().lstrip("、，,。；;：:")
         qtext = _strip_explanation_tail(qtext)
         # 漏网目录行（“…并解释含义１１０”“…等操作１９０”）：全角页码不是题干。
         qtext = RE_TOC_PAGE_TAIL.sub("", qtext).strip()
-        # “查看文件内容有哪些命令？答案：…”：问号后是答案引导，不是题干。只切
-        # “答案：/答：/解析：”开头的尾巴；其余尾巴常是同一行的第二个问句
-        # （“Math.round(11.5) 等于多少？Math.round(-11.5) 等于多少”），必须留在题干。
-        m_iq = RE_INLINE_QMARK.search(qtext)
-        if m_iq and not RE_TOC_DOTS.search(qtext):
-            m_cut = re.match(r"^(.{1,120}?[?？])\s*(.{4,})$", qtext)
-            if m_cut:
-                tail = m_cut.group(2).strip()
-                if re.match(r"^(?:参考答案|答案|解析|答)\s*[：:]", tail):
-                    inline_tails[i] = tail
-                    qtext = m_cut.group(1)
+        # “查看文件内容有哪些命令？答案：…”：问号后是答案引导，不是题干。
+        # 与主通道同一函数：答案引导 / 正文解释切下并入答案；仍是问句的尾巴留在题干
+        # （“Math.round(11.5) 等于多少？Math.round(-11.5) 等于多少”）。目录行不动。
+        if not RE_TOC_DOTS.search(qtext):
+            qt, tail = _trim_question_text(qtext)
+            if tail:
+                inline_tails[i] = tail
+            qtext = qt
         if style == "题号" and not qtext:
             j = i + 1
             while j < n and not lines[j].strip():
@@ -1901,7 +1935,7 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
                 parts.append(qtext[seg_start:].rstrip())
                 # R9 尾部 part 保留题号前缀（“2. 分布式锁”），判定前剥掉。
                 heading_q = any(_heading_questionish(
-                    re.sub(r'^\d{1,3}\s*[.、．]\s*', '', p)) for p in parts)
+                    re.sub(r'^\d{1,4}\s*[.、．]\s*', '', p)) for p in parts)
             if heading_q and (strong_q
                     or (not answer_subpoint_restart and not answer_label
                         and not _is_section_title(qtext)
@@ -2288,10 +2322,8 @@ def _split_answers(a_text: str, a_base: int, a_segs: list | None = None):
         # D1：答案区内拆出的题同样做换行续接（与主通道同口径）
         if len(seg_lines) > 1 and _is_stem_continuation(first_line, seg_lines[1]):
             first_line = _join_stem(first_line, strip_bold(seg_lines[1]))
-        # 一行里“问句 + 紧跟的答案说明”只取问句部分作题干。
-        qm = re.match(r'^(.{1,120}?[?？])\s*(.{4,})$', first_line)
-        if qm:
-            first_line = qm.group(1)
+        # 一行里“问句 + 紧跟的答案引导”只取问句部分作题干（与主通道同一函数）。
+        first_line = _trim_question_text(first_line)[0]
         m = RE_KPOINT.match(first_line)
         new_items.append({"q": (m.group(1) if m else first_line)[:200], "a": seg,
                           "style": "考点" if m else "问句", "_idxs": idxs})
