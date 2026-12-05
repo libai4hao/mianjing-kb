@@ -34,7 +34,7 @@ DOC_TOL = 0.05          # 单篇题数相对容差
 TOTAL_TOL = 0.02        # 总题数相对容差
 EMPTY_TOL = 0.02        # 空答案总数相对容差
 WEAK_ABS = 0            # 弱题只许减不许增
-KEYS = ("questions", "empty_answers", "weak_questions", "probe")
+KEYS = ("questions", "empty_answers", "weak_questions", "probe", "answer_head_dropped")
 PROD_PREFIX = "prod_"   # 生产链路（text_of → chunk_v2）口径前缀
 PROD_KEYS = tuple(PROD_PREFIX + k for k in KEYS)
 
@@ -49,6 +49,8 @@ def measure(md_text: str) -> dict:
         "empty_answers": sum(1 for it in items if not (it.get("a") or "").strip()),
         "weak_questions": weak,
         "probe": len(v2.get("probe") or []),
+        # 题干后首行（判断词/纯数字）被水印或页码规则吞掉的数量：必须恒为 0
+        "answer_head_dropped": int(v2.get("answer_head_dropped") or 0),
     }
 
 
@@ -156,6 +158,11 @@ def compare(cur: dict, base: dict) -> dict:
         b, c = b_total.get(key, 0), c_total.get(key, 0)
         if c - b > WEAK_ABS:
             fails.append(f"{key}: {b} → {c}（弱题只许减不许增）")
+    # 题干后首行被吞 = 答案静默丢失，与弱题同口径：只许减不许增
+    for key in ("answer_head_dropped", "prod_answer_head_dropped"):
+        b, c = b_total.get(key, 0), c_total.get(key, 0)
+        if c - b > 0:
+            fails.append(f"{key}: {b} → {c}（题干后首行被水印/页码吞掉）")
     cur_per = cur.get("per_doc") or {}
     for h, cur_doc in cur_per.items():
         if cur_doc.get("structure_loss"):

@@ -1079,6 +1079,30 @@ def _tokens(text: str) -> int:
     return cjk + (len(text) - cjk) // 4
 
 
+# 判断题答案词表（2026-12-05）：答案列整列都是「正确/错误」「是/否」时，短行重复会被
+# 水印规则（≤12 字、≥3 次）整批吞掉，判断题全变空答案。这些词按答案处理，不判水印。
+JUDGE_ANSWERS = frozenset({
+    "正确", "错误", "对", "错", "是", "否", "√", "×", "✓", "✗",
+    "true", "false", "yes", "no", "t", "f", "正确。", "错误。",
+})
+
+
+def _looks_like_answer_head(line: str) -> bool:
+    """题干后第一个非空行是否"更像答案"而不是版式噪声（2026-12-05）。
+
+    只认两类：判断题答案词（正确/错误/对/错/是/否…）、纯数字（数值答案）。
+    这两类一旦被水印/页码规则吞掉，题就变成空答案且 coverage 仍报 1.0。
+    实测 20 篇固定语料里「题干后首行」的水印命中 237 处，绝大多数是
+    `普通人`/`高手`/`面试点评` 这类版式标签，不能一刀切放过，故只放这两类。
+    """
+    s = (line or "").strip()
+    if not s:
+        return False
+    if s.lower() in JUDGE_ANSWERS:
+        return True
+    return bool(re.fullmatch(r"\d{1,4}", s))
+
+
 def _is_answer_prose(line: str) -> bool:
     """这一行是不是"答案正文"（区别于编号行、短标签、分隔线、章节行）。"""
     s = (line or "").strip()
@@ -1435,6 +1459,8 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
     qlist_doc = _is_question_list_doc(lines)
     # 句中问号行被摘掉的尾巴（行号 → 文本），组块时放回答案区首行。
     inline_tails: Dict[int, str] = {}
+    # 题干后首行被当成水印/页码吞掉的记录（why, 行号）：coverage 之外的答案丢失告警。
+    head_drops: List[Tuple[str, int]] = []
 
     # ---- 第一遍：行分类 ----
     kinds: List[str] = ["text"] * n
@@ -1491,6 +1517,8 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
     # 水印：≥3 次重复出现的短正文行；排除 `答案：/优点：` 这类结构化标签和像题目的行
     def _watermark_candidate(t: str) -> bool:
         t = t.strip()
+        if t.lower() in JUDGE_ANSWERS:      # 判断题答案不是水印（2026-12-05）
+            return False
         return (0 < len(t) <= 12 and not t.endswith(("：", ":"))
                 and not RE_LIST_ITEM.match(t) and not _looks_questionish(t))
 
@@ -2050,10 +2078,17 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
         b_start, b_end = starts[i], starts[end_line] if end_line < n else total
         # 答案区：剔除页码/目录行/水印（→ leftovers，span 保留在块区间内）
         inc, exc_runs, inc_idx = [], [], []
+        # 题干后第一个非空行：答案形态时不受水印/页码规则影响（P1，2026-12-05）
+        first_content = next((j for j in range(i + 1, end_line)
+                              if j not in consumed and lines[j].strip()), None)
         for j in range(i + 1, end_line):
             if j in consumed:      # D1 续行已并入题干，不再进答案
                 continue
             k = kinds[j]
+            if j == first_content and _looks_like_answer_head(lines[j]):
+                inc.append(lines[j])
+                inc_idx.append(j)
+                continue
             why = None
             if k == "page":
                 why = "页码"
@@ -2066,6 +2101,8 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
             elif kinds[j] == "text" and lines[j].strip() in watermark:
                 why = "水印"
             if why:
+                if j == first_content:
+                    head_drops.append((why, j))
                 if exc_runs and exc_runs[-1][0] == why and exc_runs[-1][2] == j:
                     exc_runs[-1] = (why, exc_runs[-1][1], j + 1)
                 else:
@@ -2104,7 +2141,8 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
     if not split_long:
         # v2 用完整块：R8 续块一旦在 v2 合并回去，a_text 与 a_segs 行映射会错位；
         # 长答案按原块落一条题，span 仍精确覆盖原文。
-        return {"blocks": blocks, "leftovers": leftovers, "dropped_qnos": dropped}
+        return {"blocks": blocks, "leftovers": leftovers, "dropped_qnos": dropped,
+                "head_drops": head_drops}
 
     # ---- R8 超长块续切 ----
     out: List[dict] = []
@@ -2140,7 +2178,8 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
                 nb["style"] = b["style"] + "/续"
                 nb["source_span"] = list(span)
             out.append(nb)
-    return {"blocks": out, "leftovers": leftovers, "dropped_qnos": dropped}
+    return {"blocks": out, "leftovers": leftovers, "dropped_qnos": dropped,
+            "head_drops": head_drops}
 
 
 def head_len_of(md_text: str, start: int) -> int:
@@ -2481,8 +2520,13 @@ def chunk_v2(md_text: str) -> Dict:
         it["a"] = _clean_answer_text(it["a"].replace("\r\n", "\n").replace("\r", "\n"))
     # R6-29：把 v2 内部的 leftovers/dropped_qnos 一并透出——评测侧（eval_cluster
     # md_stats）需要按 v2 口径重算 micro-coverage 与未识别正文，不再借 v1 chunk() 形状。
+    head_drops = res.get("head_drops") or []
+    if head_drops:                          # 答案丢失告警：coverage 之外的独立计数
+        by_why = Counter(w for w, _ in head_drops)
+        note += "; 题干后首行被扣除 " + ", ".join(f"{k} {v}" for k, v in sorted(by_why.items()))
     return {"items": items, "probe": probe, "coverage": coverage, "note": note,
-            "leftovers": res["leftovers"], "dropped_qnos": res.get("dropped_qnos", [])}
+            "leftovers": res["leftovers"], "dropped_qnos": res.get("dropped_qnos", []),
+            "answer_head_dropped": len(head_drops)}
 
 
 def _summary(q: str) -> str:

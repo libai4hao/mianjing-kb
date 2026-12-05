@@ -18,10 +18,12 @@ MD = """# 面经
 
 def test_measure_reports_four_metrics():
     m = cr.measure(MD)
-    assert set(m) == {"questions", "empty_answers", "weak_questions", "probe"}
+    assert set(m) == {"questions", "empty_answers", "weak_questions", "probe",
+                      "answer_head_dropped"}
     assert m["questions"] >= 2
     assert m["empty_answers"] >= 0
     assert m["weak_questions"] >= 0
+    assert m["answer_head_dropped"] >= 0
 
 
 def test_compare_passes_on_identical():
