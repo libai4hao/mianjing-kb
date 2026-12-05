@@ -2390,6 +2390,11 @@ def _clean_answer_text(a: str) -> str:
     return ''.join(parts)
 
 
+# 消融开关（chunk_diag ablate「同题去重」）：恒为 True，仅供诊断临时关闭去重，
+# 生产路径不受影响。放在模块级是为了能用 setattr 做单规则消融，不改动去重实现。
+_DEDUP_ENABLED = True
+
+
 def chunk_v2(md_text: str) -> Dict:
     """切题器 v2：items/probe/coverage/note/leftovers/dropped_qnos（判据见模块 docstring）。"""
     res = chunk(md_text, split_long=False)
@@ -2441,6 +2446,9 @@ def chunk_v2(md_text: str) -> Dict:
     dedup_pos: Dict[str, int] = {}   # key → items_after 中的位置（替代 O(n²) 的 .index）
     items_after: List[dict] = []
     for it in items:
+        if not _DEDUP_ENABLED:          # 消融：关掉同题去重（chunk_diag ablate）
+            items_after.append(it)
+            continue
         key = re.sub(r'\s+', '', it["q"]).lower()
         if key not in dedup:
             dedup[key] = it

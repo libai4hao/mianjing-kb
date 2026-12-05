@@ -313,10 +313,22 @@ RULES = {
     "结构标签": lambda: setattr(C, "_is_structural_label", lambda s: False),
     "标题探针": lambda: setattr(C, "_heading_probe", lambda lines, i, q: q),
     "编程题模式": lambda: setattr(C, "_is_coding_doc", lambda lines: False),
+    # ---- 2026-12-06 补齐：阶段 2 新增的答案保护与结构回接规则 ----
+    "判断词表": lambda: setattr(C, "JUDGE_ANSWERS", frozenset()),
+    "答案首行保护": lambda: setattr(C, "_looks_like_answer_head", lambda line: False),
+    "答案二次切分": lambda: setattr(
+        C, "_split_answers", lambda a_text, a_base, a_segs=None: (a_text, [])),
+    "题干续行回接": lambda: setattr(
+        C, "_reclaim_stem_continuation",
+        lambda q_text, a_text, a_segs: (q_text, a_text, a_segs)),
+    "续行判定": lambda: setattr(C, "_is_stem_continuation", lambda prev_q, line: False),
+    "同题去重": lambda: setattr(C, "_DEDUP_ENABLED", False),
 }
 _SAVED = ("RE_INLINE_QMARK", "RE_DEC_UNIT", "RE_TOC_PAGE_TAIL", "_is_framed_question",
           "_is_weak_evidence_sentence", "_is_declarative_item", "_is_structural_label",
-          "_heading_probe", "_is_coding_doc")
+          "_heading_probe", "_is_coding_doc",
+          "JUDGE_ANSWERS", "_looks_like_answer_head", "_split_answers",
+          "_reclaim_stem_continuation", "_is_stem_continuation", "_DEDUP_ENABLED")
 
 
 def _restore(orig):

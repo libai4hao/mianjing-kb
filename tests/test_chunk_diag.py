@@ -64,3 +64,43 @@ def test_regress_diff_zero_when_identical(tmp_path, monkeypatch):
     monkeypatch.setattr(D, "load_baseline_chunker", lambda a: _SameAsCurrent)
     monkeypatch.setattr(D, "iter_docs", lambda a: [("h1", "a.md", MD, [])])
     assert D.cmd_regress_diff(_args(tmp_path)) == 0
+
+
+# ---- ablate：阶段 2 规则补齐后，消融必须跑得完、且把改过的属性全部还原 ----
+
+STAGE2_RULES = ("判断词表", "答案首行保护", "答案二次切分", "题干续行回接",
+                "续行判定", "同题去重")
+
+
+def _ablate_args(tmp_path, rules=""):
+    import types
+    return types.SimpleNamespace(out=str(tmp_path), rules=rules, limit=5)
+
+
+def test_ablate_covers_stage2_rules():
+    for name in STAGE2_RULES:
+        assert name in D.RULES
+    assert set(D._SAVED) >= {"JUDGE_ANSWERS", "_looks_like_answer_head", "_split_answers",
+                             "_reclaim_stem_continuation", "_is_stem_continuation",
+                             "_DEDUP_ENABLED"}
+
+
+def test_ablate_restores_every_saved_attribute(tmp_path, monkeypatch):
+    """消融是"临时替换成永不命中"：跑完必须还原，否则后续诊断会被污染。"""
+    monkeypatch.setattr(D, "iter_docs", lambda a: [("h1", "a.md", MD, [])])
+    before = {k: getattr(D.C, k) for k in D._SAVED}
+    assert D.cmd_ablate(_ablate_args(tmp_path)) == 0
+    for k, v in before.items():
+        assert getattr(D.C, k) is v or getattr(D.C, k) == v, k
+    assert D.C._DEDUP_ENABLED is True
+
+
+def test_dedup_toggle_keeps_duplicates_when_disabled():
+    """同题去重开关：关闭后重复题干都保留（消融入口用），默认必须开启。"""
+    dup = "## 1. 什么是 JVM？\n分五步。\n\n## 2. 什么是 JVM？\n分五步。\n"
+    assert len(D.C.chunk_v2(dup)["items"]) == 1
+    D.C._DEDUP_ENABLED = False
+    try:
+        assert len(D.C.chunk_v2(dup)["items"]) == 2
+    finally:
+        D.C._DEDUP_ENABLED = True
