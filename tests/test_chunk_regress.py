@@ -54,7 +54,20 @@ def test_features_describe_doc_shape():
     assert f["code_fences"] == 2
     assert f["table_rows"] == 2
     assert f["max_answer_chars"] > 0
-    assert 0.0 <= f["no_qnum_ratio"] <= 1.0
+    # 两题原文首行都带题号 → 无题号占比为 0
+    assert f["no_qnum_ratio"] == 0.0
+
+
+def test_features_no_qnum_uses_original_line(monkeypatch):
+    """无题号占比必须按原文 span 首行判：chunk_v2 出口的 q 已剥掉题号前缀。"""
+    md = "1. 什么是 JVM？\n分五步。\n\n说说 GC？\n垃圾回收。\n"
+    items = [{"q": "什么是 JVM？", "a": "分五步。", "span": [0, 18]},
+             {"q": "说说 GC？", "a": "垃圾回收。", "span": [19, 33]}]
+    monkeypatch.setattr(cr.chunker, "chunk_v2",
+                        lambda text: {"items": items, "probe": [],
+                                      "answer_head_dropped": 0})
+    f = cr.features(md)
+    assert f["no_qnum_ratio"] == 0.5
 
 
 def test_load_meta_tolerates_missing_and_broken(tmp_path):

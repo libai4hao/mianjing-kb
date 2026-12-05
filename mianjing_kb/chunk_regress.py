@@ -68,20 +68,42 @@ def measure(md_text: str) -> dict:
     }
 
 
+def _first_line(md_text: str, span) -> str:
+    """item span 里的第一个非空行（原文口径，题号前缀还在）。"""
+    try:
+        s, e = int(span[0]), int(span[1])
+    except (TypeError, ValueError, IndexError):
+        return ""
+    for ln in md_text[s:e].splitlines():
+        if ln.strip():
+            return ln
+    return ""
+
+
+def _has_qnum(line: str) -> bool:
+    """原文首行是否带题号（`_match_question` 的 qid 非 None）。"""
+    m = chunker._match_question(line)
+    return bool(m) and m[0] is not None
+
+
 def features(md_text: str) -> dict:
     """文档形态特征（只记录、不参与判定）：用来核对回归集的覆盖面。
 
     - `code_fences`：围栏行数（``` / ~~~），多代码块样本的判据
     - `table_rows`：以 `|` 开头的行数，表格密集/跨页表格样本的判据
     - `max_answer_chars` / `long_answer_items`：长答案样本的判据
-    - `no_qnum_ratio`：无题号题占比，无标号纯问答样本的判据
+    - `no_qnum_ratio`：无题号题占比，无标号纯问答样本的判据。
+      **必须按原文 span 首行判**：`chunk_v2` 出口的 `q` 已剥掉题号前缀，
+      对清洗后的题干判"有没有题号"会恒为无题号（实测 25 篇候选全为 1.00）。
+      行内粘连题号（`RE_GLUED`）不在 `_match_question` 覆盖内，按无题号计，属近似。
     """
     v2 = chunker.chunk_v2(md_text)
     items = v2.get("items") or []
     fences = sum(1 for ln in md_text.splitlines() if ln.strip().startswith(("```", "~~~")))
     tables = sum(1 for ln in md_text.splitlines() if ln.lstrip().startswith("|"))
     lens = [len(it.get("a") or "") for it in items]
-    no_qnum = sum(1 for it in items if chunker._match_question(it["q"]) is None)
+    no_qnum = sum(1 for it in items
+                  if not _has_qnum(_first_line(md_text, it.get("span") or ())))
     return {
         "code_fences": fences,
         "table_rows": tables,
