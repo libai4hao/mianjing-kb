@@ -128,3 +128,34 @@ def test_queue_view_has_parent_dir(seeded):
     conn.close()
     assert row["parent_dir"] == "02-JVM"
     assert len(row["doc_hash"]) == 16
+
+
+def test_override_noncontent_goes_rejected(tmp_path, monkeypatch):
+    """人工覆盖指定 category=非内容 时，状态要跟着收敛成 rejected（不是只改 category）。
+
+    2026-12-06 剪藏批次里 5 篇工作周报就是这么处理的：先在 overrides.json 拍成非内容，
+    若只改 category 不改 status，它们会留在 classified 里、还能混进可入库清单。
+    """
+    import json
+    from mianjing_kb.kb import config
+
+    root = tmp_path / "corpus"
+    rel = "31-收件箱/专题笔记/批次-1/cnblogs.com/周报.md"
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"weekly report " * 20)
+
+    ov = tmp_path / "overrides.json"
+    ov.write_text(json.dumps({rel: {"category": "非内容", "topic": "非技术", "note": "工作周报"}},
+                             ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(config, "OVERRIDES_FILE", ov)
+
+    db = tmp_path / "kb.sqlite"
+    intake_main(["--root", str(root), "--db", str(db)])
+    classify_main(["--db", str(db)])
+    row = by_name(db)["周报.md"]
+    assert row["category"] == "非内容"
+    assert row["status"] == "rejected"
+    assert row["topic_source"] == "override"
+    assert row["collection"] == "cnblogs.com"      # 来源集仍取目录，不被覆盖表抹掉
+
