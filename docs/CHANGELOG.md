@@ -8,6 +8,39 @@
 
 ## 2026-12-06
 
+- **chunker 三类缺陷修复（只读定位 → 落地）**：定位报告与方案见仓库外
+  `mianjing-kb-chunker三类缺陷定位与修复方案-2026-12-06.md`。三类缺陷：
+  - **类1 选择题选项块丢失 + 退化零长 span（真 bug，已修）**：裸题号分支（`33.` 单独一行）
+    会把**下一行 j** 登记为块起点，循环走到第 j 行时"独立问句行"分支对同一行**再 append 一次**
+    → 组装时首条 bound 的 `end_line` 等于自身 → `source_span` 退化为零长、`a_text` 为空；
+    同时 `_toc_ghost_answer` 的"1–6 个短行、无句读"判据**正好命中 A/B/C/D 选项块**，
+    同题去重 `elif new_ghost and not old_ghost: continue` 把**带选项的那条**丢掉，
+    被丢弃的 item 又不进 leftovers → 选项文本静默消失、coverage 与 note 都看不见。
+    - 修复：① 组装前按行去重 bounds（同 line 只保留先登记的那条，带 qid），裸题号分支
+      补做 `_trim_question_text`（原先由第二次 append 负责）；② `_toc_ghost_answer`
+      排除选项块（新增 `RE_OPTION_LINE` / `RE_OPTION_INLINE` / `_looks_option_answer`，
+      行首必须是**独立** A–F 标记且其后不接 ASCII 字母数字，避免 `ArrayList` / `BIO` /
+      `AQS` / `CMS收集器` 这类术语行假阳性）；③ 出口兜底：零长 span 的 item 不产题；
+      ④ 去重丢弃记进新诊断字段 `dedup_dropped`。
+  - **类2 题干折行尾巴进答案（出口修复）**：`chunk_v2` 出口对"答案 ≤25 字且
+    `_is_stem_continuation(q, a)` 认定为题干续段"的 item 把尾巴回接进题干（span 不变），
+    不改 `chunk()` 的 blocks 语义。prev_q 以实词结尾的折行（如 `2e497960` 的
+    `…在用户` + `体验上有什么异同`）判据仍不认，属已知局限，未放宽判据。
+  - **类3 编号陈述行不成题 + 硬边界（只做诊断，不改切题）**：`_match_question` 命中却
+    没成题的编号行透出为 `unrecognized_numbered`（lines/chars）。放宽编号行成题历史上已被
+    消融否决（弱题 3216→7838、答案正文丢 10.6 万字），本次不动切题结果。
+  - **验证**：`chunk_regress --check` PASS（24 篇回归集题数 10480 与基线一致，弱题 / probe /
+    `answer_head_dropped` / `a_bleed` 均未增加，`structure_loss` 0）；全量 pytest 通过
+    （`tests/test_xlsx_budget.py` 与 `tests/test_script_paths.py` 因本机缺 `openpyxl` 未跑）。
+  - **全库只读 dry-run（1225 篇，同口径 before=53d31ac / after=工作区）**：题数 52939 不变、
+    空答案 9139 → 9130、弱题 3459 → 3458、答案总字数 +1089、**退化 span 23 → 0**、
+    未归属选项行 1017 → 935、**完全未归属选项块 217 → 198（64 篇 → 55 篇）**、
+    未识别正文 / 块前代码 leftover 字数不变；新增可观测项：去重丢弃 1359 条、
+    编号行未成题 59527 行 / 2088853 字。生产库全程只读，未重抽、未写入。
+  - 新增 `tests/test_chunker_defect_fixes.py`（8 项）；`tests/test_chunker.py` 的空输入
+    返回形状补 `unrecognized_numbered` 键。
+
+
 - **切题回归门禁补判据（P1）**：`chunk_regress` 的计量从五项扩到六项，新增 `a_bleed`
   （答案区里"非空行前置"的问句/编号问句行 = 疑似下一题题干被吞），判据直接复用
   `chunk_diag.bleed_lines`，门禁与诊断不再两套口径。

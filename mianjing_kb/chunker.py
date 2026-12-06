@@ -71,9 +71,15 @@ chunk_v2(md_text) —— 切题器 v2 规范（2026-11-17 拍板，放宽判题�
 R2' 答案内部的列举编号与句中问词不判新题：只切"空行前置的独立问句行"；
      `区别：/如何实现：` 等冒号小节与归一化后不足 6 字的碎片留在父答案，不另起题。
 输出：{"items":[{"seq","q","a","span","qtype","conf"}], "probe":[{"span","why"}],
-       "coverage":float, "note":"扣除明细"}
+       "coverage":float, "note":"扣除明细",
+       "dedup_dropped":[{"span","q","why"}], "degenerate_spans":[{"span","q"}],
+       "unrecognized_numbered":{"lines","chars"}}
   - qtype ∈ 八股|算法|项目|场景|HR（关键词启发式）
   - conf：high(题号/问句) / low(标题/考点) / none
+  - dedup_dropped / degenerate_spans / unrecognized_numbered 是**诊断字段**（只计数、
+    不改切题结果、不进 leftovers，避免扰动 coverage 扣除口径与门禁基线）：
+    同题去重丢弃的 item、零长 span 不产题的 item、`_match_question` 命中却没成题的
+    编号行（2026-12-06 三类缺陷定位后新增）。
   - coverage = (items 覆盖 − span 内噪声 − 疑似漏题) / (全长 − 可扣除)，
     扣除=目录/代码/表格/页码/引用/水印/致谢；疑似漏题=未成题的题号行
     （未识别正文含题号行，或跳号无问号被诊断的 dropped_qnos——从净覆盖扣回
@@ -1560,6 +1566,10 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
     # ---- 第二遍：题块起点 ----
     bounds: List[dict] = []
     dropped: List = []          # 疑似漏题诊断（评审 #3）：跳号无问号未成题的行 span
+    # 诊断（不改切题结果）：_match_question 命中的行号，组装后据此统计"编号行未成题"。
+    qnum_hit_lines: List[int] = []
+    # 裸题号行（"33." 单独一行）本身不成题，但武装了下一行成题——不算"未成题"。
+    qnum_armed: set = set()
     hier_section_lines: set = set()   # F3b：层级节标题硬边界行（组装时收紧 end_line）
     last_qid: Optional[int] = None
     prev_blank = True
@@ -1683,6 +1693,8 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
         if hm:
             last_hier_was_section = False   # 走旧路径的层级行：题区上下文
         q = _match_question(ln)
+        if q is not None:
+            qnum_hit_lines.append(i)   # 诊断用：是否成题在组装后统一判定
         if q is None:
             # F4a（金标 075 分⻚/分段）：PDF 粘连的“节标题+面试官问句”整行，
             # 题号被 RE_DECIMAL 吞掉后真问题随行丢失/被吸入上一题答案。
@@ -1770,7 +1782,17 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
                 if (len(nxt) >= 4 and _inline_questionish(nxt)
                         and not _match_question(nxt) and not RE_LIST_ITEM.match(nxt)):
                     kinds[i] = "section"
-                    bounds.append({"line": j, "parts": [(qid, nxt)], "style": "题号"})
+                    # 与主通道同口径：题干行里的答案引导/正文解释尾巴切下并入答案。
+                    # 以前这条 bound 之后，第 j 行还会被"独立问句行"分支再 append 一次
+                    # （同一行两个 bound → 首条 span 退化为零长、答案为空），trim 由第二次
+                    # append 负责；F1-1 去掉重复 bound 后只保留本条，trim 必须在这里做。
+                    stem = nxt
+                    if not RE_TOC_DOTS.search(nxt):
+                        stem, tail = _trim_question_text(nxt)
+                        if tail:
+                            inline_tails[j] = tail
+                    bounds.append({"line": j, "parts": [(qid, stem)], "style": "题号"})
+                    qnum_armed.add(i)
                     last_qid = qid
                     prev_blank = False
                     list_active = False
@@ -2023,6 +2045,20 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
         prev_blank = False
         last_problem_mark = False
 
+    # ---- F1-1：同一虚拟行只保留第一个 bound ----
+    # 裸题号分支（"33." 单独一行）会把**下一行 j** 登记为块起点；循环走到第 j 行时，
+    # "独立问句行"/"面试官"分支可能对同一行再 append 一次。两条 bound 指向同一行时，
+    # 组装阶段首条的 end_line = bounds[bi+1]["line"] = 自身 → source_span 退化为零长、
+    # a_text 为空（849e1430 / e06807c2 / ea2ce5ac 实测）。保留先登记的那条（带 qid）。
+    _seen_bound_lines: set = set()
+    _uniq_bounds: List[dict] = []
+    for bd in bounds:
+        if bd["line"] in _seen_bound_lines:
+            continue
+        _seen_bound_lines.add(bd["line"])
+        _uniq_bounds.append(bd)
+    bounds = _uniq_bounds
+
     # ---- D1 题干续行回接：悬空题干 + 问句形态短续行 → 并入题干 ----
     bound_lines = {bd["line"] for bd in bounds}
     consumed: set[int] = set()
@@ -2172,11 +2208,23 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
     if cur_line < n:
         emit_gap(cur_line, n)
 
+    # 诊断（不改切题结果）：`_match_question` 命中却最终没有成为任何 bound、也没被
+    # D1 续行回接消费掉的编号行。规模大但成因杂（章节说明 / 答案列举 / hier_section
+    # 硬边界），只计数透出，供人工补题清单与重抽前风险评估使用。
+    bound_line_set = {bd["line"] for bd in bounds}
+    unrecognized_numbered = [
+        [starts[i], starts[i + 1] if i + 1 < n else total]
+        for i in qnum_hit_lines
+        if i not in bound_line_set and i not in consumed and i not in qnum_armed
+        and kinds[i] not in ("page", "toc", "ack")
+    ]
+
     if not split_long:
         # v2 用完整块：R8 续块一旦在 v2 合并回去，a_text 与 a_segs 行映射会错位；
         # 长答案按原块落一条题，span 仍精确覆盖原文。
         return {"blocks": blocks, "leftovers": leftovers, "dropped_qnos": dropped,
-                "head_drops": head_drops}
+                "head_drops": head_drops,
+                "unrecognized_numbered": unrecognized_numbered}
 
     # ---- R8 超长块续切 ----
     out: List[dict] = []
@@ -2213,7 +2261,8 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
                 nb["source_span"] = list(span)
             out.append(nb)
     return {"blocks": out, "leftovers": leftovers, "dropped_qnos": dropped,
-            "head_drops": head_drops}
+            "head_drops": head_drops,
+            "unrecognized_numbered": unrecognized_numbered}
 
 
 def head_len_of(md_text: str, start: int) -> int:
@@ -2256,12 +2305,45 @@ def _conf_of(style: str, q_text: str) -> str:
     return "high" if _is_qline(q_text) else "low"
 
 
+# 选择题选项行：行首是**独立**的 A-F 标记（其后不接 ASCII 字母/数字），可带
+# 、.．)）:： 分隔。必须带这个"不接字母数字"的断言，否则 ArrayList / BIO / AQS /
+# CMS收集器 / Collection… 这类术语行会被当成选项行（2026-12-06 实测假阳性 81%）。
+RE_OPTION_LINE = re.compile(r'^\s*([A-F])(?![A-Za-z0-9])\s*[、.．)）:：]?\s*\S')
+# 单行内多个选项标记（"A 冒泡 B 快排 C 归并 D 堆排"）。
+RE_OPTION_INLINE = re.compile(r'(?:^|\s)([A-F])(?![A-Za-z0-9])\s*[、.．)）:：]?\s+\S')
+
+
+def _looks_option_answer(a: str) -> bool:
+    """a 是不是选择题选项块（A/B/C/D），而不是目录幽灵答案。
+
+    判据：≥2 个非空行全部是选项行且标记字母严格递增；或单行内含 ≥2 个选项标记。
+    """
+    lines = [x.strip() for x in (a or "").splitlines() if x.strip()]
+    if not lines:
+        return False
+    letters = []
+    for x in lines:
+        if len(RE_OPTION_INLINE.findall(x)) >= 2:
+            return True
+        m = RE_OPTION_LINE.match(x)
+        if not m:
+            return False
+        letters.append(m.group(1))
+    return len(letters) >= 2 and all(p < q for p, q in zip(letters, letters[1:]))
+
+
 def _toc_ghost_answer(a: str) -> bool:
     """目录幽灵答案：1-6 个短行、全无句读标点（F2，评审评论2）。
 
     形态来自目录条目的邻行（“运⾏时常量池\\n直接内存”），不是真答案。
     同题干去重时幽灵让位给实质答案，兜住 TOC 掩码逃逸的条目。
+
+    选择题选项块（"A 正向最大匹配法 / B 逆向最大匹配法 / …"）恰好也满足"短行 + 无句读"，
+    曾被误判成幽灵答案，去重时把**带选项的那条题**丢掉、只留零长 span 的空答案副本
+    （849e1430 / e06807c2 实测）。选项块一律不算幽灵。
     """
+    if _looks_option_answer(a):
+        return False
     lines = [x.strip() for x in a.splitlines() if x.strip()]
     if not 1 <= len(lines) <= 6:
         return False
@@ -2494,6 +2576,14 @@ def chunk_v2(md_text: str) -> Dict:
     dedup: Dict[str, dict] = {}
     dedup_pos: Dict[str, int] = {}   # key → items_after 中的位置（替代 O(n²) 的 .index）
     items_after: List[dict] = []
+    # F1-4：去重丢弃的 item 记进诊断字段。以前被 `continue` 丢掉的 item 既不进 items
+    # 也不进 leftovers，内容静默消失、coverage 与 note 都看不见（实测 27 个选择题选项块
+    # 处于"既无 item 也无 leftover"状态）。只记诊断，不塞 leftovers，避免扰动扣除口径。
+    dedup_dropped: List[dict] = []
+
+    def _drop(it: dict, why: str) -> None:
+        dedup_dropped.append({"span": list(it["span"]), "q": it["q"], "why": why})
+
     for it in items:
         if not _DEDUP_ENABLED:          # 消融：关掉同题去重（chunk_diag ablate）
             items_after.append(it)
@@ -2512,12 +2602,16 @@ def chunk_v2(md_text: str) -> Dict:
         if old_ghost and not new_ghost:
             items_after[dedup_pos[key]] = it
             dedup[key] = it
+            _drop(old, "幽灵答案让位")
         elif new_ghost and not old_ghost:
+            _drop(it, "被判幽灵答案")
             continue
         elif not old["a"].strip() and it["a"].strip():
             items_after[dedup_pos[key]] = it
             dedup[key] = it
+            _drop(old, "空答案被替换")
         elif old["a"].strip() and not it["a"].strip():
+            _drop(it, "空答案副本")
             continue
         elif old["a"].strip() and it["a"].strip():
             # 两条都有实质答案：若一条是另一条的前缀/子串（目录摘要 vs 正文答案），
@@ -2528,11 +2622,33 @@ def chunk_v2(md_text: str) -> Dict:
                 if len(new_n) > len(old_n):
                     items_after[dedup_pos[key]] = it
                     dedup[key] = it
+                    _drop(old, "短答案被长答案替换")
             else:
                 items_after.append(it)
         else:
+            _drop(it, "双空去重")
             continue
     items = items_after
+
+    # F1-3：零长 span 的 item 不产题（重复 bound 的残留兜底）。只进诊断字段。
+    degenerate_spans: List[dict] = []
+    _kept: List[dict] = []
+    for it in items:
+        if it["span"][0] >= it["span"][1]:
+            degenerate_spans.append({"span": list(it["span"]), "q": it["q"]})
+        else:
+            _kept.append(it)
+    items = _kept
+
+    # F2-2：题干折行尾巴回接——只作用于 v2 出口，不改 chunk() 的 blocks 语义。
+    # 答案极短（≤25 字）且 `_is_stem_continuation` 认定它是悬空题干的换行续段时，
+    # 这段文本属于题干而不是答案（实测 17 条 / 15 篇）。span 不变（已覆盖该区域）。
+    for it in items:
+        a = (it["a"] or "").strip()
+        if a and len(a) <= 25 and _is_stem_continuation(it["q"], a):
+            it["q"] = _join_stem(it["q"], a)
+            it["a"] = ""
+            it["qtype"] = classify_qtype(it["q"])
 
     # probe：孤立代码区始终暴露；items 为空时再给 1–3 个候选区块
     probe = []
@@ -2617,10 +2733,22 @@ def chunk_v2(md_text: str) -> Dict:
     if head_drops:                          # 答案丢失告警：coverage 之外的独立计数
         by_why = Counter(w for w, _ in head_drops)
         note += "; 题干后首行被扣除 " + ", ".join(f"{k} {v}" for k, v in sorted(by_why.items()))
+    # F1-4 / F1-3 / 类3 方向 A：三项诊断只计数、不改切题结果，也不进 leftovers。
+    unrec = res.get("unrecognized_numbered") or []
+    unrec_chars = sum(e - s for s, e in unrec)
+    if dedup_dropped:
+        note += f"; 去重丢弃 {len(dedup_dropped)} 条"
+    if degenerate_spans:
+        note += f"; 零长span不产题 {len(degenerate_spans)} 条"
+    if unrec:
+        note += f"; 编号行未成题 {len(unrec)} 行 {unrec_chars} 字"
     return {"items": items, "probe": probe, "coverage": coverage, "note": note,
             "leftovers": res["leftovers"], "dropped_qnos": res.get("dropped_qnos", []),
             "answer_head_dropped": len(head_drops),
-            "deduct_suspect": suspect}
+            "deduct_suspect": suspect,
+            "dedup_dropped": dedup_dropped,
+            "degenerate_spans": degenerate_spans,
+            "unrecognized_numbered": {"lines": len(unrec), "chars": unrec_chars}}
 
 
 def _summary(q: str) -> str:
