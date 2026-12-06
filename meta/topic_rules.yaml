@@ -132,8 +132,8 @@ title_only_rules:
   - {re: '正则',                          topic: 正则表达式}
   - {re: 'git|Git|rebase|版本控制|未提交|代码丢失', topic: 工程与质量}
   - {re: 'ps命令|sh命令|Vim|Vi中|shell脚本', topic: Linux}
-  - {re: 'PDF|pdf|iText|itext',          topic: Java基础}
-  - {re: 'Lombok|PostConstruct|注解|序列化|JSON|json', topic: Java基础}
+  - {re: 'iText|itext|itex',             topic: Java基础}   # 只认库名，别让任意 .pdf 文件被判成 Java
+  - {re: 'Lombok|PostConstruct|注解|序列化|json文件|json读取', topic: Java基础}
   - {re: 'Controller|Service层|三层架构',  topic: Spring}
   - {re: 'IDEA|IntelliJ|PyCharm|快捷键|编辑器', topic: 工程与质量}
   - {re: 'DrawIO|drawio|CRUD|代码生成',    topic: 工程与质量}
