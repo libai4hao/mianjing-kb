@@ -33,6 +33,13 @@ rules:
   - {re: "设计模式",                     topic: 设计模式}
   - {re: "分布式",                       topic: 分布式}   # 兜底位：置于具体组件词（Zookeeper/Kafka/SpringCloud微服务等）之后，防抢命中
   - {re: "docker|Docker",               topic: Docker}
+  # 2026-12-06 复核补丁：这几条必须放在 rules（先于 title_only 全部规则），
+  # 否则会被 title_only 里的 '测试' 抢走（JMH 基准测试被判成软件测试、渗透靶机被判成测试岗）。
+  - {re: "JMH|Benchmark|基准测试",        topic: JVM}
+  - {re: "渗透|靶机",                    topic: 网络安全}
+  - {re: "async|await|Promise",         topic: 前端}
+  - {re: "Logback|log4j|slf4j",         topic: Java基础}
+  - {re: "快速幂|x的n次幂",              topic: 算法}
 
 # 打标专用主题（只进 topic_vocab，不参与分类/文件名规则）。
 # 约束：taxonomy 的一级组名必须出现在打标词表里，否则 prompt 让人选组名、
@@ -119,6 +126,22 @@ title_only_rules:
   - {re: 'HR|人力|招聘|职业规划|自我介绍|离职|薪酬|Offer|管培', topic: HR与求职}
   - {re: '产品|运营|销售|人力|行政|财务|投资|金融|市场|管培|非技术', topic: 非技术}
   - {re: 'Java|JAVA',                     topic: Java基础}
+  # 2026-12-06：博客剪藏按「专题笔记」入库后复核，补齐标题里高频但词表缺位的技术主题。
+  # 只加能唯一定位的词，宽泛词（性能优化/硬件/工具）不进规则——那类留「综合」比错标更诚实。
+  - {re: 'Layui|layui|jQuery|jquery|Less|less|position|fixed|Blob|js读取', topic: 前端}
+  - {re: '正则',                          topic: 正则表达式}
+  - {re: 'git|Git|rebase|版本控制|未提交|代码丢失', topic: 工程与质量}
+  - {re: 'ps命令|sh命令|Vim|Vi中|shell脚本', topic: Linux}
+  - {re: 'PDF|pdf|iText|itext',          topic: Java基础}
+  - {re: 'Lombok|PostConstruct|注解|序列化|JSON|json', topic: Java基础}
+  - {re: 'Controller|Service层|三层架构',  topic: Spring}
+  - {re: 'IDEA|IntelliJ|PyCharm|快捷键|编辑器', topic: 工程与质量}
+  - {re: 'DrawIO|drawio|CRUD|代码生成',    topic: 工程与质量}
+  - {re: '抓包|Wireshark|Fiddler|Charles', topic: 计算机网络}
+  - {re: 'RSA|签名|加密|解密|密钥',        topic: 安全性}
+  - {re: 'Request method|不支持GET|GET请求|POST请求', topic: HTTP}
+  - {re: 'Lucene|Elasticsearch|全文检索',  topic: ElasticSearch}
+  - {re: 'insert into|INSERT INTO',      topic: MySQL}
 
 # 只在"目录名"上匹配的知识词典（比文件名保守，避免"网络版"这种包装词误判）
 # 顶层目录名 → topic 的强映射（语料现网 12 个主题目录）
