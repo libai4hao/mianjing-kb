@@ -36,6 +36,10 @@ structure:
   - match: "12-综合题库/**"
     category: 题库
     source_trust: medium
+  # 专题笔记子目录：博客剪藏清洗后入库的技术长文，属"课程/专题笔记"性质，不是面经也不是题库
+  - match: "31-收件箱/专题笔记/**"
+    category: 专题笔记
+    source_trust: medium
   - match: "31-收件箱/**"
     category: 未分类
     source_trust: low
