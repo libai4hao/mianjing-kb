@@ -1369,3 +1369,73 @@ def test_manual_template_escapes_formula_cells(mini_db, tmp_path):
     q2 = next(r for r in rows if r["qid"] == "2")
     assert q1["q_text"].startswith("' ")
     assert q2["a_text"].startswith("'+cmd")
+
+
+# ---------- 2026-12-10 评审：词表 fail-closed / 预算缺省 / 失败尝试补账 ----------
+
+def test_main_refuses_when_vocab_empty(monkeypatch, tmp_path, capsys):
+    """S3：写 staging / merge 的路径拿到空词表必须拒跑，不许降级成自由文本。"""
+    monkeypatch.setattr(bl, "topic_vocab", lambda *a, **k: ())
+    rc = bl.main(["--db", str(tmp_path / "kb.sqlite")])
+    assert rc == 2
+    assert "封闭词表不可用" in capsys.readouterr().out
+
+
+def test_cli_budget_defaults_to_none(monkeypatch, tmp_path):
+    """M13：--budget 缺省不再静默授权 10 元（远程端点由 require_remote_budget 拒跑）。"""
+    from mianjing_kb.kb import db as kbdb
+    db_path = tmp_path / "kb.sqlite"
+    kbdb.connect(db_path).close()
+    seen = {}
+    monkeypatch.setattr(bl, "resolve_config", lambda: {
+        "provider": "local", "model": "m", "base": "http://127.0.0.1:11434/v1", "key": "",
+        "concurrency": 1, "timeout": 1.0, "json_mode": False, "price": (0.0, 0.0),
+        "local_endpoint": True})
+
+    def fake_run_batch(cfg, conn, **kw):
+        seen.update(kw)
+        return {"ok": True}
+
+    monkeypatch.setattr(bl, "run_batch", fake_run_batch)
+    assert bl.main(["--db", str(db_path)]) == 0
+    assert seen["budget"] is None
+
+
+def test_charge_unaccounted_uses_observed_average_then_fallback():
+    assert bl._charge_unaccounted(0, in_total=0, out_total=0, calls=0) == (0, 0)
+    assert bl._charge_unaccounted(2, in_total=100, out_total=50, calls=2) == (100, 50)
+    assert bl._charge_unaccounted(3, in_total=0, out_total=0, calls=0) == (
+        3 * bl._FALLBACK_TOKENS[0], 3 * bl._FALLBACK_TOKENS[1])
+
+
+def test_run_batch_charges_attempts_without_usage(mini_db, monkeypatch, tmp_path):
+    """C5：chat() 重试耗尽的异常没有 usage，只有 attempts —— 必须保守补账。"""
+
+    class _NetErr(RuntimeError):
+        attempts = 3
+
+    def failing_label(cfg, q):
+        raise _NetErr("LLM 调用重试 3 次耗尽")
+
+    out = bl.run_batch(CFG, mini_db, budget=0.0001, label_fn=failing_label,
+                       failed_path=tmp_path / "f.jsonl")
+    assert out["failed"] >= 1
+    assert out["unaccounted_attempts"] == 3 * out["failed"]
+    assert out["tokens"] > 0 and out["budget_exceeded"] is True
+
+
+def test_run_batch_charges_failed_attempts_on_success(mini_db, monkeypatch, tmp_path):
+    """C5：重试后成功的调用，失败尝试同样没有 usage。"""
+    base = _fake_label()
+    seen = []
+
+    def label_with_retries(cfg, q):
+        row = base(cfg, q)
+        row["failed_attempts"] = 2
+        seen.append(row["tokens"])
+        return row
+
+    out = bl.run_batch(CFG, mini_db, dry_run=True, label_fn=label_with_retries,
+                       failed_path=tmp_path / "f.jsonl")
+    assert out["unaccounted_attempts"] == 2 * out["labeled"]
+    assert out["tokens"] > sum(seen)      # 补账后总量高于成功调用之和

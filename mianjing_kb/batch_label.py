@@ -111,6 +111,26 @@ def build_system_prompt(vocab: tuple[str, ...] = (), tax: dict | None = None) ->
 
 
 SYSTEM = build_system_prompt()
+# 2026-12-10 评审 C5：失败/重试尝试（429/5xx/超时/网络）没有 usage，但服务商可能已计费。
+# #37 只覆盖了"异常携带 usage"的路径（截断/解析失败/校验异常）；chat() 重试耗尽抛出的
+# 异常与"重试后成功"里的失败尝试都是零记账，--budget 因此系统性低估（最坏 ≈ 重试次数 ×
+# 并发窗口）。这里按本轮已成功调用的平均用量保守补账；还没有成功调用时用保守缺省
+# （prompt ≈ 题干+答案各截 300 字 + 上下文，completion 上限 max_tokens=200）。
+_FALLBACK_TOKENS = (700, 200)
+
+
+def _charge_unaccounted(attempts: int, *, in_total: int, out_total: int,
+                        calls: int) -> tuple[int, int]:
+    """无 usage 的尝试数 → 保守补记的 (in, out) tokens。attempts<=0 返回 (0, 0)。"""
+    attempts = int(attempts or 0)
+    if attempts <= 0:
+        return 0, 0
+    if calls > 0:
+        est_in = max(1, round(in_total / calls))
+        est_out = max(1, round(out_total / calls))
+    else:
+        est_in, est_out = _FALLBACK_TOKENS
+    return attempts * est_in, attempts * est_out
 # 批次三 R5（bug5）：待打标口径单源——pick_targets 与 health 共用同一谓词，
 # 防"未分类算不算待打标"两处漂移（审核报告 bug5）。
 TODO_PREDICATE = (f"(q.topic IS NULL OR q.topic = '' "
@@ -252,6 +272,8 @@ def label_one(cfg: dict, q: dict, tax: dict | None = None) -> dict:
             "tokens": r["tokens"],
             "prompt_tokens": r.get("prompt_tokens"),
             "completion_tokens": r.get("completion_tokens"),
+            # C5：重试后成功时，失败尝试没有 usage；run_batch 据此保守补账。
+            "failed_attempts": int(r.get("failed_attempts") or 0),
             "review_state": spec["review_state"],
             # pending 行留"为什么 pending"（含模型原话 topic），人工终审才有依据
             "review_note": (json.dumps({"issues": spec["issues"]}, ensure_ascii=False)
@@ -453,6 +475,7 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
         return fn(cfg, q, tax) if want_tax else fn(cfg, q)
 
     done, failed, tokens_total, in_total, out_total = [], [], 0, 0, 0
+    unaccounted_attempts = 0
     issue_counts: dict[str, int] = {}
     started = time.perf_counter()
 
@@ -503,10 +526,19 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
                         tokens_total += usage.get("tokens") or 0
                         in_total += usage.get("prompt_tokens") or 0
                         out_total += usage.get("completion_tokens") or 0
-                        cost = (in_total * cfg["price"][0]
-                                + out_total * cfg["price"][1]) / 1e6
-                        if budget and cost > budget:
-                            budget_exceeded = True
+                    else:
+                        # C5：chat() 重试耗尽的异常不带 usage，只有 attempts —— 保守补账。
+                        n_try = int(getattr(exc, "attempts", 0) or 0)
+                        add_in, add_out = _charge_unaccounted(
+                            n_try, in_total=in_total, out_total=out_total, calls=len(done))
+                        unaccounted_attempts += n_try
+                        in_total += add_in
+                        out_total += add_out
+                        tokens_total += add_in + add_out
+                    cost = (in_total * cfg["price"][0]
+                            + out_total * cfg["price"][1]) / 1e6
+                    if budget and cost > budget:
+                        budget_exceeded = True
                     continue
                 issues = row.pop("_issues", []) or []
                 raw = row.pop("_raw_response", "") or ""
@@ -526,6 +558,15 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
                 tokens_total += row["tokens"]
                 in_total += row.get("prompt_tokens") or 0
                 out_total += row.get("completion_tokens") or 0
+                # C5：重试后成功的调用，失败尝试同样没有 usage —— 保守补账。
+                n_try = int(row.get("failed_attempts") or 0)
+                if n_try:
+                    add_in, add_out = _charge_unaccounted(
+                        n_try, in_total=in_total, out_total=out_total, calls=len(done))
+                    unaccounted_attempts += n_try
+                    in_total += add_in
+                    out_total += add_out
+                    tokens_total += add_in + add_out
                 if not dry_run and len(done) % 20 == 0:
                     write_staging(conn, done[-20:])
                 cost = (in_total * cfg["price"][0] + out_total * cfg["price"][1]) / 1e6
@@ -543,6 +584,7 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
             "est_cost_yuan": round((in_total * cfg["price"][0]
                                     + out_total * cfg["price"][1]) / 1e6, 4),
             "submitted": submitted, "budget_exceeded": budget_exceeded,
+            "unaccounted_attempts": unaccounted_attempts,
             "all_submitted_results_consumed": True,
             "dry_run": dry_run, "budget": budget,
             "elapsed_sec": round(time.perf_counter() - started, 1),
@@ -962,7 +1004,9 @@ def review_one(cfg: dict, row: dict) -> dict:
             "note": str(obj.get("note") or "")[:200],
             "review_model": cfg["model"],
             "prompt_tokens": r.get("prompt_tokens") or 0,
-            "completion_tokens": r.get("completion_tokens") or 0}
+            "completion_tokens": r.get("completion_tokens") or 0,
+            # C5：重试后成功时，失败尝试没有 usage；run_review 据此保守补账。
+            "failed_attempts": int(r.get("failed_attempts") or 0)}
 
 
 def run_review(cfg, conn, *, limit: int = 0, budget: float = 10.0,
@@ -979,6 +1023,7 @@ def run_review(cfg, conn, *, limit: int = 0, budget: float = 10.0,
     failed_path = failed_path or (Path(config.BUILD_DIR) / "review_failed.jsonl")
     failed_path.parent.mkdir(parents=True, exist_ok=True)
     done, failed, in_total, out_total = 0, [], 0, 0
+    unaccounted_attempts = 0
     started = time.perf_counter()
 
     def _worker(row):
@@ -1013,12 +1058,20 @@ def run_review(cfg, conn, *, limit: int = 0, budget: float = 10.0,
                 if exc is not None:
                     # 解析失败/非法 verdict 的调用照样计费（R6-3）：不带账 = --budget 假封顶
                     usage = getattr(exc, "usage", None) or {}
-                    in_total += int(usage.get("prompt_tokens") or 0)
-                    out_total += int(usage.get("completion_tokens") or 0)
-                    if usage and budget:
-                        cost = (in_total * cfg["price"][0] + out_total * cfg["price"][1]) / 1e6
-                        if cost > budget:
-                            budget_exceeded = True
+                    if usage:
+                        in_total += int(usage.get("prompt_tokens") or 0)
+                        out_total += int(usage.get("completion_tokens") or 0)
+                    else:
+                        # C5：chat() 重试耗尽的异常不带 usage，只有 attempts —— 保守补账。
+                        n_try = int(getattr(exc, "attempts", 0) or 0)
+                        add_in, add_out = _charge_unaccounted(
+                            n_try, in_total=in_total, out_total=out_total, calls=done)
+                        unaccounted_attempts += n_try
+                        in_total += add_in
+                        out_total += add_out
+                    cost = (in_total * cfg["price"][0] + out_total * cfg["price"][1]) / 1e6
+                    if budget and cost > budget:
+                        budget_exceeded = True
                     failed.append({"qid": row["qid"],
                                    "err": f"{type(exc).__name__}: {str(exc)[:160]}",
                                    "at": datetime.now().strftime(NOW_FMT)})
@@ -1037,6 +1090,13 @@ def run_review(cfg, conn, *, limit: int = 0, budget: float = 10.0,
                 done += 1
                 in_total += res["prompt_tokens"]
                 out_total += res["completion_tokens"]
+                n_try = int(res.get("failed_attempts") or 0)
+                if n_try:
+                    add_in, add_out = _charge_unaccounted(
+                        n_try, in_total=in_total, out_total=out_total, calls=done)
+                    unaccounted_attempts += n_try
+                    in_total += add_in
+                    out_total += add_out
                 cost = (in_total * cfg["price"][0] + out_total * cfg["price"][1]) / 1e6
                 if budget and cost > budget:
                     budget_exceeded = True
@@ -1051,6 +1111,7 @@ def run_review(cfg, conn, *, limit: int = 0, budget: float = 10.0,
             "est_cost_yuan": round((in_total * cfg["price"][0]
                                     + out_total * cfg["price"][1]) / 1e6, 4),
             "submitted": submitted, "budget_exceeded": budget_exceeded,
+            "unaccounted_attempts": unaccounted_attempts,
             "all_submitted_results_consumed": True,
             "elapsed_sec": round(time.perf_counter() - started, 1),
             "failed_log": str(failed_path) if failed else None}
@@ -1402,7 +1463,10 @@ def main(argv=None) -> int:
                     help="只打指定 qid 清单（每行一个；样本集回归用）")
     ap.add_argument("--include-code-fragments", action="store_true",
                     help="诊断用：不跳过代码行/代码碎片（默认跳过，防碎片进正常标注）")
-    ap.add_argument("--budget", type=float, default=10.0, help="预算封顶 ¥（超了自动停，docs/15 §3.5）")
+    ap.add_argument("--budget", type=float, default=None,
+                    help="预算封顶 ¥（超了自动停，docs/15 §3.5）。缺省=不设上限；"
+                         "远程端点必须显式给（require_remote_budget 会拒跑，"
+                         "避免默认 10 元在未确认费用时静默生效）")
     ap.add_argument("--sample", type=int, default=0, help="从 staging 随机抽 N 条打印（人工抽查）")
     ap.add_argument("--merge", action="store_true", help="G6 复核 + merge 进 questions")
     ap.add_argument("--strict-quality", action="store_true",
@@ -1454,7 +1518,8 @@ def main(argv=None) -> int:
     if args.limit < 0:
         ap.error("--limit 必须大于等于 0（0 表示不限制）")
     # P1：argparse 的 type=float 接受 nan/inf；NaN 会让 `cost > budget` 恒为 False。
-    if not math.isfinite(args.budget) or args.budget < 0:
+    # None（缺省）表示不设上限：本地回环不产生费用；远程端点由 require_remote_budget 拒跑。
+    if args.budget is not None and (not math.isfinite(args.budget) or args.budget < 0):
         ap.error("--budget 必须是有限的非负数（0 表示不限制）")
 
     if args.provider:
@@ -1475,6 +1540,15 @@ def main(argv=None) -> int:
         or (args.manual_import and args.manual_dry_run) or args.dry_run
     )
     needs_write = write_action or not read_action
+
+    # 封闭词表 fail-closed（2026-12-10 评审 S3）：写 staging / merge 的路径一旦拿到空词表，
+    # labelspec 的"词表外归一"整段跳过，模型任意 topic 落库而 G6 只查非空——静默失效。
+    if needs_write and not topic_vocab():
+        print(json.dumps({"ok": False, "err": "封闭词表不可用（meta/topic_rules.yaml 缺失/损坏，"
+                                              "或 PyYAML 不可用）：词表外校验会静默失效，"
+                                              "拒绝打标/复核/合并；先修复词表再跑"},
+                         ensure_ascii=False, indent=1))
+        return 2
 
     lock = None
     if needs_write:
@@ -1549,7 +1623,11 @@ def main(argv=None) -> int:
             g = eval_golden(conn)
             return 0 if g["state"] != "FAIL" else 1
         if args.review:
-            out = run_review(cfg, conn, limit=args.limit, budget=args.budget)
+            try:
+                out = run_review(cfg, conn, limit=args.limit, budget=args.budget)
+            except ConfigError as ex:
+                print(json.dumps({"fatal": str(ex)}, ensure_ascii=False, indent=1))
+                return 2
             print(json.dumps(out, ensure_ascii=False, indent=1))
             return 0
         if args.review_list:
@@ -1592,9 +1670,13 @@ def main(argv=None) -> int:
                 print(json.dumps({"ok": False, "error": "qids 文件为空"},
                                  ensure_ascii=False, indent=1))
                 return 2
-        out = run_batch(cfg, conn, limit=args.limit, budget=args.budget,
-                        dry_run=args.dry_run, qids=qids,
-                        skip_code=not args.include_code_fragments)
+        try:
+            out = run_batch(cfg, conn, limit=args.limit, budget=args.budget,
+                            dry_run=args.dry_run, qids=qids,
+                            skip_code=not args.include_code_fragments)
+        except ConfigError as ex:
+            print(json.dumps({"fatal": str(ex)}, ensure_ascii=False, indent=1))
+            return 2
         print(json.dumps(out, ensure_ascii=False, indent=1))
         return 0
     finally:

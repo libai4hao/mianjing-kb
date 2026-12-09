@@ -1,10 +1,31 @@
 # 工程变更日志（CHANGELOG）
 
-> 状态：现行 · 最后更新：2026-12-06 · 适用版本：v2-R3
+> 状态：现行 · 最后更新：2026-12-10 · 适用版本：v2-R3
 >
 > 只记**工程变更**（代码、门禁、依赖、文档结构），不记数据快照——题数、库大小会随重建漂移，
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
+
+## 2026-12-10
+
+- **全项目方案 + 代码评审第 1 批修复**（评审全文见 `docs/64`，待办台账 T45）：
+  - **门禁口径**：`verify_ledger` 新增 `ENFORCED_GATES`（与 `refresh.REQUIRED_GATES` 同源，测试断言一致）与
+    `blocking_gates()`——强制硬门（G1–G5、G8）的 **FAIL 与 SKIP** 都决定 `verdict`/退出码（此前 SKIP 报 PASS）；
+    报告新增 `blocking` / `hard_skip` 字段。G6/G6b 不拦切换，其 SKIP 仍是正常态。
+  - **封闭词表 fail-closed**：`kb/vocab.py` 新增 `require_topic_vocab()`；`batch_label` 写路径空词表拒跑（退出码 2）；
+    G6 词表不可用 → FAIL（`vocab_unavailable`），不再退回 questions 分布给 PASS/WARN。
+  - **`extract` 写前热备份**：写锁内首次写前 `db.backup_db()`，备份路径进 JSON 输出（`"backup"`），新增 `--no-backup`。
+  - **`--allow-empty-overwrite` 不再隐式放行状态损失**：0 题覆盖只删题行，补答溯源/治理字段/`label_facts` 仍需 `--allow-state-loss`。
+  - **审计退出码**：`canonical_audit` 按 `pairs_member_below_anchor` 返回 0/1（此前恒 0）。
+  - **子进程编码**：`rehearse_migrate`、`verify_ledger._collect_tests` 补 `encoding="utf-8", errors="replace"`；
+    测试里 `cmd mklink` 同步，消掉 3 条 `PytestUnhandledThreadExceptionWarning`。
+  - **占位符路径拒开**：`db.connect()` 遇到含 `<`/`>` 的库路径直接 `RuntimeError`（不 mkdir、不建空库、不跑迁移）。
+  - **LLM 出口与预算**：回环端点改走无代理 opener（`_OPENER_NOPROXY`）；`chat()` 成功返回带 `failed_attempts`、
+    重试耗尽的异常带 `attempts`，`batch_label` 按本轮平均用量（或保守常量）补账并输出 `unaccounted_attempts`；
+    `--budget` 默认改 `None`（远程端点由 `require_remote_budget` 拒跑），两处批量入口的 `ConfigError` 改为干净 JSON。
+  - **CI 与基线护栏**：`ci.yml` 增加 `python -m mianjing_kb.doc_audit`；`chunk_regress --make` 必须配 `--force`；
+    新增基线完整性测试（`docs.txt` ↔ `baseline.json` 对齐、每篇带 `md_hash` 与单调计量键）。
+  - 新增/改写回归用例 20 条；口径同步 `docs/32` §2、`docs/15` §2、`README.md`。
 
 ## 2026-12-06
 

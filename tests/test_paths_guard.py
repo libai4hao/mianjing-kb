@@ -11,8 +11,9 @@ from mianjing_kb.kb import mdmap, paths
 
 def _make_dir_link(link, target) -> bool:
     if os.name == "nt":
+        # encoding 必给：cmd 输出是 cp936，不给会在读线程抛 UnicodeDecodeError（C7 同类）。
         r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
         return r.returncode == 0
     try:
         os.symlink(target, link, target_is_directory=True)
@@ -23,7 +24,8 @@ def _make_dir_link(link, target) -> bool:
 
 def _drop_dir_link(link) -> None:
     if os.name == "nt":
-        subprocess.run(["cmd", "/c", "rmdir", str(link)], capture_output=True, text=True)
+        subprocess.run(["cmd", "/c", "rmdir", str(link)], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
     else:
         os.unlink(link)
 

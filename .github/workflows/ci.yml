@@ -69,5 +69,8 @@ jobs:
       - name: 隐私门禁（已跟踪文件）
         run: python -m mianjing_kb.privacy_scan
 
+      - name: 文档一致性门禁（G7：docs ↔ 代码）
+        run: python -m mianjing_kb.doc_audit
+
       - name: 端到端 demo（合成语料，不碰生产库）
         run: python -m mianjing_kb.demo --work "${{ runner.temp }}\kb-demo"

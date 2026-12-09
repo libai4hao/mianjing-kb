@@ -349,11 +349,15 @@ def test_g6_extended_dims_coverage_and_validation(mini_env):
 
 
 def test_g6_first_batch_no_drift_warn(mini_env, monkeypatch):
-    """F8/bug1：首批打标（questions 现有 topic 全空=无基线）不得因 drift 误报 WARN。
+    """F8/bug1：首批打标（questions 现有 topic 全空=无基线）不得因 drift 误报。
 
     原实现 drift 基线=questions 现有非空 topic，首批打标前必空 → 所有 topic 都算
     "新主题" → drift=1.0 必 WARN。无基线时漂移指标无意义，应跳过并留痕。
     批次三 R2 后该分支仅在词表不可用（topic_vocab 空）时可达——monkeypatch 模拟。
+
+    2026-12-10 评审 S3 收紧：词表不可用时 G6 不能再给 PASS（词表外校验整段失效，
+    drift 退回 questions 分布无判别力），改为 FAIL + `vocab_unavailable`；F8 的
+    "首批不误报 drift" 仍然成立（ratio=0.0、baseline=none(首批)）。
     """
     monkeypatch.setattr(vl, "topic_vocab", lambda: ())
     kb = mini_env["kb"]
@@ -365,7 +369,8 @@ def test_g6_first_batch_no_drift_warn(mini_env, monkeypatch):
                "(1,'JVM','八股',3,'[\"类加载\"]','p','m',0,1,1,'now')")
     kb.commit()
     g = vl.g6_label(kb)
-    assert g["state"] == "PASS"
+    assert g["state"] == "FAIL"
+    assert any(f.get("kind") == "vocab_unavailable" for f in g["fails"])
     assert g["detail"]["new_topic_ratio"] == 0.0
     assert g["detail"].get("drift_baseline") == "none(首批)"
 
@@ -754,3 +759,44 @@ def test_g1_duplicate_of_self_and_cycle_are_rejected(mini_env):
                         {rel_a: "duplicate_of", rel_b: "duplicate_of"}, cyc)
     assert g2["state"] == "FAIL"
     assert sum(1 for f in g2["fails"] if "循环" in f.get("suggest", "")) == 2
+
+
+# ---------------- 2026-12-10 评审：强制硬门 SKIP 阻断（S2） ----------------
+
+def test_enforced_gates_match_refresh_required_gates():
+    """两处门禁清单必须同源，否则 verify 报 PASS 而 refresh 拒切换。"""
+    from mianjing_kb import refresh
+    assert set(vl.ENFORCED_GATES) == set(refresh.REQUIRED_GATES)
+
+
+def test_blocking_gates_counts_skip_only_for_enforced():
+    gates = [
+        {"id": "G8", "level": "硬", "state": "SKIP"},
+        {"id": "G6", "level": "硬", "state": "SKIP"},   # 不拦切换，SKIP 是文档化正常态
+        {"id": "G4", "level": "硬", "state": "WARN"},   # 未建向量表，放行
+        {"id": "G1", "level": "硬", "state": "PASS"},
+    ]
+    assert [g["id"] for g in vl.blocking_gates(gates)] == ["G8"]
+
+
+def test_write_report_verdict_fail_on_enforced_skip(tmp_path):
+    gates = [{"id": "G8", "name": "单身份", "level": "硬", "state": "SKIP",
+              "fails": [], "detail": {}, "sql": ""}]
+    js, md = vl.write_report(tmp_path, gates, 0.1, {"kb": {}, "out": {}})
+    summary = json.loads(js.read_text(encoding="utf-8"))["summary"]
+    assert summary["verdict"] == "FAIL" and summary["blocking"] == ["G8"]
+    assert summary["hard_skip"] == ["G8"]
+    assert "SKIP" in md.read_text(encoding="utf-8")
+
+
+def test_g6_fails_when_vocab_unavailable(mini_env, monkeypatch):
+    """词表为空 = 词表外校验失效，G6 不得给 PASS/WARN 放行 merge（S3）。"""
+    kb = mini_env["kb"]
+    kb.execute("INSERT INTO labels_staging (qid, topic, qtype, difficulty, tags, provider, "
+               "model, redacted, latency_ms, tokens, labeled_at) VALUES "
+               "(1,'Redis','八股',3,'[]','p','m',0,1,1,'now')")
+    kb.commit()
+    monkeypatch.setattr(vl, "topic_vocab", lambda: ())
+    g = vl.g6_label(kb)
+    assert g["state"] == "FAIL"
+    assert any(f.get("kind") == "vocab_unavailable" for f in g["fails"])

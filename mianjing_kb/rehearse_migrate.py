@@ -128,7 +128,11 @@ def rehearse(src: Path, work: Path, *, keep: bool = False, run_plan: bool = True
                         "KB_CORPUS_ROOT": str(config.CORPUS_ROOT)})
             proc = subprocess.run(
                 [sys.executable, "-m", "mianjing_kb.extract", "--db", str(dry), "--plan"],
-                cwd=str(REPO), env=env, capture_output=True, text=True, timeout=600)
+                cwd=str(REPO), env=env, capture_output=True, text=True,
+                # 2026-12-10 评审 C7：子进程入口会把 stdout 重配成 UTF-8（kb/stdio.py），
+                # 父进程不给 encoding 就按本机 locale（cp936/cp1252）解码，非 ASCII 输出直接
+                # UnicodeDecodeError，再被下面的 except Exception 吞成"迁移失败"。
+                encoding="utf-8", errors="replace", timeout=600)
             plan = {"exit": proc.returncode,
                     "stdout": proc.stdout.strip()[-2000:],
                     "stderr": proc.stderr.strip()[-1000:],

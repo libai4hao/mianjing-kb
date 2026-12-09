@@ -271,7 +271,10 @@ def main(argv=None) -> int:
     if args.md:
         Path(args.md).write_text(render_md(data), encoding="utf-8")
     print(text)
-    return 0
+    # 2026-12-10 评审 C6：星形不变量被破坏（成员未直连代表题 = 自动并簇传递误合）必须让
+    # 脚本/CI 停下；旧实现恒返回 0，报告里写 FAIL 也没人拦。
+    anchor_below = data.get("pairs_member_below_anchor", data.get("pairs_ge_jac_cross_cluster", 0))
+    return 0 if anchor_below == 0 else 1
 
 
 if __name__ == "__main__":

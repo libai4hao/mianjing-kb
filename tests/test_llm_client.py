@@ -33,12 +33,70 @@ def test_redirect_handler_never_follows():
 
 
 def test_post_reports_refused_redirect_without_leaking_key(monkeypatch):
-    monkeypatch.setattr(lc, "_OPENER", _FakeRedirectingOpener())
+    # 回环 base 走无代理 opener（2026-12-10 评审 C4），所以这里要替换的是 _OPENER_NOPROXY
+    monkeypatch.setattr(lc, "_OPENER_NOPROXY", _FakeRedirectingOpener())
     cfg = {"base": "http://127.0.0.1:11434/v1", "key": "sk-secret-123", "timeout": 5.0}
     st, body = lc._post(cfg, {"model": "m"})
     assert st == 302
     assert "重定向被拒绝" in body["error"]
     assert "sk-secret-123" not in body["error"]
+
+
+# ---------------- 2026-12-10 评审 C4：回环端点禁用代理 ----------------
+
+class _RecordingOpener:
+    def __init__(self, tag, used):
+        self.tag, self.used = tag, used
+
+    def open(self, req, timeout=0):
+        self.used.append(self.tag)
+        raise urllib.error.URLError("不真连")
+
+
+def test_local_endpoint_bypasses_proxy(monkeypatch):
+    """回环端点不脱敏、不要求外发授权；若走代理，题库原文会整包发给代理服务器。"""
+    used = []
+    monkeypatch.setattr(lc, "_OPENER", _RecordingOpener("proxy", used))
+    monkeypatch.setattr(lc, "_OPENER_NOPROXY", _RecordingOpener("noproxy", used))
+    st, _ = lc._post({"base": "http://127.0.0.1:11434/v1", "key": "", "timeout": 1.0},
+                     {"model": "m"})
+    assert st == 0 and used == ["noproxy"]
+    used.clear()
+    lc._post({"base": "https://api.example.com/v1", "key": "", "timeout": 1.0,
+              "allow_content_upload": True}, {"model": "m"})
+    assert used == ["proxy"]          # 远程端点保持原行为（可能确实需要代理出网）
+
+
+# ---------------- 2026-12-10 评审 C5：失败尝试记账 ----------------
+
+def _local_cfg():
+    return {"base": "http://127.0.0.1:11434/v1", "key": "", "timeout": 1.0,
+            "model": "m", "provider": "local"}
+
+
+def test_chat_reports_failed_attempts_on_success(monkeypatch):
+    calls = {"n": 0}
+
+    def fake_post(cfg, payload):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            return 503, {"error": "busy"}
+        return 200, {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                     "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
+
+    monkeypatch.setattr(lc, "_post", fake_post)
+    monkeypatch.setattr(lc, "_rate_wait", lambda cfg: None)
+    out = chat(_local_cfg(), "s", "u", retries=3, sleep=0)
+    assert out["failed_attempts"] == 2 and out["tokens"] == 15
+
+
+def test_chat_error_carries_attempts(monkeypatch):
+    monkeypatch.setattr(lc, "_post", lambda cfg, payload: (503, {"error": "busy"}))
+    monkeypatch.setattr(lc, "_rate_wait", lambda cfg: None)
+    with pytest.raises(RuntimeError) as ei:
+        chat(_local_cfg(), "s", "u", retries=3, sleep=0)
+    assert ei.value.attempts == 3
+    assert not hasattr(ei.value, "usage")      # 无 usage：调用方必须按 attempts 保守补账
 
 
 def test_config_online_requires_key_with_guidance():
@@ -815,7 +873,8 @@ def test_post_response_byte_cap(monkeypatch):
             return False
 
     big = b"x" * (lc.MAX_RESPONSE_BYTES + 1024)
-    monkeypatch.setattr(lc._OPENER, "open", lambda *a, **k: FakeResp(big))
+    # 回环 base 走无代理 opener（2026-12-10 评审 C4）
+    monkeypatch.setattr(lc._OPENER_NOPROXY, "open", lambda *a, **k: FakeResp(big))
     cfg = {"base": "http://localhost:11434/v1", "key": "", "timeout": 5,
            "allow_content_upload": True}
     st, resp = lc._post(cfg, {})

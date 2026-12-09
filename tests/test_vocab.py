@@ -58,3 +58,18 @@ def test_topic_vocab_structural_corruption_degrades(tmp_path, monkeypatch):
     topic_vocab.cache_clear()
     assert topic_vocab() == ()
     topic_vocab.cache_clear()
+
+
+def test_require_topic_vocab_fail_closed(tmp_path, monkeypatch):
+    """2026-12-10 评审 S3：写标签的入口必须 fail-closed，空词表不许降级成自由文本。"""
+    from mianjing_kb.kb.vocab import require_topic_vocab
+    monkeypatch.setattr(config, "TOPIC_RULES_FILE", tmp_path / "nope.yaml")
+    topic_vocab.cache_clear()
+    with pytest.raises(RuntimeError, match="封闭词表不可用"):
+        require_topic_vocab()
+    topic_vocab.cache_clear()
+
+
+def test_require_topic_vocab_returns_vocab(vocab_yaml):
+    from mianjing_kb.kb.vocab import require_topic_vocab
+    assert require_topic_vocab() == topic_vocab()

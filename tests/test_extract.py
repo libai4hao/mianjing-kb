@@ -1130,7 +1130,8 @@ def test_main_reports_recomputable_state_reset_without_override(tmp_env, monkeyp
         (h, "different-reset-hash")).fetchone()[0] == 1
 
 
-def test_allow_empty_overwrite_authorizes_state_loss(tmp_env, capsys):
+def test_allow_empty_overwrite_no_longer_authorizes_state_loss(tmp_env, capsys):
+    """2026-12-10 评审 C2：0 题覆盖只放行"删题行"；补答溯源/治理字段仍需 --allow-state-loss。"""
     corpus, conn = tmp_env
     h, p = _seed_doc(conn, corpus, "empty-loss.md", MD_A)
     assert extract.main(["--db", str(config.DB_PATH)]) == 0
@@ -1141,9 +1142,35 @@ def test_allow_empty_overwrite_authorizes_state_loss(tmp_env, capsys):
 
     assert extract.main(["--db", str(config.DB_PATH)]) == 0
     assert json.loads(capsys.readouterr().out)["empty_preserved"] == 1
-    assert extract.main(["--db", str(config.DB_PATH), "--allow-empty-overwrite"]) == 0
+    before = conn.execute("SELECT COUNT(*) FROM questions WHERE doc_hash=?",
+                          (h,)).fetchone()[0]
+    assert before >= 1
+    # 只加 --allow-empty-overwrite：状态保护拦下（n_err>0 → 退出码 1），旧题保留
+    assert extract.main(["--db", str(config.DB_PATH), "--allow-empty-overwrite"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["state_loss_blocked"] == 1
+    assert conn.execute("SELECT COUNT(*) FROM questions WHERE doc_hash=?",
+                        (h,)).fetchone()[0] == before
+    # 显式授权状态损失后才真正清空
+    assert extract.main(["--db", str(config.DB_PATH), "--allow-empty-overwrite",
+                         "--allow-state-loss"]) == 0
     capsys.readouterr()
     assert conn.execute("SELECT COUNT(*) FROM questions WHERE doc_hash=?", (h,)).fetchone()[0] == 0
+
+
+def test_write_run_backs_up_before_rewriting(tmp_env, capsys):
+    """2026-12-10 评审 C1：写库前必须热备份（含 WAL），路径进 JSON 输出。"""
+    corpus, conn = tmp_env
+    _seed_doc(conn, corpus, "backup.md", MD_A)
+    capsys.readouterr()
+    assert extract.main(["--db", str(config.DB_PATH)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    backup = Path(out["backup"])
+    assert backup.exists() and backup.parent.name == "backups"
+    # --no-backup 显式豁免
+    capsys.readouterr()
+    assert extract.main(["--db", str(config.DB_PATH), "--no-backup"]) == 0
+    assert json.loads(capsys.readouterr().out)["backup"] is None
 
 
 def test_plan_ignores_answered_at_without_provenance(tmp_env, capsys):

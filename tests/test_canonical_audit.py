@@ -100,3 +100,14 @@ def test_within_stats_respects_pair_budget():
     qs = [_q(JVM, f"h{i}") for i in range(60)]
     with pytest.raises(SystemExit, match="簇内对数超过上限"):
         ca.audit_questions(qs, max_pairs=100)
+
+
+def test_main_exit_code_follows_star_violation(monkeypatch, capsys):
+    """2026-12-10 评审 C6：星形不变量被破坏必须非 0 退出，旧实现恒返回 0。"""
+    ok = {"db": "x.db", "pairs_member_below_anchor": 0, "pairs_ge_jac_cross_cluster": 0}
+    monkeypatch.setattr(ca, "audit_db", lambda *a, **k: dict(ok))
+    assert ca.main(["--db", "x.db"]) == 0
+    capsys.readouterr()
+    monkeypatch.setattr(ca, "audit_db",
+                        lambda *a, **k: dict(ok, pairs_member_below_anchor=1))
+    assert ca.main(["--db", "x.db"]) == 1

@@ -61,6 +61,14 @@ def connect(db_path: Path | str | None = None, *, create: bool = True,
     参数写错就会悄悄生成一个空文件，直到"表不存在"才暴露。
     """
     path = Path(db_path or config.DB_PATH)
+    # 2026-12-10 评审 C8：未设 KB_CORPUS_ROOT 时 config 保留占位默认（导入期不能炸，
+    # CI 的"包可导入"就依赖这点），DB_PATH 于是变成相对路径 `<CORPUS_ROOT>/…/kb.sqlite`。
+    # 旧实现在这里 create=True → mkdir + 跑全部迁移，在 cwd 下建出空库并报"成功"，
+    # 与 README"未设时工具直接报路径不存在（快速失败）"相反。占位符一律拒开。
+    if "<" in str(path) or ">" in str(path):
+        raise RuntimeError(
+            f"数据库路径仍是占位符字面量 {str(path)!r}："
+            "请先设置 KB_CORPUS_ROOT / KB_BUILD_DIR / KB_DB 为真实绝对路径（见 README 环境变量表）")
     if not path.exists() and not create:
         raise FileNotFoundError(f"数据库不存在：{path}")
     if readonly:

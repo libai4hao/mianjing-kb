@@ -256,3 +256,45 @@ def test_make_refuses_structure_loss_baseline(tmp_path, monkeypatch, capsys):
     rc = cr.main(["--docs", str(docs), "--baseline", str(baseline), "--make"])
     assert rc == 2 and not baseline.exists()
     assert "structure_loss" in capsys.readouterr().err
+
+
+# ---------------- 2026-12-10 评审：--make 必须 --force（S1） ----------------
+
+def _clean_result():
+    return {"docs": 1, "missing": 0, "structure_loss": 0,
+            "total": {"questions": 2, "empty_answers": 0, "weak_questions": 0, "probe": 0,
+                      "answer_head_dropped": 0, "a_bleed": 0,
+                      "prod_questions": 2, "prod_empty_answers": 0,
+                      "prod_weak_questions": 0, "prod_probe": 0,
+                      "prod_answer_head_dropped": 0, "prod_a_bleed": 0},
+            "per_doc": {"h1": {"questions": 2, "md_hash": "abc"}}}
+
+
+def test_make_requires_force(tmp_path, monkeypatch, capsys):
+    """基线是回归门禁唯一事实：不给 --force 不许覆盖（防"改完顺手 --make"变绿）。"""
+    docs = tmp_path / "docs.txt"
+    docs.write_text("h1\n", encoding="utf-8")
+    baseline = tmp_path / "base.json"
+    monkeypatch.setattr(cr, "run", lambda *a, **k: _clean_result())
+    rc = cr.main(["--docs", str(docs), "--baseline", str(baseline), "--make"])
+    assert rc == 2 and not baseline.exists()
+    assert "--force" in capsys.readouterr().err
+    rc = cr.main(["--docs", str(docs), "--baseline", str(baseline), "--make", "--force"])
+    assert rc == 0 and baseline.exists()
+
+
+def test_repo_baseline_matches_docs_list():
+    """清单与基线必须对齐且每篇带 md_hash；基线被改动要能被 pytest 抓到。"""
+    import json
+    from pathlib import Path
+    repo = Path(__file__).resolve().parents[1]
+    docs = [x.strip() for x in
+            (repo / "eval/chunk_regress/docs.txt").read_text(encoding="utf-8").splitlines()
+            if x.strip() and not x.startswith("#")]
+    base = json.loads((repo / "eval/chunk_regress/baseline.json").read_text(encoding="utf-8"))
+    assert base["docs"] == len(docs)
+    assert set(base["per_doc"]) == set(docs)
+    for h, v in base["per_doc"].items():
+        assert v.get("md_hash"), f"{h} 缺 md_hash（内容绑定失效）"
+        for k in cr.MONOTONIC_KEYS:
+            assert k in v, f"{h} 缺计量项 {k}"

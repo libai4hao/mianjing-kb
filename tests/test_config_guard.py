@@ -29,3 +29,13 @@ def test_explicit_placeholder_or_relative_root_fails_fast(monkeypatch):
             monkeypatch.setenv("KB_CORPUS_ROOT", saved)
     cfg = _reload()                          # 恢复后的模块必须立即可用
     assert cfg.CORPUS_ROOT is not None
+
+
+def test_connect_rejects_placeholder_db_path():
+    """2026-12-10 评审 C8：未设 KB_CORPUS_ROOT 时 DB_PATH 是相对占位路径，
+    写库工具不得在 cwd 下 mkdir + 建空库 + 跑迁移后报"成功"。"""
+    from mianjing_kb.kb import db as kbdb
+    with pytest.raises(RuntimeError, match="占位符"):
+        kbdb.connect("<CORPUS_ROOT>/21-面经数据库/build/kb.sqlite", create=True)
+    with pytest.raises(RuntimeError, match="占位符"):
+        kbdb.connect("<CORPUS_ROOT>/x/kb.sqlite", readonly=True)

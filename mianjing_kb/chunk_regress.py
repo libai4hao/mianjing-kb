@@ -276,7 +276,9 @@ def main(argv=None) -> int:
                     help="分层/重复对标注侧车（可选，缺失不拦门禁）")
     ap.add_argument("--db", default=str(config.DB_PATH))
     ap.add_argument("--corpus-root", default=str(config.CORPUS_ROOT))
-    ap.add_argument("--make", action="store_true", help="重建基线（有意改变行为后才用）")
+    ap.add_argument("--make", action="store_true", help="重建基线（有意改变行为后才用，需配 --force）")
+    ap.add_argument("--force", action="store_true",
+                    help="配合 --make：确认覆盖现有基线（防顺手重建把门禁变绿）")
     ap.add_argument("--check", action="store_true", help="对比基线（默认行为）")
     ap.add_argument("--json", action="store_true", help="输出 JSON")
     args = ap.parse_args(argv)
@@ -302,6 +304,12 @@ def main(argv=None) -> int:
             print(f"[fatal] {result['structure_loss']} 篇 structure_loss"
                   f"（原始 md 有题、生产链路 0 题）：{', '.join(lost)}；"
                   "拒绝生成基线，先修 text_of/chunker", file=sys.stderr)
+            return 2
+        # 2026-12-10 评审 S1：基线是切题回归门禁的唯一事实，--make 能自证重建，
+        # "改完 chunker 顺手 --make" 就把门禁变绿。写基线必须显式 --force。
+        if not args.force:
+            print("[fatal] --make 会覆盖现有基线：确认切题行为是有意改变后加 --force；"
+                  "只想对比请用 --check（不写基线）。", file=sys.stderr)
             return 2
         Path(args.baseline).parent.mkdir(parents=True, exist_ok=True)
         Path(args.baseline).write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n",

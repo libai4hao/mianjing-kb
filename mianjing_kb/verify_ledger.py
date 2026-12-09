@@ -54,6 +54,24 @@ SKIP_REASONS = ("no_text_layer", "garbled", "converted_only", "duplicate_of",
 # G6 的 OK 判定直接决定 merge 能否继续，等级必须是硬（"软→硬"字符串永远不会进 hard_fail）
 LEVEL_HARD = "硬"
 LEVEL_SOFT = "软"
+# 强制门禁：与 refresh.REQUIRED_GATES 同源（tests/test_verify_ledger.py 断言两者一致）。
+# 只有这 6 道的 FAIL/SKIP 决定 verdict 与退出码；G6/G6b 是硬门但不拦切换（docs/32 §2），
+# staging 空 → SKIP 是文档化的正常态，不能因此把 verdict 打成 FAIL。
+ENFORCED_GATES = ("G1", "G2", "G3", "G4", "G5", "G8")
+BLOCKING_STATES = ("FAIL", "SKIP")
+
+
+def blocking_gates(gates: list[dict]) -> list[dict]:
+    """决定 verdict/退出码的门禁：强制硬门的 FAIL **与 SKIP**。
+
+    SKIP = 关卡根本没跑成（检索库未建、题池为空……），按失败处理——与
+    refresh.check_gates 同口径（"SKIP 说明关卡根本没跑，按失败处理，不能当成通过"）。
+    旧实现只统计 FAIL，会把"没跑成的门"写成 verdict=PASS（2026-12-10 评审 S2）。
+    """
+    return [g for g in gates
+            if g["id"] in ENFORCED_GATES
+            and g.get("level") == LEVEL_HARD
+            and g.get("state") in BLOCKING_STATES]
 
 
 def norm_stem(stem: str) -> str:
@@ -661,6 +679,7 @@ def g6_label(kb_conn) -> dict:
     # 软指标：新 topic 占比。基线优先用封闭词表（批次三 R2，2026-11-19）——词表封闭后
     # drift 捕捉的是 prompt 锁失败（词表外主题漏网）；词表不可用退回 questions 现有分布。
     known = set(topic_vocab())
+    vocab_unavailable = not known
     if known:
         drift_baseline = "vocab"
     else:
@@ -689,6 +708,15 @@ def g6_label(kb_conn) -> dict:
         fails.append({"kind": "topic_drift", "new_topic_ratio": round(drift, 4),
                       "new_topics": sorted(new_topics)[:10],
                       "note": "新主题占比偏高——--sample 50 人工抽查后再 merge"})
+    if vocab_unavailable:
+        # 词表为空 = 词表外校验整段失效（labelspec `if vocab and ...`），此时 drift 只能退回
+        # questions 分布，判不出"模型写了词表外主题"。门禁不能在这种状态下给 PASS/WARN
+        # 放行 merge（2026-12-10 评审 S3）。
+        state = "FAIL"
+        fails.append({"kind": "vocab_unavailable",
+                      "note": "封闭词表不可用（meta/topic_rules.yaml 缺失/损坏或 PyYAML 不可用）："
+                              "词表外 topic 不会被归一，drift 退回 questions 分布无判别力；"
+                              "先修复词表再 merge"})
     return _gate("G6", "打标质量", LEVEL_HARD, state, fails,
                  {"staged": n, "ok_rate": round(ok_rate, 4),
                   "new_topic_ratio": round(drift, 4),
@@ -904,7 +932,10 @@ def _collect_tests(repo_root: Path) -> int:
     try:
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", "tests", "--collect-only", "-q"],
-            capture_output=True, text=True, cwd=str(repo_root), timeout=120)
+            capture_output=True, text=True, cwd=str(repo_root), timeout=120,
+            # 2026-12-10 评审 C7 同类：不给 encoding 时按本机 locale 解码，非 ASCII 输出
+            # 会抛 UnicodeDecodeError 并被下面的 except 吞成 -1（G7 静默失去用例数判据）。
+            encoding="utf-8", errors="replace")
         m = re.search(r"(\d+)\s+tests?\s+collected", proc.stdout)
         return int(m.group(1)) if m else -1
     except Exception:  # noqa: BLE001
@@ -946,11 +977,14 @@ def _db_identity(path: Path | str) -> dict:
 def write_report(build_dir: Path, gates: list[dict], elapsed: float,
                  identity: dict | None = None) -> tuple[Path, Path]:
     """verify_report.json / .md 落盘。identity 绑定数据库版本，供消费方拒绝过期报告。"""
-    hard_fail = [g for g in gates if g["level"] == "硬" and g["state"] == "FAIL"]
+    hard_fail = blocking_gates(gates)
+    hard_skip = [g["id"] for g in gates if g.get("state") == "SKIP"]
     summary = {
         "at": datetime.now().strftime(NOW_FMT),
         "elapsed_sec": round(elapsed, 1),
         "hard_fail": len(hard_fail),
+        "blocking": [g["id"] for g in hard_fail],
+        "hard_skip": hard_skip,
         "verdict": "FAIL" if hard_fail else "PASS",
         "gates": {g["id"]: g["state"] for g in gates},
         "db_identity": identity or {},
@@ -960,7 +994,9 @@ def write_report(build_dir: Path, gates: list[dict], elapsed: float,
                              ensure_ascii=False, indent=1), encoding="utf-8")
 
     lines = [f"# 核账门禁报告（{summary['at']}）", "",
-             f"- 结论：**{summary['verdict']}**（硬门禁 FAIL {len(hard_fail)} 道，耗时 {summary['elapsed_sec']}s）",
+             f"- 结论：**{summary['verdict']}**（强制硬门 FAIL/SKIP {len(hard_fail)} 道，耗时 {summary['elapsed_sec']}s）",
+             f"- 强制门禁：{'、'.join(ENFORCED_GATES)}（SKIP 按失败处理，与 refresh.check_gates 同口径）",
+             f"- 未跑成的门（SKIP）：{'、'.join(hard_skip) if hard_skip else '无'}",
              f"- 数据库指纹：`{json.dumps(summary['db_identity'], ensure_ascii=False)}`",
              "- 口径：G1-G5 刷新后必跑；G6/G6b 打标后；G7 pre-commit（--docs）", ""]
     for g in gates:
@@ -1064,11 +1100,12 @@ def main(argv=None) -> int:
     identity = {"kb": _db_identity(args.kb_db), "out": _db_identity(args.out_db)}
     js, md = write_report(build_dir, gates, time.perf_counter() - started, identity)
     plan = write_backfill_plan(build_dir, gates)
-    hard_fail = [g for g in gates if g["level"] == "硬" and g["state"] == "FAIL"]
+    hard_fail = blocking_gates(gates)
     print(json.dumps({
         "verdict": "FAIL" if hard_fail else "PASS",
         "gates": {g["id"]: g["state"] for g in gates},
         "hard_fail": [g["id"] for g in hard_fail],
+        "hard_skip": [g["id"] for g in gates if g["state"] == "SKIP"],
         "fails_total": sum(len(g["fails"]) for g in gates),
         "backfill_plan_rows": sum(len(g["fails"]) for g in gates if g["id"] in ("G1", "G2")),
         "out_json": str(js), "out_md": str(md), "out_plan": str(plan),

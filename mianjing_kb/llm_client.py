@@ -453,6 +453,13 @@ class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _OPENER = urllib.request.build_opener(_RefuseRedirect())
+# 2026-12-10 评审 C4：回环端点在 chat() 里既不脱敏也不要求 LLM_ALLOW_CONTENT_UPLOAD
+# （remote=False），而 build_opener 只换掉了重定向 handler，默认 ProxyHandler 仍在——
+# 本机或注册表一旦配了代理（HTTP_PROXY/HTTPS_PROXY/IE 代理），"本地端点"的请求体
+# （题库原文 + 相邻题上下文）会整包发给代理服务器，两道闸同时被绕过。
+# 回环端点显式禁用代理；远程端点保持原行为（用户可能确实需要代理出网）。
+_OPENER_NOPROXY = urllib.request.build_opener(_RefuseRedirect(),
+                                             urllib.request.ProxyHandler({}))
 
 
 # #46：provider 响应体字节上限——正常 chat 响应远小于此；超限按网络错误快速失败，
@@ -489,8 +496,9 @@ def _post(cfg: dict, payload: dict) -> tuple[int, dict]:
         headers={"Content-Type": "application/json",
                  **({"Authorization": f"Bearer {cfg['key']}"} if cfg["key"] else {})},
         method="POST")
+    opener = _OPENER_NOPROXY if is_local_endpoint(cfg["base"]) else _OPENER
     try:
-        with _OPENER.open(req, timeout=cfg["timeout"]) as resp:
+        with opener.open(req, timeout=cfg["timeout"]) as resp:
             return resp.status, json.loads(_read_capped(resp).decode("utf-8", "replace") or "{}")
     except urllib.error.HTTPError as e:
         if 300 <= e.code < 400:
@@ -574,7 +582,10 @@ def chat(cfg: dict, system: str, user: str, *, json_mode: bool = False,
         raise ConfigError(f"LLM_BASE 端口无法解析，当前: {cfg['base']!r}") from None
     sys_prompt = outbound_system
     last_err = ""
+    failed_attempts = 0
+    attempts_made = 0
     for attempt in range(1, retries + 1):
+        attempts_made = attempt
         if attempt > 1 and json_mode:
             sys_prompt = outbound_system + "\n只输出严格 JSON，不要任何其他文字、围栏或解释。"
         # /no_think 是 Ollama 专用控制标记；只有本次 JSON 调用且服务端支持时可省略。
@@ -614,7 +625,10 @@ def chat(cfg: dict, system: str, user: str, *, json_mode: bool = False,
             out = {"text": text, "latency_ms": latency,
                    "prompt_tokens": int(u.get("prompt_tokens") or 0),
                    "completion_tokens": int(u.get("completion_tokens") or 0),
-                   "tokens": int(u.get("prompt_tokens") or 0) + int(u.get("completion_tokens") or 0)}
+                   "tokens": int(u.get("prompt_tokens") or 0) + int(u.get("completion_tokens") or 0),
+                   # 2026-12-10 评审 C5：本次成功前的失败尝试（429/5xx/超时）没有 usage，
+                   # 但服务商可能已计费。调用方据此保守补账，否则 --budget 是假封顶。
+                   "failed_attempts": failed_attempts}
             if finish:
                 out["finish_reason"] = finish
             return out
@@ -622,9 +636,14 @@ def chat(cfg: dict, system: str, user: str, *, json_mode: bool = False,
             f"status={st} {str(resp.get('error') or resp)[:160]}", cfg)
         if st and st not in (429, 500, 502, 503, 504) and st != 0:
             break               # 4xx（鉴权/参数）重试无意义，快速失败
+        failed_attempts += 1
         if attempt < retries:   # 末次失败不再空等（随后就 raise）
             time.sleep(sleep * (2 ** (attempt - 1)) + random.uniform(0, sleep / 2))
-    raise RuntimeError(scrub_secret(f"LLM 调用重试 {retries} 次耗尽: {last_err}", cfg))
+    err = RuntimeError(scrub_secret(f"LLM 调用重试 {retries} 次耗尽: {last_err}", cfg))
+    # 实际发出的尝试数（含 4xx 快速失败的那一次）：batch_label 按本轮平均用量保守补账
+    # （#37 只覆盖了带 usage 的异常）。
+    err.attempts = attempts_made
+    raise err
 
 
 def chat_json(cfg: dict, system: str, user: str, **kw) -> dict:

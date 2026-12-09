@@ -757,15 +757,18 @@ def _run(args, wanted: set[str] | None = None) -> int:
             if not rows and old_n and not args.allow_empty_overwrite:
                 n_empty_preserved += 1
                 print(f"[warn] {p.name}: 本次 0 题但已有 {old_n} 条旧题，保留旧题不删除"
-                      f"（确认清空请加 --allow-empty-overwrite）", file=sys.stderr)
+                      f"（确认清空请加 --allow-empty-overwrite；该文档若有补答溯源/治理字段，"
+                      f"还需 --allow-state-loss）", file=sys.stderr)
                 continue
             loss_report: dict = {}
             conn.execute("SAVEPOINT extract_one")
             try:
                 n_reattached += store(
                     conn, doc_hash, rows,
-                    allow_state_loss=(args.allow_state_loss
-                                      or (not rows and args.allow_empty_overwrite)),
+                    # 2026-12-10 评审 C2：0 题覆盖只放行"删题行"；治理数据（补答溯源、
+                    # 治理字段、最后一份 label_facts）必须显式 --allow-state-loss 才放行。
+                    # 旧实现把 --allow-empty-overwrite 隐式当成状态损失授权。
+                    allow_state_loss=args.allow_state_loss,
                     loss_report=loss_report)
                 n_answer_lost += loss_report.get("provenance_count", 0)
                 md_rel, md_hash, text_source = _product_loc(conn, doc_hash, mapping)
@@ -853,6 +856,7 @@ def _run(args, wanted: set[str] | None = None) -> int:
         "label_reattached": n_reattached if not args.dry_run else 0,
         "label_facts_lost": n_lost,
         "dry_run": args.dry_run, "elapsed_sec": round(elapsed, 1),
+        "backup": getattr(args, "backup_path", None),
         "identity": {"md_mapped_sources": len(mapping.by_doc),
                      "orphan_md": len(mapping.orphans),
                      "ambiguous": mapping.report.get("ambiguous", 0),
@@ -886,7 +890,11 @@ def main(argv=None) -> int:
     ap.add_argument("--require-gate", action="store_true",
                     help="T30：无 gate 结论的文档也跳过（默认只跳过已知 review/fail）")
     ap.add_argument("--allow-empty-overwrite", action="store_true",
-                    help="允许 0 题结果覆盖已有旧题（默认保留旧题并告警）")
+                    help="允许 0 题结果覆盖已有旧题（默认保留旧题并告警）；"
+                         "只放行删题行，无法对齐的补答溯源/治理字段/标签事实仍需 --allow-state-loss")
+    ap.add_argument("--no-backup", action="store_true",
+                    help="跳过写前热备份（默认每次写库前 backup_db 一次；仅在磁盘紧张或"
+                         "已自行备份时使用）")
     ap.add_argument("--doc-list",
                     help="只处理清单里的 doc_hash（每行一个，# 开头为注释）；"
                          "用于定向补切，自动跳过孤儿清理与全量统计口径")
@@ -905,6 +913,12 @@ def main(argv=None) -> int:
     db_path = Path(args.db)
     try:
         with wlock.write_lock("kb", tool="extract", build_dir=db_path.parent, target=db_path):
+            if not args.no_backup and db_path.exists():
+                # 2026-12-10 评审 C1：store() 先 DELETE questions 再重写，且每 50 篇提交一次；
+                # 中断（Ctrl-C/断电/OOM/被 kill）会留下"一半新题一半旧题"的混合库。
+                # 其余写库工具（clean_qtext/qsalvage/migrate_norm/retire/purge/intake/
+                # batch_label）写前都调 backup_db，只有 extract 没有——这里补齐。
+                args.backup_path = str(db.backup_db(db_path))
             return _run(args, wanted)
     except wlock.LockHeld as ex:
         print(json.dumps({"verdict": "ABORT", "why": str(ex),

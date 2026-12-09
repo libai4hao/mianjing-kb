@@ -503,8 +503,10 @@ def test_junction_inside_corpus_is_not_walked(tmp_path, capsys):
     f = d / "a.pdf"
     f.write_bytes(b"junction target content")
     link = root / "02-JVM-link"
+    # encoding 必给：cmd 输出是 cp936，text=True 默认按 locale/utf-8 解码会在读线程抛
+    # UnicodeDecodeError（2026-12-10 评审 C7 同类，实测 3 条 PytestUnhandledThreadExceptionWarning）。
     r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(d)],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         pytest.skip(f"无法创建 junction: {r.stderr}")
     db_path = tmp_path / "kb.sqlite"

@@ -16,6 +16,24 @@ OTHER_TOPIC = "其他"          # 词表外兜底主题（label_one 落表前改
 LEGACY_MARKER = "未分类"      # 分类阶段的"无主题"标记，不是合法打标主题
 
 
+def require_topic_vocab() -> tuple[str, ...]:
+    """封闭词表必须非空，否则调用方必须 fail-closed。
+
+    `topic_vocab()` 对 yaml 缺失/损坏/PyYAML 不可用一律降级为空元组（分类等旁路可容忍），
+    但打标/复核/合并一旦拿到空词表，`labelspec.validate_label` 的"词表外归一"会整段跳过
+    （`if vocab and topic not in vocab`），模型任意字符串直接落 staging，而 G6 只查
+    topic 非空且 ≤40 字——封闭词表保证**静默失效**（2026-12-10 评审 S3）。
+    写标签的入口必须先调本函数：空表即拒跑，不许降级成自由文本。
+    """
+    vocab = topic_vocab()
+    if not vocab:
+        raise RuntimeError(
+            "封闭词表不可用（meta/topic_rules.yaml 缺失/损坏，或 PyYAML 不可用）："
+            "词表外校验会静默失效，模型任意 topic 都会落库；"
+            "先修复词表文件再跑打标/复核/合并")
+    return vocab
+
+
 @lru_cache(maxsize=1)
 def topic_vocab() -> tuple[str, ...]:
     try:
