@@ -395,3 +395,23 @@ def test_origin_replaced_by_symlink_is_refused(env, monkeypatch):
     assert rc == 1
     assert outside.read_bytes() == b"outside-sentinel"   # 外部目标未被删
     assert p.is_symlink()                                # 链接本身也未被跟随处理
+
+
+def test_rmdir_emptied_stops_at_link(tmp_path, monkeypatch):
+    """2026-12-10 评审 M18：上溯清理遇到 junction/软链必须停手，不 listdir/rmdir 链接目标。"""
+    from mianjing_kb.kb import paths as kbpaths
+    root = tmp_path / "src"
+    target = root / "sub"
+    target.mkdir(parents=True)
+    real = kbpaths.is_link
+    monkeypatch.setattr(kbpaths, "is_link", lambda p: Path(p) == target or real(p))
+    assert po._rmdir_emptied({target}, [root]) == 0
+    assert target.exists()                      # 链接守卫拦下，空目录也不删
+
+
+def test_rmdir_emptied_removes_plain_empty_dirs(tmp_path):
+    """普通空壳目录照旧清理（守卫不误伤）。含 root 本身——清空后一并收掉是既有行为。"""
+    root = tmp_path / "src"
+    (root / "a" / "b").mkdir(parents=True)
+    assert po._rmdir_emptied({root / "a" / "b"}, [root]) == 3
+    assert not (root / "a").exists() and not root.exists()

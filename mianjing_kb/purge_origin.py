@@ -55,6 +55,31 @@ def _resolved(p: Path) -> Path:
         return p.absolute()
 
 
+def _rmdir_emptied(emptied: set[Path], roots: list[Path]) -> int:
+    """只清本次删空的目录（向上收空壳）；遇到 junction/软链立即停手。
+
+    2026-12-10 评审 M18：旧实现只判"在 `--roots` 内 + 目录为空"，不查链接——
+    扫描后被换成 junction/软链的父目录会让 `listdir`/`rmdir` 作用在别处。
+    删除主链路的五重复验是完整的，缺口只在 rmdir 阶段。
+    """
+    removed = 0
+    for d in sorted(emptied, key=lambda x: len(x.parts), reverse=True):
+        cur = d
+        while cur != cur.parent and any(_within(cur, r) for r in roots):
+            if paths.is_link(cur):
+                break
+            try:
+                if not os.listdir(cur):        # 只清本次删空的目录，不碰原本就空的
+                    os.rmdir(cur)
+                    removed += 1
+                    cur = cur.parent
+                    continue
+            except OSError:
+                pass
+            break
+    return removed
+
+
 def _within(child: Path, parent: Path) -> bool:
     try:
         _resolved(child).relative_to(_resolved(parent))
@@ -352,19 +377,7 @@ def _main_locked(args) -> int:
             row("deleted", p, size, digest, keep)
 
     if args.rmdirs:
-        removed = 0
-        for d in sorted(emptied, key=lambda x: len(x.parts), reverse=True):
-            cur = d
-            while cur != cur.parent and any(_within(cur, r) for r in roots):
-                try:
-                    if not os.listdir(cur):        # 只清本次删空的目录，不碰原本就空的
-                        os.rmdir(cur)
-                        removed += 1
-                        cur = cur.parent
-                        continue
-                except OSError:
-                    pass
-                break
+        removed = _rmdir_emptied(emptied, roots)
         print(f"[rmdir] 清掉本次删空的目录 {removed} 个")
 
     conn.close()
