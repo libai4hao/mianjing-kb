@@ -6,6 +6,18 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-10（第 3 批 M8/M9 + 第 2 批 M14）
+
+- **M9 迁移体指纹**：`schema_version` 增 `checksum` 列（迁移函数源码 sha256 前 16 位）；`_apply_one` 落库时记录，
+  `_apply_migrations` 发现"体变了但版本号没升"直接 `RuntimeError`（老库不会重跑，代码与库会静默分叉）。
+  历史版本 checksum 留 NULL——回填当前指纹会给"未漂移"的假保证。
+- **M8 只在缺版本时进写锁**：`_apply_migrations` 先只读查 `schema_version`，已应用且指纹一致就跳过，
+  不再每次开库对 20 个迁移各抢一次 `BEGIN IMMEDIATE`（加剧"refresh 持锁期间 intake 拿不到锁"）。
+- **M14 失败题重试上限**：新增迁移 021 `llm_attempts(qid, phase, attempts, last_error, updated_at)`；
+  `run_batch` / `run_review` 失败记一次、成功清零；`--max-attempts`（默认 3，0=不限）达上限的题重跑不再提交，
+  返回 `skipped_attempts_exhausted`。口径：原建议放 `labels_staging` 列，但失败题成功前没有 staging 行，故用独立表。
+- 口径同步 `docs/33`（迁移 `001–021` + checksum）、`docs/22`（迁移范围）；新增 6 条回归用例。
+
 ## 2026-12-10（第 2 批续：M18 / M19）
 
 - **M18**：`purge --rmdirs` 的上溯清理抽成 `_rmdir_emptied(emptied, roots)`，每层先查 `paths.is_link()`，
