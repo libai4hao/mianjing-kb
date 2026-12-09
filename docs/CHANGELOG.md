@@ -6,6 +6,15 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-10（第 2 批续：M26 / M4）
+
+- **M26 G7 判据改锚点**：`verify_ledger.g7_docs` 改为委托 `doc_audit.check_repo()`（单一来源），问题以
+  `doc_audit:<kind>` 带进 G7；README 三个锚点判据保留（锚点存在时才生效）。口径同步 `docs/32` §2、`docs/15` §2。
+- **M4 `qsalvage` 同步 `label_facts`**：split 把事实行迁到新 `q_norm_hash`（刷新 `normalizer_version` /
+  `q_norm_sample`；目标 hash 已有事实行时保留目标、删旧孤儿并计数）；retire 在无其他题引用该内容键时清理孤儿。
+  返回 JSON 新增 `label_facts_moved` / `label_facts_conflict_dropped` / `label_facts_orphan_removed`。
+- 新增/改写 4 条回归用例。
+
 ## 2026-12-10（S4 拍板）
 
 - **S4 拍板落地**（`docs/64` §2）：G4 向量内容抽样**有意不做**（需重算向量、依赖 embedding 模型，
