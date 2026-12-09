@@ -1471,3 +1471,48 @@ def test_run_batch_charges_failed_attempts_on_success(mini_db, monkeypatch, tmp_
                        failed_path=tmp_path / "f.jsonl")
     assert out["unaccounted_attempts"] == 2 * out["labeled"]
     assert out["tokens"] > sum(seen)      # 补账后总量高于成功调用之和
+
+
+# ---------- 2026-12-10 评审 M14：失败题重试上限 ----------
+
+def test_failed_question_is_skipped_after_max_attempts(mini_db, monkeypatch, tmp_path):
+    """失败题达到上限后重跑不再提交（否则每轮把上一轮失败题整批重送、重新计费）。"""
+    def failing_label(cfg, q):
+        raise RuntimeError("LLM 调用重试 3 次耗尽")
+
+    fp = tmp_path / "f.jsonl"
+    out1 = bl.run_batch(CFG, mini_db, label_fn=failing_label, failed_path=fp)
+    assert out1["failed"] >= 1 and out1["skipped_attempts_exhausted"] == 0
+    n1 = mini_db.execute("SELECT COUNT(*) FROM llm_attempts WHERE phase='label'").fetchone()[0]
+    assert n1 == out1["failed"]
+    # 默认上限 3：再跑两次仍失败，第三次重跑时这些题不再进 todo
+    bl.run_batch(CFG, mini_db, label_fn=failing_label, failed_path=fp)
+    bl.run_batch(CFG, mini_db, label_fn=failing_label, failed_path=fp)
+    out4 = bl.run_batch(CFG, mini_db, label_fn=failing_label, failed_path=fp)
+    assert out4["todo"] == 0 and out4["failed"] == 0
+    assert out4["skipped_attempts_exhausted"] == n1
+    assert mini_db.execute("SELECT MAX(attempts) FROM llm_attempts").fetchone()[0] == 3
+
+
+def test_max_attempts_zero_disables_skip(mini_db, tmp_path):
+    def failing_label(cfg, q):
+        raise RuntimeError("boom")
+
+    fp = tmp_path / "f.jsonl"
+    for _ in range(3):
+        bl.run_batch(CFG, mini_db, label_fn=failing_label, failed_path=fp)
+    out = bl.run_batch(CFG, mini_db, label_fn=failing_label, failed_path=fp,
+                       max_attempts=0)
+    assert out["todo"] >= 1 and out["skipped_attempts_exhausted"] == 0
+
+
+def test_success_clears_attempt_counter(mini_db, monkeypatch, tmp_path):
+    def failing_label(cfg, q):
+        raise RuntimeError("boom")
+
+    fp = tmp_path / "f.jsonl"
+    bl.run_batch(CFG, mini_db, label_fn=failing_label, failed_path=fp, max_attempts=0)
+    assert mini_db.execute("SELECT COUNT(*) FROM llm_attempts").fetchone()[0] >= 1
+    monkeypatch.setattr(bl, "label_one", _fake_label())
+    bl.run_batch(CFG, mini_db, failed_path=fp, max_attempts=0)
+    assert mini_db.execute("SELECT COUNT(*) FROM llm_attempts").fetchone()[0] == 0

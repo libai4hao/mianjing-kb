@@ -550,6 +550,20 @@ def _ensure_gate_md_hash(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE gate_results ADD COLUMN md_hash TEXT")
 
 
+def _ensure_llm_attempts(conn: sqlite3.Connection) -> None:
+    """021：LLM 失败尝试计数（2026-12-10 评审 M14）。
+
+    失败题在成功前没有 labels_staging 行，所以计数不能放 staging（否则永远记不到失败）。
+    独立小表按 (qid, phase) 记次数：重跑时选题按上限跳过，避免每轮把上一轮全部失败题
+    重新提交并重新计费。phase = 'label' | 'review'。
+    """
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS llm_attempts ("
+        " qid INTEGER NOT NULL, phase TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,"
+        " last_error TEXT, updated_at TEXT,"
+        " PRIMARY KEY (qid, phase))")
+
+
 MIGRATIONS = [
     ("001_init", _init_schema),
     ("002_parent_dir", _ensure_parent_dir),
@@ -571,6 +585,7 @@ MIGRATIONS = [
     ("018_answer_state", _ensure_answer_state),
     ("019_answer_source", _ensure_answer_source),
     ("020_gate_md_hash", _ensure_gate_md_hash),
+    ("021_llm_attempts", _ensure_llm_attempts),
 ]
 
 
@@ -578,6 +593,28 @@ def _version_applied(conn: sqlite3.Connection, version: str) -> bool:
     return conn.execute(
         "SELECT 1 FROM schema_version WHERE version=? LIMIT 1", (version,)
     ).fetchone() is not None
+
+
+def _migration_checksum(fn) -> str:
+    """迁移体指纹（源码 sha256 前 16 位）——2026-12-10 评审 M9。
+
+    `schema_version` 只记版本号时，改了"重建视图"这类迁移体却忘了升版本号，老库永远
+    看不到新口径，代码与库静默分叉。指纹让"体变了但版本没升"在下次开库时直接报错。
+    取不到源码（lambda/C 扩展）时退化为限定名，至少能挡住改名。
+    """
+    import hashlib
+    import inspect
+    try:
+        src = inspect.getsource(fn)
+    except (OSError, TypeError):
+        src = getattr(fn, "__qualname__", repr(fn))
+    return hashlib.sha256(src.encode("utf-8")).hexdigest()[:16]
+
+
+def _stored_checksum(conn: sqlite3.Connection, version: str) -> str | None:
+    row = conn.execute("SELECT checksum FROM schema_version WHERE version=?",
+                       (version,)).fetchone()
+    return (row[0] if row else None) or None
 
 
 def _begin_immediate(conn: sqlite3.Connection, retries: int = BEGIN_RETRIES) -> None:
@@ -597,16 +634,34 @@ def _begin_immediate(conn: sqlite3.Connection, retries: int = BEGIN_RETRIES) -> 
             time.sleep(0.2 * (attempt + 1))
 
 
+def _ensure_schema_version(conn: sqlite3.Connection) -> None:
+    """保证 schema_version 存在且带 checksum 列（M9）。
+
+    `_apply_one` 会被测试/工具直接调用（自己建两列表的场景），所以补列不能只放在
+    `_apply_migrations` 里，否则那条路径 INSERT checksum 会 OperationalError。
+    """
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_version ("
+        " version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)")
+    if not _column_exists(conn, "schema_version", "checksum"):
+        # 老库/手工库补列；历史版本的 checksum 留 NULL（当时应用的是哪份迁移体已不可考，
+        # 回填当前源码指纹会给出"未漂移"的假保证）。
+        conn.execute("ALTER TABLE schema_version ADD COLUMN checksum TEXT")
+
+
 def _apply_one(conn: sqlite3.Connection, version: str, fn) -> str:
     """应用单个迁移：事务内二次校验版本 → 执行 → 记账 → 提交。返回 applied/already。"""
     _begin_immediate(conn)
     try:
+        _ensure_schema_version(conn)
         if _version_applied(conn, version):      # 锁内二次校验：别的进程可能刚跑完
             conn.commit()
             return "already"
         fn(conn)
-        conn.execute("INSERT INTO schema_version (version, applied_at) VALUES (?, ?)",
-                     (version, datetime.now().strftime(NOW_FMT)))
+        conn.execute("INSERT INTO schema_version (version, applied_at, checksum) "
+                     "VALUES (?, ?, ?)",
+                     (version, datetime.now().strftime(NOW_FMT),
+                      _migration_checksum(fn)))
         conn.commit()
         return "applied"
     except BaseException:
@@ -615,12 +670,20 @@ def _apply_one(conn: sqlite3.Connection, version: str, fn) -> str:
 
 
 def _apply_migrations(conn: sqlite3.Connection) -> None:
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS schema_version ("
-        " version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
-    )
+    _ensure_schema_version(conn)
     conn.commit()
+    applied = {r[0] for r in conn.execute("SELECT version FROM schema_version")}
     for version, fn in MIGRATIONS:
+        if version in applied:
+            # M8：已应用且指纹一致 → 不进写锁（旧实现每次开库都对 20 个迁移各抢一次
+            # BEGIN IMMEDIATE，加剧"refresh 持锁期间 intake 拿不到锁"）。
+            stored = _stored_checksum(conn, version)
+            if stored is not None and stored != _migration_checksum(fn):
+                raise RuntimeError(
+                    f"迁移 {version} 的迁移体已变更但版本号未升（库内指纹 {stored} != "
+                    f"当前 {_migration_checksum(fn)}）：老库不会重跑该迁移，代码与库会静默分叉；"
+                    "请新增一个版本号承载改动，不要原地改已发布迁移的函数体")
+            continue
         _apply_one(conn, version, fn)
     _validate_schema(conn)
 
@@ -637,6 +700,7 @@ REQUIRED = {
     "label_facts": ("q_norm_hash", "topic", "normalizer_version", "q_norm_sample",
                     "source", "labeled_at", "confidence"),
     "golden_labels": ("q_norm_hash",),
+    "llm_attempts": ("qid", "phase", "attempts"),
     "batches": ("batch_id", "state", "updated_at"),
     "document_events": ("doc_hash", "kind", "payload", "at"),
     "label_taxonomy": ("level1", "level2", "synonyms", "enabled", "sort"),

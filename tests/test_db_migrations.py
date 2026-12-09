@@ -360,3 +360,49 @@ def test_begin_immediate_refuses_to_commit_caller_transaction(tmp_path):
         "SELECT COUNT(*) FROM document_products WHERE doc_hash='pending-tx'"
     ).fetchone()[0] == 0
     conn.close()
+
+
+# ---------------- 2026-12-10 评审 M8/M9：迁移指纹 + 只在缺版本时进锁 ----------------
+
+def test_applied_migration_records_checksum(tmp_path):
+    """M9：新应用的迁移必须记指纹。"""
+    from mianjing_kb.kb import db as kbdb
+    conn = kbdb.connect(tmp_path / "kb.sqlite")
+    try:
+        row = conn.execute("SELECT checksum FROM schema_version WHERE version='001_init'"
+                           ).fetchone()
+        assert row and row[0] and len(row[0]) == 16
+    finally:
+        conn.close()
+
+
+def test_changed_migration_body_without_version_bump_is_rejected(tmp_path, monkeypatch):
+    """M9：改了已发布迁移的函数体却没升版本号 → 下次开库直接报错（不许静默分叉）。"""
+    from mianjing_kb.kb import db as kbdb
+    db_path = tmp_path / "kb.sqlite"
+    kbdb.connect(db_path).close()
+
+    def tampered(conn):                    # 同名不同体
+        conn.execute("CREATE TABLE IF NOT EXISTS _tamper_probe(x)")
+
+    monkeypatch.setattr(kbdb, "MIGRATIONS",
+                        [("001_init", tampered)] + list(kbdb.MIGRATIONS[1:]))
+    with pytest.raises(RuntimeError, match="迁移体已变更"):
+        kbdb.connect(db_path)
+
+
+def test_reopen_does_not_take_write_lock_for_applied_migrations(tmp_path, monkeypatch):
+    """M8：全部已应用时不再逐个 BEGIN IMMEDIATE。"""
+    from mianjing_kb.kb import db as kbdb
+    db_path = tmp_path / "kb.sqlite"
+    kbdb.connect(db_path).close()
+    calls = {"n": 0}
+    real = kbdb._begin_immediate
+
+    def counting(conn, retries=kbdb.BEGIN_RETRIES):
+        calls["n"] += 1
+        return real(conn, retries)
+
+    monkeypatch.setattr(kbdb, "_begin_immediate", counting)
+    kbdb.connect(db_path).close()
+    assert calls["n"] == 0

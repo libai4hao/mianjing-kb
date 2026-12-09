@@ -119,6 +119,32 @@ SYSTEM = build_system_prompt()
 _FALLBACK_TOKENS = (700, 200)
 
 
+MAX_LLM_ATTEMPTS = 3        # 失败题重试上限（0 = 不限，兼容旧行为）
+
+
+def record_attempt(conn, qid: int, phase: str, err: str = "") -> None:
+    """记一次失败尝试（2026-12-10 评审 M14）。调用方负责事务/提交。"""
+    conn.execute(
+        "INSERT INTO llm_attempts (qid, phase, attempts, last_error, updated_at) "
+        "VALUES (?, ?, 1, ?, ?) ON CONFLICT(qid, phase) DO UPDATE SET "
+        " attempts = attempts + 1, last_error = excluded.last_error,"
+        " updated_at = excluded.updated_at",
+        (int(qid), phase, str(err)[:160], datetime.now().strftime(NOW_FMT)))
+
+
+def clear_attempt(conn, qid: int, phase: str) -> None:
+    conn.execute("DELETE FROM llm_attempts WHERE qid=? AND phase=?", (int(qid), phase))
+
+
+def exhausted_qids(conn, phase: str, max_attempts: int) -> set[int]:
+    """已达失败上限的 qid：重跑时跳过，不再重新提交（否则每轮重新计费）。"""
+    if not max_attempts or max_attempts <= 0:
+        return set()
+    return {int(r[0]) for r in conn.execute(
+        "SELECT qid FROM llm_attempts WHERE phase=? AND attempts >= ?",
+        (phase, int(max_attempts)))}
+
+
 def _charge_unaccounted(attempts: int, *, in_total: int, out_total: int,
                         calls: int) -> tuple[int, int]:
     """无 usage 的尝试数 → 保守补记的 (in, out) tokens。attempts<=0 返回 (0, 0)。"""
@@ -433,7 +459,8 @@ def write_failed_csv(failed_path: Path) -> tuple[Path, int]:
 def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
               dry_run: bool = False, failed_path: Path | None = None,
               label_fn=None, qids: list[int] | None = None,
-              skip_code: bool = True) -> dict:
+              skip_code: bool = True,
+              max_attempts: int = MAX_LLM_ATTEMPTS) -> dict:
     """并发打标 → staging。resume：staging 已有 qid 跳过；budget：估算成本超限即停。
 
     `label_fn` 可替换单题打标实现（离线规则/手动印入的测试用）；缺省走 LLM。
@@ -447,7 +474,10 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
     skipped_code = stats.get("skipped_code", 0)
     skipped_rows = stats.get("skipped_code_rows") or []
     staged = {r[0] for r in conn.execute("SELECT qid FROM labels_staging").fetchall()}
-    todo = [q for q in targets if q["qid"] not in staged]
+    exhausted = exhausted_qids(conn, "label", max_attempts)
+    todo = [q for q in targets if q["qid"] not in staged and q["qid"] not in exhausted]
+    skipped_exhausted = len([q for q in targets
+                             if q["qid"] not in staged and q["qid"] in exhausted])
     failed_path = failed_path or (Path(config.BUILD_DIR) / "label_failed.jsonl")
     trace_path = failed_path.parent / "label_trace.jsonl"
     skipped_path = failed_path.parent / "label_skipped_code.jsonl"
@@ -520,6 +550,8 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
                                    "model": cfg["model"], "run_id": run_id,
                                    "at": datetime.now().strftime(NOW_FMT)})
                     if not dry_run:
+                        record_attempt(conn, q["qid"], "label", str(exc)[:160])
+                        conn.commit()
                         if failed_fh is None:
                             failed_fh = logs.enter_context(
                                 failed_path.open("a", encoding="utf-8"))
@@ -561,6 +593,8 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
                     }, ensure_ascii=False) + "\n")
                     trace_fh.flush()
                 done.append(row)
+                if not dry_run:
+                    clear_attempt(conn, row["qid"], "label")
                 tokens_total += row["tokens"]
                 in_total += row.get("prompt_tokens") or 0
                 out_total += row.get("completion_tokens") or 0
@@ -587,6 +621,8 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
                                if not dry_run else (None, 0))
     return {"run_id": run_id, "todo": len(todo), "labeled": len(done), "failed": len(failed),
             "skipped_code": skipped_code,
+            "skipped_attempts_exhausted": skipped_exhausted,
+            "max_attempts": max_attempts,
             "issues": issue_counts,
             "tokens": tokens_total,
             "est_cost_yuan": round((in_total * cfg["price"][0]
@@ -1024,7 +1060,8 @@ def review_one(cfg: dict, row: dict) -> dict:
 
 
 def run_review(cfg, conn, *, limit: int = 0, budget: float = 10.0,
-               failed_path: Path | None = None) -> dict:
+               failed_path: Path | None = None,
+               max_attempts: int = MAX_LLM_ATTEMPTS) -> dict:
     """LLM 复核三类可疑标签 → review_state/review_model/review_note。
 
     agree → 'agree'（review_note 存理由）；disagree → 'disagree'（review_note 存
@@ -1033,7 +1070,10 @@ def run_review(cfg, conn, *, limit: int = 0, budget: float = 10.0,
     """
     # P1 费用守卫：与 run_batch 同一套远程端点价格/预算校验。
     require_remote_budget(cfg, budget, tool="batch_label 复核")
-    targets = review_targets(conn, limit)
+    targets_all = review_targets(conn, limit)
+    exhausted = exhausted_qids(conn, "review", max_attempts)
+    targets = [t for t in targets_all if t["qid"] not in exhausted]
+    skipped_exhausted = len(targets_all) - len(targets)
     failed_path = failed_path or (Path(config.BUILD_DIR) / "review_failed.jsonl")
     failed_path.parent.mkdir(parents=True, exist_ok=True)
     done, failed, in_total, out_total = 0, [], 0, 0
@@ -1086,6 +1126,8 @@ def run_review(cfg, conn, *, limit: int = 0, budget: float = 10.0,
                     cost = (in_total * cfg["price"][0] + out_total * cfg["price"][1]) / 1e6
                     if budget and cost > budget:
                         budget_exceeded = True
+                    record_attempt(conn, row["qid"], "review", str(exc)[:160])
+                    conn.commit()
                     failed.append({"qid": row["qid"],
                                    "err": f"{type(exc).__name__}: {str(exc)[:160]}",
                                    "at": datetime.now().strftime(NOW_FMT)})
@@ -1100,6 +1142,8 @@ def run_review(cfg, conn, *, limit: int = 0, budget: float = 10.0,
                 conn.execute("UPDATE labels_staging SET review_state=?, review_model=?, "
                              "review_note=? WHERE qid=?",
                              (res["verdict"], res["review_model"], note, row["qid"]))
+                conn.commit()
+                clear_attempt(conn, row["qid"], "review")
                 conn.commit()
                 done += 1
                 in_total += res["prompt_tokens"]
@@ -1121,6 +1165,7 @@ def run_review(cfg, conn, *, limit: int = 0, budget: float = 10.0,
     disagree = conn.execute("SELECT COUNT(*) FROM labels_staging "
                             "WHERE review_state='disagree'").fetchone()[0]
     return {"targets": len(targets), "reviewed": done, "failed": len(failed),
+            "skipped_attempts_exhausted": skipped_exhausted, "max_attempts": max_attempts,
             "agree": agree, "disagree": disagree,
             "est_cost_yuan": round((in_total * cfg["price"][0]
                                     + out_total * cfg["price"][1]) / 1e6, 4),
@@ -1482,6 +1527,8 @@ def main(argv=None) -> int:
                          "远程端点必须显式给（require_remote_budget 会拒跑，"
                          "避免默认 10 元在未确认费用时静默生效）")
     ap.add_argument("--sample", type=int, default=0, help="从 staging 随机抽 N 条打印（人工抽查）")
+    ap.add_argument("--max-attempts", type=int, default=MAX_LLM_ATTEMPTS,
+                    help="单题失败重试上限（0=不限）：达到后重跑不再提交，避免每轮重新计费")
     ap.add_argument("--merge", action="store_true", help="G6 复核 + merge 进 questions")
     ap.add_argument("--strict-quality", action="store_true",
                     help="与 --merge 连用：小批次也执行其他主题硬阈值（默认仅 WARN）")
@@ -1638,7 +1685,8 @@ def main(argv=None) -> int:
             return 0 if g["state"] != "FAIL" else 1
         if args.review:
             try:
-                out = run_review(cfg, conn, limit=args.limit, budget=args.budget)
+                out = run_review(cfg, conn, limit=args.limit, budget=args.budget,
+                                 max_attempts=args.max_attempts)
             except ConfigError as ex:
                 print(json.dumps({"fatal": str(ex)}, ensure_ascii=False, indent=1))
                 return 2
@@ -1687,7 +1735,8 @@ def main(argv=None) -> int:
         try:
             out = run_batch(cfg, conn, limit=args.limit, budget=args.budget,
                             dry_run=args.dry_run, qids=qids,
-                            skip_code=not args.include_code_fragments)
+                            skip_code=not args.include_code_fragments,
+                            max_attempts=args.max_attempts)
         except ConfigError as ex:
             print(json.dumps({"fatal": str(ex)}, ensure_ascii=False, indent=1))
             return 2
