@@ -920,7 +920,14 @@ def g8_single_identity(out_conn) -> dict:
 
 # ---------------- G7 文档一致性（软） ----------------
 def g7_docs(repo_root: Path, actual_tests: int) -> dict:
-    """README 测试数 vs 实际；尚未实现清单不得列已存在脚本；README 引用的 docs 路径必须存在。"""
+    """文档一致性（软）：以 `doc_audit.check_repo()` 为单一来源 + README 锚点判据。
+
+    2026-12-10 评审 M26：旧实现只找 README 里的三个锚点（`tests/…N 个用例` /
+    `## 尚未实现` / `docs/…~ N`），现行 README 一个都没有 → G7 实际恒 PASS；而且它与
+    `doc_audit.py`（状态枚举、docs/19、docs/03、README 引用、docs 状态头）构成两套并行实现，
+    后者长期零调用。现在 G7 委托 doc_audit（CI 也直接跑 `python -m mianjing_kb.doc_audit`），
+    README 锚点判据保留——锚点存在时才生效，不存在不再让门禁"看起来在跑"。
+    """
     warns = []
     readme_p = repo_root / "README.md"
     readme = readme_p.read_text(encoding="utf-8") if readme_p.exists() else ""
@@ -951,8 +958,17 @@ def g7_docs(repo_root: Path, actual_tests: int) -> dict:
         if nums and int(m.group(1)) < max(nums):
             warns.append({"kind": "docs_index_stale",
                           "readme_upto": int(m.group(1)), "actual_max": max(nums)})
+    # M26：单一来源——doc_audit 的问题原样带进 G7（kind 加 doc_audit: 前缀便于区分来源）
+    from mianjing_kb import doc_audit
+    audit = doc_audit.check_repo(repo_root)
+    for it in audit["issues"]:
+        warns.append({"kind": f"doc_audit:{it.get('kind', 'unknown')}",
+                      **{k: v for k, v in it.items() if k != "kind"}})
     state = "PASS" if not warns else "WARN"
-    return _gate("G7", "文档一致性", "软", state, warns, {"actual_tests": actual_tests}, "")
+    return _gate("G7", "文档一致性", "软", state, warns,
+                 {"actual_tests": actual_tests,
+                  "doc_audit_issues": len(audit["issues"]),
+                  "doc_audit_docs": audit["counts"].get("docs")}, "")
 
 
 def _collect_tests(repo_root: Path) -> int:

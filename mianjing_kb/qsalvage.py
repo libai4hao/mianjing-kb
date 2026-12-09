@@ -229,12 +229,24 @@ def apply(conn, p: dict, out_dir: Path, write_missing: bool = True) -> dict:
     applied_split = applied_retire = skipped = 0
     candidates_moved = candidates_removed = 0
     blanked = blank_whitespace_answers(conn)
+    # 2026-12-10 评审 M4：label_facts 主键是 q_norm_hash（docs/32 §5），拆分换 hash、
+    # 退役删题行都会让事实行变孤儿——旧实现不同步，后续 extract.store() 按 q_norm_hash
+    # 重挂时无法为拆分后的题恢复标签。
+    has_facts = "label_facts" in tables
+    facts_cols = ({r[1] for r in conn.execute("PRAGMA table_info(label_facts)")}
+                  if has_facts else set())
+    facts_moved = facts_conflict_dropped = facts_orphan_removed = 0
 
     for s in p["split"]:
         if s["conflict"]:
             skipped += 1
             continue
         ident = _identity(s["new_q"])
+        old_hash = ""
+        if has_facts:
+            row = conn.execute("SELECT q_norm_hash FROM questions WHERE qid=?",
+                               (s["qid"],)).fetchone()
+            old_hash = (row[0] or "") if row else ""
         conn.execute(
             "update questions set q_text=?, a_text=?, q_norm=?, q_norm_hash=?, simhash=?, q_key=? "
             "where qid=?",
@@ -256,9 +268,33 @@ def apply(conn, p: dict, out_dir: Path, write_missing: bool = True) -> dict:
                 "update merge_candidates set q_key=? where q_key=?",
                 (s["new_q_key"], s["old_q_key"]),
             ).rowcount
+        if has_facts and old_hash and old_hash != ident["q_norm_hash"]:
+            new_hash = ident["q_norm_hash"]
+            if conn.execute("SELECT 1 FROM label_facts WHERE q_norm_hash=?",
+                            (new_hash,)).fetchone():
+                # 目标 hash 已有事实行：保留目标（描述拆分后的新题干），旧行成孤儿即删
+                facts_conflict_dropped += conn.execute(
+                    "DELETE FROM label_facts WHERE q_norm_hash=?", (old_hash,)).rowcount
+            else:
+                sets, params = ["q_norm_hash=?"], [new_hash]
+                if "normalizer_version" in facts_cols:
+                    sets.append("normalizer_version=?")
+                    params.append(config.NORMALIZER_VERSION)
+                if "q_norm_sample" in facts_cols:
+                    sets.append("q_norm_sample=?")
+                    params.append(ident["q_norm"])
+                params.append(old_hash)
+                facts_moved += conn.execute(
+                    f"UPDATE label_facts SET {', '.join(sets)} WHERE q_norm_hash=?",
+                    params).rowcount
         applied_split += 1
 
     for r in p["retire"]:
+        retire_hash = ""
+        if has_facts:
+            row = conn.execute("SELECT q_norm_hash FROM questions WHERE qid=?",
+                               (r["qid"],)).fetchone()
+            retire_hash = (row[0] or "") if row else ""
         if "canonical_dependents" in tables:
             conn.execute("delete from canonical_dependents where q_key=?", (r["q_key"],))
         if "question_variants" in tables:
@@ -267,6 +303,12 @@ def apply(conn, p: dict, out_dir: Path, write_missing: bool = True) -> dict:
             candidates_removed += conn.execute(
                 "delete from merge_candidates where q_key=?", (r["q_key"],)).rowcount
         conn.execute("delete from questions where qid=?", (r["qid"],))
+        if has_facts and retire_hash and not conn.execute(
+                "SELECT 1 FROM questions WHERE q_norm_hash=? LIMIT 1",
+                (retire_hash,)).fetchone():
+            # 没有别的题再引用这个内容键 → 事实行成孤儿，清理并计数
+            facts_orphan_removed += conn.execute(
+                "DELETE FROM label_facts WHERE q_norm_hash=?", (retire_hash,)).rowcount
         applied_retire += 1
 
     cq_removed = 0
@@ -323,7 +365,10 @@ def apply(conn, p: dict, out_dir: Path, write_missing: bool = True) -> dict:
             "retired": applied_retire, "canonical_questions_removed": cq_removed,
             "merge_candidates_moved": candidates_moved,
             "merge_candidates_removed": candidates_removed,
-            "blanked_whitespace_a_text": blanked}
+            "blanked_whitespace_a_text": blanked,
+            "label_facts_moved": facts_moved,
+            "label_facts_conflict_dropped": facts_conflict_dropped,
+            "label_facts_orphan_removed": facts_orphan_removed}
 
 
 def main(argv=None) -> int:

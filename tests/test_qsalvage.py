@@ -263,3 +263,65 @@ def test_main_preview_is_readonly_and_apply_locks_target_parent(tmp_path, monkey
     assert seen == [(True, "qsalvage")]
     assert not (config.BUILD_DIR / "locks" / "kb.lock").exists()
     assert (path.parent / "locks" / "kb.lock").exists()
+
+
+def _facts_conn():
+    """带 label_facts 的最小库：1 条待拆分（题答同行）+ 1 条待退役（目录行）。"""
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(
+        """
+        CREATE TABLE questions(qid INTEGER PRIMARY KEY, doc_hash TEXT, seq INTEGER,
+          q_text TEXT, a_text TEXT, q_norm TEXT, q_norm_hash TEXT, simhash INTEGER,
+          q_key TEXT, qtype TEXT);
+        CREATE TABLE label_facts(q_norm_hash TEXT PRIMARY KEY, topic TEXT, qtype TEXT,
+          difficulty INTEGER, tags TEXT, normalizer_version TEXT, q_norm_sample TEXT,
+          source TEXT, labeled_at TEXT, confidence REAL, merged_at TEXT);
+        INSERT INTO questions VALUES
+          (1,'d1',1,'什么是 MyBatis？答：MyBatis 是一个持久层框架。','','old','h_split',0,
+           'd1:h_split','八股'),
+          (2,'d1',2,'服务续约 ...... 54','','old','h_retire',0,'d1:h_retire','八股');
+        INSERT INTO label_facts (q_norm_hash, topic, qtype, difficulty, tags,
+          normalizer_version, q_norm_sample, source, labeled_at, confidence, merged_at)
+          VALUES
+          ('h_split','Java基础','八股',3,'[]','nfkc-clean-v2','old','model','t',1.0,'t'),
+          ('h_retire','其他','八股',3,'[]','nfkc-clean-v2','old','model','t',1.0,'t');
+        """)
+    conn.commit()
+    return conn
+
+
+def test_apply_moves_label_fact_on_split_and_cleans_orphan_on_retire(tmp_path):
+    """2026-12-10 评审 M4：拆分换 q_norm_hash → 事实行必须跟着迁；退役删题行 → 孤儿事实清理。"""
+    conn = _facts_conn()
+    plan = qsalvage.plan(conn)
+    out = qsalvage.apply(conn, plan, tmp_path / "out")
+    new_hash = conn.execute("SELECT q_norm_hash FROM questions WHERE qid=1").fetchone()[0]
+    assert new_hash != "h_split"
+    assert out["label_facts_moved"] == 1
+    assert out["label_facts_orphan_removed"] == 1
+    left = {r[0] for r in conn.execute("SELECT q_norm_hash FROM label_facts")}
+    assert left == {new_hash}                       # 旧 hash 的事实已迁/已清
+    row = conn.execute("SELECT * FROM label_facts WHERE q_norm_hash=?",
+                       (new_hash,)).fetchone()
+    assert row["topic"] == "Java基础"                # 标签跟着题走
+    assert row["normalizer_version"] == config.NORMALIZER_VERSION
+    assert row["q_norm_sample"] == conn.execute(
+        "SELECT q_norm FROM questions WHERE qid=1").fetchone()[0]
+
+
+def test_apply_keeps_existing_fact_when_split_target_already_has_one(tmp_path):
+    """目标 hash 已有事实行时保留目标（描述拆分后的新题干），旧行即孤儿删除并计数。"""
+    conn = _facts_conn()
+    plan = qsalvage.plan(conn)
+    new_hash = qsalvage._identity(plan["split"][0]["new_q"])["q_norm_hash"]
+    conn.execute("INSERT INTO label_facts (q_norm_hash, topic, qtype, difficulty, tags, "
+                 "merged_at) VALUES (?,'Redis','八股',3,'[]','t')", (new_hash,))
+    conn.commit()
+    out = qsalvage.apply(conn, plan, tmp_path / "out")
+    assert out["label_facts_moved"] == 0
+    assert out["label_facts_conflict_dropped"] == 1
+    assert conn.execute("SELECT topic FROM label_facts WHERE q_norm_hash=?",
+                        (new_hash,)).fetchone()[0] == "Redis"
+    assert conn.execute("SELECT COUNT(*) FROM label_facts WHERE q_norm_hash='h_split'"
+                        ).fetchone()[0] == 0

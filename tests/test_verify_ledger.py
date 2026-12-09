@@ -452,7 +452,20 @@ def test_g7_docs_warns(tmp_path):
     g = vl.g7_docs(tmp_path, actual_tests=99)
     assert g["state"] == "WARN"
     kinds = {x["kind"] for x in g["fails"]}
-    assert kinds == {"tests_count_stale", "unimplemented_listed_but_exists", "docs_index_stale"}
+    # README 锚点判据仍生效（锚点存在时）；M26 起 doc_audit 的问题也进 G7
+    assert {"tests_count_stale", "unimplemented_listed_but_exists", "docs_index_stale"} <= kinds
+    assert any(k.startswith("doc_audit:") for k in kinds)
+    assert g["detail"]["doc_audit_issues"] > 0
+
+
+def test_g7_delegates_to_doc_audit_on_real_repo():
+    """M26：真实仓库上 G7 必须与 `python -m mianjing_kb.doc_audit` 同结论（单一来源）。"""
+    from pathlib import Path
+    repo = Path(__file__).resolve().parents[1]
+    g = vl.g7_docs(repo, actual_tests=0)
+    assert g["state"] == "PASS"
+    assert g["detail"]["doc_audit_issues"] == 0
+    assert g["detail"]["doc_audit_docs"] >= 60
 
 
 # ---- 批次二 G3：G6b 金标抽检门禁（docs/15 G6 规格"抽检准确率 ≥0.8"自动化）----
@@ -724,7 +737,9 @@ def test_g7_flags_missing_doc_link(tmp_path):
     (tmp_path / "docs").mkdir()
     g = vl.g7_docs(tmp_path, actual_tests=0)
     assert g["state"] == "WARN"
-    assert [x["kind"] for x in g["fails"]] == ["readme_doc_missing"]
+    kinds = [x["kind"] for x in g["fails"]]
+    assert "readme_doc_missing" in kinds                     # 旧判据仍生效
+    assert any(k.startswith("doc_audit:") for k in kinds)   # M26：doc_audit 同源问题也在
 
 def test_g1_invalid_skip_reason_does_not_exempt(mini_env):
     """空/拼错的 skip reason 不能放行；必须报 skip_reason_invalid。"""
