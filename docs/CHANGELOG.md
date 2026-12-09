@@ -6,6 +6,19 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-10（第 2 批部分）
+
+- **评审第 2 批（部分）修复**（明细见 `docs/64` §4.1）：
+  - `chunk_regress.resolve_text` 改走 `kb/textio.read_text_info`（utf-8-sig → gb18030 → utf-8 replace），
+    与生产链路同一解码顺序；内容指纹仍按原始字节算。
+  - `chunker` 同题去重「新答案不长于旧答案（子串）」分支补进 `dedup_dropped` 诊断（不改切题结果）。
+  - `clean_qtext` 新增 `q_norm` 复现护栏：清洗后 `normalize(q_text) != q_norm` 的行默认拒写并列出
+    （`invariant_blocked` / `blocked_examples`），`--allow-invariant-break` 显式授权；无 `q_norm` 列的库自适应。
+  - `batch_label --dry-run` 不再建目录、不写 failed/trace/skipped sidecar 与 failed CSV，改为返回
+    `sidecars_written=False` + `failed_preview`。
+  - `batch_label` 复核解析失败的诊断改为带模型原文（脱敏后截断），不再恒为 `None`。
+  - 新增 5 条回归用例（gb18030 解码、子串答案丢弃、clean_qtext 护栏两条、dry-run 零 sidecar、复核诊断带原文）。
+
 ## 2026-12-10
 
 - **全项目方案 + 代码评审第 1 批修复**（评审全文见 `docs/64`，待办台账 T45）：

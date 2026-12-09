@@ -38,18 +38,36 @@ def test_dry_run_reports_without_writing(db):
 
 
 def test_apply_only_touches_q_text(db):
+    """2026-12-10 评审 M5：默认只写"清洗后 q_norm 仍可复现"的行。
+
+    qid=1 的 q_norm 里还留着题号（迁移前口径），清洗后 normalize(q_text) != q_norm，
+    默认必须拒绝写入并列出；显式 allow_invariant_break 才按旧行为清洗。
+    """
     con = sqlite3.connect(db)
     con.row_factory = sqlite3.Row
     out = cq.clean_rows(con, apply=True)
-    assert out["changed"] == 1
+    assert out["changed"] == 1 and out["invariant_blocked"] == 1 and out["updated"] == 0
+    assert out["blocked_examples"][0]["qid"] == 1
     row = con.execute("SELECT q_text, q_norm, q_key FROM questions WHERE qid=1").fetchone()
-    assert row["q_text"] == "什么是 Redis?"
-    assert row["q_norm"] == "1什么是redis" and row["q_key"] == "d:h1"   # 身份不动
+    assert row["q_text"].startswith("**1**")                     # 被护栏拦下，原样未改
+    assert row["q_norm"] == "1什么是redis" and row["q_key"] == "d:h1"
     # 代码/指针题干、小数版本、已干净题干都不动
     assert con.execute("SELECT q_text FROM questions WHERE qid=2").fetchone()[0] == \
         "以下代码 `int** p` 的输出？"
     assert con.execute("SELECT q_text FROM questions WHERE qid=4").fetchone()[0] == "1.5 版本有什么变化？"
-    assert cq.clean_rows(con, apply=True)["changed"] == 0             # 幂等
+    again = cq.clean_rows(con, apply=True)                          # 幂等：被拦下的行每次都被拦下
+    assert again["changed"] == 1 and again["invariant_blocked"] == 1 and again["updated"] == 0
+    con.close()
+
+
+def test_allow_invariant_break_applies(db):
+    """显式授权后才按旧行为清洗（接受 q_norm 与 q_text 分叉）。"""
+    con = sqlite3.connect(db)
+    con.row_factory = sqlite3.Row
+    out = cq.clean_rows(con, apply=True, allow_invariant_break=True)
+    assert out["invariant_blocked"] == 0 and out["updated"] == 1
+    assert con.execute("SELECT q_text FROM questions WHERE qid=1").fetchone()[0] == "什么是 Redis?"
+    assert con.execute("SELECT q_norm FROM questions WHERE qid=1").fetchone()[0] == "1什么是redis"
     con.close()
 
 

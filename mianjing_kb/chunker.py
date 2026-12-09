@@ -2623,6 +2623,11 @@ def chunk_v2(md_text: str) -> Dict:
                     items_after[dedup_pos[key]] = it
                     dedup[key] = it
                     _drop(old, "短答案被长答案替换")
+                else:
+                    # 2026-12-10 评审 M1：新答案不长于旧答案时，旧实现既不 append 也不
+                    # _drop —— item 静默消失（不进 items / dedup_dropped / coverage）。
+                    # 只补诊断，不改切题结果（回归基线不受影响）。
+                    _drop(it, "新答案不长于旧答案，保留旧答案")
             else:
                 items_after.append(it)
         else:

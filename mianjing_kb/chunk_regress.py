@@ -36,7 +36,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mianjing_kb import chunker, extract  # noqa: E402
 from mianjing_kb.chunk_diag import bleed_lines  # noqa: E402  同款串题判据，门禁与诊断不许两套口径
-from mianjing_kb.kb import config, db as kbdb, paths  # noqa: E402
+from mianjing_kb.kb import config, db as kbdb, paths, textio  # noqa: E402
 
 DOC_TOL = 0.05          # 单篇题数相对容差
 TOTAL_TOL = 0.02        # 总题数相对容差
@@ -162,7 +162,12 @@ def resolve_text(conn, corpus_root: Path, doc_hash: str) -> tuple[str, str, Path
         except paths.UnsafePath:
             continue
         data = path.read_bytes()
-        return data.decode("utf-8", errors="ignore"), _digest(data), path
+        # 2026-12-10 评审 M3：原始 md 口径必须与生产链路同一解码顺序（kb/textio：
+        # utf-8-sig → gb18030 → utf-8 replace）。旧实现用 utf-8 + errors="ignore"，
+        # 非 UTF-8（gb18030）件会被静默丢字节，双口径对比就把"解码差异"误判成
+        # "切题差异"，structure_loss 判定随之不可靠。
+        text, _enc = textio.read_text_info(path)
+        return text, _digest(data), path
     return None
 
 

@@ -1401,6 +1401,38 @@ def test_cli_budget_defaults_to_none(monkeypatch, tmp_path):
     assert seen["budget"] is None
 
 
+def test_dry_run_writes_no_sidecars(mini_db, monkeypatch, tmp_path):
+    """2026-12-10 评审 M15：--dry-run 归入只读分支，不建目录、不写 failed/trace/skipped。"""
+    def failing_label(cfg, q):
+        raise RuntimeError("LLM 调用重试 3 次耗尽")
+
+    sub = tmp_path / "sub"
+    out = bl.run_batch(CFG, mini_db, dry_run=True, label_fn=failing_label,
+                       failed_path=sub / "f.jsonl")
+    assert out["sidecars_written"] is False
+    assert out["failed_log"] is None and out["failed_csv"] is None
+    assert out["failed_preview"] and out["failed_preview"][0]["err"]
+    assert not sub.exists()
+
+    monkeypatch.setattr(bl, "label_one", _fake_label())
+    out2 = bl.run_batch(CFG, mini_db, dry_run=True, failed_path=sub / "f.jsonl")
+    assert out2["labeled"] >= 1 and out2["sidecars_written"] is False
+    assert not sub.exists()                       # trace 也不写
+
+
+def test_review_one_parse_failure_message_has_text(monkeypatch):
+    """2026-12-10 评审 M16：解析失败的诊断必须带模型原文（脱敏后截断），不是恒为 None。"""
+    monkeypatch.setattr(bl, "topic_vocab", lambda *a, **k: ())
+    monkeypatch.setattr(bl, "chat_json", lambda cfg, s, u, **k: {
+        "obj": None, "text": "散文回答", "prompt_tokens": 7, "completion_tokens": 3,
+        "tokens": 10, "latency_ms": 1})
+    row = {"qid": 1, "q_text": "题", "a_text": "答", "topic": "JVM",
+           "qtype": "八股", "difficulty": 2, "tags": "[]"}
+    with pytest.raises(RuntimeError) as ei:
+        bl.review_one(CFG, row)
+    assert "散文回答" in str(ei.value) and "None" not in str(ei.value)
+
+
 def test_charge_unaccounted_uses_observed_average_then_fallback():
     assert bl._charge_unaccounted(0, in_total=0, out_total=0, calls=0) == (0, 0)
     assert bl._charge_unaccounted(2, in_total=100, out_total=50, calls=2) == (100, 50)

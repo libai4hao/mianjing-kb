@@ -449,10 +449,13 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
     staged = {r[0] for r in conn.execute("SELECT qid FROM labels_staging").fetchall()}
     todo = [q for q in targets if q["qid"] not in staged]
     failed_path = failed_path or (Path(config.BUILD_DIR) / "label_failed.jsonl")
-    failed_path.parent.mkdir(parents=True, exist_ok=True)
     trace_path = failed_path.parent / "label_trace.jsonl"
     skipped_path = failed_path.parent / "label_skipped_code.jsonl"
-    if skipped_rows:
+    # 2026-12-10 评审 M15：--dry-run 归入只读分支，就不该建目录/写 sidecar
+    # （trace 落模型原始返回、skipped 落题干预览），多轮 dry-run 会持续增长且不受写锁保护。
+    if not dry_run:
+        failed_path.parent.mkdir(parents=True, exist_ok=True)
+    if skipped_rows and not dry_run:
         with skipped_path.open("a", encoding="utf-8") as fh:
             for r in skipped_rows:
                 preview, _ = redact(r["q_text"] or "")
@@ -516,10 +519,12 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
                                    "err": f"{type(exc).__name__}: {str(exc)[:160]}",
                                    "model": cfg["model"], "run_id": run_id,
                                    "at": datetime.now().strftime(NOW_FMT)})
-                    if failed_fh is None:
-                        failed_fh = logs.enter_context(failed_path.open("a", encoding="utf-8"))
-                    failed_fh.write(json.dumps(failed[-1], ensure_ascii=False) + "\n")
-                    failed_fh.flush()
+                    if not dry_run:
+                        if failed_fh is None:
+                            failed_fh = logs.enter_context(
+                                failed_path.open("a", encoding="utf-8"))
+                        failed_fh.write(json.dumps(failed[-1], ensure_ascii=False) + "\n")
+                        failed_fh.flush()
                     # #37：失败调用的已消耗 token 同样计预算（label_one 异常携带 usage）
                     usage = getattr(exc, "usage", None) or {}
                     if usage:
@@ -545,15 +550,16 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
                 raw, _ = redact(raw)
                 for iss in issues:
                     issue_counts[iss] = issue_counts.get(iss, 0) + 1
-                if trace_fh is None:
+                if not dry_run and trace_fh is None:
                     trace_fh = logs.enter_context(trace_path.open("a", encoding="utf-8"))
-                trace_fh.write(json.dumps({
-                    "qid": row["qid"], "model": row.get("model"),
-                    "review_state": row.get("review_state"),
-                    "issues": issues, "raw_response": raw,
-                    "run_id": run_id, "at": row.get("labeled_at"),
-                }, ensure_ascii=False) + "\n")
-                trace_fh.flush()
+                if trace_fh is not None:
+                    trace_fh.write(json.dumps({
+                        "qid": row["qid"], "model": row.get("model"),
+                        "review_state": row.get("review_state"),
+                        "issues": issues, "raw_response": raw,
+                        "run_id": run_id, "at": row.get("labeled_at"),
+                    }, ensure_ascii=False) + "\n")
+                    trace_fh.flush()
                 done.append(row)
                 tokens_total += row["tokens"]
                 in_total += row.get("prompt_tokens") or 0
@@ -576,7 +582,9 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
             submit_available(pool)
     if done and not dry_run:
         write_staging(conn, done)
-    failed_csv, failed_qids = (write_failed_csv(failed_path) if failed else (None, 0))
+    # M15：dry-run 不写任何 sidecar（含 failed CSV）；只回预览，失败明细仍在内存里可查。
+    failed_csv, failed_qids = ((write_failed_csv(failed_path) if failed else (None, 0))
+                               if not dry_run else (None, 0))
     return {"run_id": run_id, "todo": len(todo), "labeled": len(done), "failed": len(failed),
             "skipped_code": skipped_code,
             "issues": issue_counts,
@@ -587,9 +595,12 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
             "unaccounted_attempts": unaccounted_attempts,
             "all_submitted_results_consumed": True,
             "dry_run": dry_run, "budget": budget,
+            "sidecars_written": not dry_run,
+            "failed_preview": ([{"qid": f["qid"], "err": f["err"]} for f in failed[:5]]
+                               if dry_run else []),
             "elapsed_sec": round(time.perf_counter() - started, 1),
-            "failed_log": str(failed_path) if failed else None,
-            "failed_csv": str(failed_csv) if failed else None,
+            "failed_log": str(failed_path) if (failed and not dry_run) else None,
+            "failed_csv": str(failed_csv) if failed_csv else None,
             "failed_qids": failed_qids}
 
 
@@ -990,7 +1001,10 @@ def review_one(cfg: dict, row: dict) -> dict:
         err.usage = usage
         raise err
     if obj is None:
-        err = RuntimeError(f"JSON 解析失败: {str(r.get('raw'))[:80]}")
+        # 2026-12-10 评审 M16：chat_json 的返回没有 raw 键，旧实现恒打印 "None"，
+        # review_failed.jsonl 丢原始返回，排查只能重跑（且重跑再次计费）。原文先脱敏再截断。
+        raw_preview, _ = redact(str(r.get("text") or ""))[:80]
+        err = RuntimeError(f"JSON 解析失败: {raw_preview}")
         err.usage = usage
         raise err
     verdict = str(obj.get("verdict") or "").strip().lower()

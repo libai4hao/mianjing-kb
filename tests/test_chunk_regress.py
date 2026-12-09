@@ -283,6 +283,28 @@ def test_make_requires_force(tmp_path, monkeypatch, capsys):
     assert rc == 0 and baseline.exists()
 
 
+def test_resolve_text_uses_shared_decoder(tmp_path):
+    """2026-12-10 评审 M3：原始 md 口径必须走 kb/textio 的解码顺序。
+
+    gb18030 件在旧实现（utf-8 + errors="ignore"）下会被静默丢字节，双口径对比
+    把"解码差异"误判成"切题差异"。
+    """
+    import sqlite3
+    corpus = tmp_path / "corpus"
+    md = corpus / "20-题库MD" / "题库" / "综合"
+    md.mkdir(parents=True)
+    p = md / "甲.md"
+    p.write_bytes("什么是 JVM？".encode("gb18030"))
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE document_products(doc_hash TEXT, md_rel TEXT)")
+    con.execute("INSERT INTO document_products VALUES('h1', '题库/综合/甲.md')")
+    con.commit()
+    got = cr.resolve_text(con, corpus, "h1")
+    assert got is not None
+    text, digest, path = got
+    assert text == "什么是 JVM？" and path == p and digest
+
+
 def test_repo_baseline_matches_docs_list():
     """清单与基线必须对齐且每篇带 md_hash；基线被改动要能被 pytest 抓到。"""
     import json

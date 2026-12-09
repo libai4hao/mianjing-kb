@@ -85,6 +85,30 @@ def test_dedup_keeps_option_item_and_records_drop():
     assert [d["why"] for d in v2["dedup_dropped"]] == ["空答案被替换"]
 
 
+def test_dedup_records_shorter_new_answer_drop():
+    """2026-12-10 评审 M1：两条都有实质答案、新答案是旧答案子串且不长于旧答案时，
+    旧实现让新 item 静默消失（不进 items / dedup_dropped / coverage）；现在必须进诊断。"""
+    def fake_chunk(md_text, split_long=True):
+        blocks = [
+            {"qid": 1, "q_text": "什么是 JVM？", "a_text": "JVM 是 Java 虚拟机，运行字节码",
+             "style": "题号", "source_span": [0, 20], "a_segs": [[0, 20]]},
+            {"qid": 1, "q_text": "什么是 JVM？", "a_text": "JVM 是 Java 虚拟机",
+             "style": "题号", "source_span": [20, 40], "a_segs": [[20, 40]]},
+        ]
+        return {"blocks": blocks, "leftovers": [], "dropped_qnos": [],
+                "head_drops": [], "unrecognized_numbered": []}
+
+    orig = chunker.chunk
+    chunker.chunk = fake_chunk
+    try:
+        v2 = chunker.chunk_v2("x" * 40)
+    finally:
+        chunker.chunk = orig
+    assert len(v2["items"]) == 1
+    assert "运行字节码" in v2["items"][0]["a"]          # 保留更长的旧答案
+    assert [d["why"] for d in v2["dedup_dropped"]] == ["新答案不长于旧答案，保留旧答案"]
+
+
 def test_degenerate_span_item_is_not_emitted():
     """零长 span 的 item 不产题，只进诊断字段（重复 bound 的残留兜底）。"""
     def fake_chunk(md_text, split_long=True):
