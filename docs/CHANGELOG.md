@@ -6,6 +6,19 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-10（md↔源映射断裂修复：G1/G2 互斥）
+
+- **背景**：重建检索库时发现 84 条 md 因「同 stem 多候选 + 产物字节与候选源都不一致」被 `mdmap` 判成孤儿
+  （`unresolved_kept_orphan`）→ `doc_contents.doc_hash=NULL` → G2 判 md 0 题；若把这些 md 排除出 `doc_contents`，
+  G1 又判对应源 `has_doc_contents=N`——两道硬门互斥、永远无解。
+- **`mdmap` 增台账证据裁决**：字节对不上时，若恰有一个候选源在 `document_products` 已声明该 `md_rel`
+  （上一轮 extract 认定过），就归属它（规则 `product_row_match`）；多个候选都声明过则仍留孤儿，不猜。
+- **`build_db` 排除退役源产物**：退役源（superseded/rejected）产物的孤儿 md 不进 `doc_contents`
+  （与 `extract._orphan_owned_by_retired_source` 同口径，防隔离/废弃件以 md-mirror 复活）；排除后 G2 改判
+  `md_not_in_db`，由 `skip_log` 豁免。
+- 生产实测：未决冲突 84 → 18；`orphans` 158 → 92、`by_doc` 1231 → 1297；临时影子库复算 G1/G2/G5 全 PASS。
+- 口径同步 `docs/27` P0-1 映射方式、`docs/33` mdmap 行；新增 3 条回归用例。
+
 ## 2026-12-10（第 3 批 M8/M9 + 第 2 批 M14）
 
 - **M9 迁移体指纹**：`schema_version` 增 `checksum` 列（迁移函数源码 sha256 前 16 位）；`_apply_one` 落库时记录，
