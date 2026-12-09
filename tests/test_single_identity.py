@@ -237,3 +237,41 @@ def test_src_path_outside_corpus_or_link_is_skipped(env, capsys):
     keys = {k for k, _p in pool}
     assert h_out not in keys and h_link not in keys
     assert "越界或为链接" in capsys.readouterr().err
+
+
+def test_ambiguous_stem_resolved_by_product_row_claim(env):
+    """2026-12-10（B）：字节对不上，但恰有一个候选已在 document_products 声明该 md_rel → 归属它。
+
+    台账既成事实（上一轮 extract 认定该 md 是某源的产物）优先于"留孤儿"：否则 md 退化成
+    孤儿后 G1（源判 has_doc_contents=N）与 G2（md 判 0 题）互相打架、永远无解。
+    """
+    corpus, conn = env
+    h_pdf = _seed_bytes(conn, corpus, "src/题库/x/c.pdf", "pdf 内容" * 30)
+    _seed_bytes(conn, corpus, "src/题库/x/c.md", Q_TEXT)        # 第二个同名候选源
+    _md(corpus, "题库/x/c.md", Q_TEXT + "\n转换后新增的一段。")   # 与两个源字节都不同
+    conn.execute("INSERT INTO document_products (doc_hash, md_rel, text_source, updated_at) "
+                 "VALUES (?,?,?,?)", (h_pdf, "题库/x/c.md", "md", "now"))
+    conn.commit()
+
+    mapping = mdmap.build(conn, config.QUESTION_MD_DIR)
+    assert mapping.by_doc == {h_pdf: ("题库/x/c.md", config.QUESTION_MD_DIR / "题库/x/c.md")}
+    c = mapping.report["conflicts"][0]
+    assert c["chosen"] == h_pdf and c["rule"] == "product_row_match"
+    assert mapping.orphans == {}
+
+
+def test_ambiguous_stem_with_two_product_claims_stays_orphan(env):
+    """两个候选都声明过该 md_rel → 仍不裁决，保持孤儿（不猜）。"""
+    corpus, conn = env
+    h_pdf = _seed_bytes(conn, corpus, "src/题库/x/d.pdf", "pdf 内容" * 30)
+    h_md = _seed_bytes(conn, corpus, "src/题库/x/d.md", Q_TEXT)
+    _md(corpus, "题库/x/d.md", Q_TEXT + "\n转换后新增的一段。")
+    for h in (h_pdf, h_md):
+        conn.execute("INSERT INTO document_products (doc_hash, md_rel, text_source, updated_at) "
+                     "VALUES (?,?,?,?)", (h, "题库/x/d.md", "md", "now"))
+    conn.commit()
+
+    mapping = mdmap.build(conn, config.QUESTION_MD_DIR)
+    assert mapping.by_doc == {}
+    assert mapping.report["conflicts"][0]["rule"] == "unresolved_kept_orphan"
+    assert len(mapping.orphans) == 1

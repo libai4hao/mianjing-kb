@@ -341,3 +341,49 @@ def test_main_query_uses_current_build_dir(tmp_path, monkeypatch, capsys):
     assert bdb.main(["--direct", "--query", "HashMap"]) == 0
     capsys.readouterr()
     assert called["path"] == build / "面经库.db"
+
+
+def test_build_skips_retired_owned_orphan_md(tmp_path, monkeypatch):
+    """2026-12-10：退役源产物的孤儿 md 不进 doc_contents（与 extract 同口径）。
+
+    extract 用 `_orphan_owned_by_retired_source` 拒绝抽它们（防隔离/废弃件以 md-mirror 复活），
+    但 build_db 仍写进 doc_contents → G2 判 md_zero_questions 且永远无法通过。
+    真正的孤儿（无退役源对应）仍须进 doc_contents。
+    """
+    from mianjing_kb import build_db as bdb
+    from mianjing_kb.kb import config, db as kbdb
+
+    corpus = tmp_path / "corpus"
+    build = corpus / "21-面经数据库" / "build"
+    md_root = corpus / "20-题库MD" / "题库"
+    src_root = corpus / "sources"
+    for p in (build, md_root, src_root):
+        p.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(config, "DB_PATH", build / "kb.sqlite")
+    monkeypatch.setattr(config, "BUILD_DIR", build)
+    monkeypatch.setattr(config, "CORPUS_ROOT", corpus)
+    monkeypatch.setattr(config, "QUESTION_MD_DIR", corpus / "20-题库MD")
+
+    kb = kbdb.connect(build / "kb.sqlite")
+    src = src_root / "superseded.pdf"
+    src.write_bytes(b"source")
+    kb.execute(
+        "INSERT INTO source_documents (doc_hash, sha256, file_name, ext, size_bytes, "
+        "src_path, dir_path, status, batch_id, first_seen_at, last_seen_at, topic) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("c" * 16, "c" * 64, "superseded.pdf", ".pdf", 6, str(src), "sources",
+         "superseded", "t", "now", "now", "x"))
+    kb.commit()
+    kb.close()
+
+    (md_root / "superseded.md").write_text("retired product", encoding="utf-8")
+    (md_root / "independent.md").write_text("real orphan", encoding="utf-8")
+
+    out_db = build / "面经库.db"
+    info = bdb.build(out_db=out_db)
+    out = sqlite3.connect(str(out_db))
+    rels = {r[0] for r in out.execute("SELECT md_rel FROM doc_contents")}
+    out.close()
+    assert "题库/superseded.md" not in rels          # 退役源产物：排除
+    assert "题库/independent.md" in rels             # 真孤儿：保留
+    assert info["doc_contents_skipped_retired"] == 1

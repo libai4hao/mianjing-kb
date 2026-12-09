@@ -127,8 +127,10 @@ def build(out_db: Path | None = None) -> dict:
         # source_documents 记录的 md-mirror 身份，以及旧版主映射 MD 的可追溯镜像题。
         # 这样排除表/退役源防复活规则仍与抽题池一致，不能把所有 LEFT JOIN 未命中的
         # questions 都当成合法孤儿，否则历史失效题会重新发布。
-        from mianjing_kb.extract import doc_pool
+        from mianjing_kb.extract import (_orphan_owned_by_retired_source, _source_rels,
+                                         doc_pool)
         eligible_pool, mapping = doc_pool(src, md_root=md_root)
+        source_rels = _source_rels(src)
         eligible_pool_keys = {doc_hash for doc_hash, _path in eligible_pool}
         eligible_source_hashes = eligible_pool_keys - set(mapping.orphans)
         # 旧版单身份收敛前可能留有以 md-mirror hash 记账的题：当前有效的映射 MD
@@ -140,8 +142,16 @@ def build(out_db: Path | None = None) -> dict:
         mirror_topic: dict[str, str] = {}
         mirror_cat: dict[str, str] = {}
         n_docs_content = 0
+        n_retired_skipped = 0
         for prod in mapping.products:
             rel, p = prod["rel"], prod["path"]
+            if not prod["doc_hash"] and _orphan_owned_by_retired_source(rel, source_rels):
+                # 2026-12-10：退役源产物的孤儿 md 不进 doc_contents——extract 按同一规则
+                # 不抽它们（否则隔离/废弃件会以 md-mirror 复活），但 build_db 仍写入会让
+                # G2 判 md_zero_questions 且永远无法通过（既无题、也不允许补抽）。
+                # 排除后 G2 改判 md_not_in_db，需在 skip_log 登记 converted_only 豁免。
+                n_retired_skipped += 1
+                continue
             text = p.read_text(encoding="utf-8", errors="replace")
             mirror_hash = mdmap.mirror_hash(rel)
             parts = rel.split("/")
@@ -205,6 +215,7 @@ def build(out_db: Path | None = None) -> dict:
     size_mb = round(out_db.stat().st_size / 1e6, 1)
     src.close()
     return {"documents": n_doc, "questions": n_q, "doc_contents": n_docs_content,
+            "doc_contents_skipped_retired": n_retired_skipped,
             "question_tags": n_tags,
             "size_mb": size_mb, "elapsed_sec": elapsed, "db": str(out_db),
             "vec_dropped": True, "vec_rows_before": vec_before}

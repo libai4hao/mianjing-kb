@@ -62,6 +62,20 @@ class Mapping:
         return self.by_doc[doc_hash][1]
 
 
+def _product_claims(conn, rel: str, hashes: list[str]) -> list[str]:
+    """哪些候选源已在 document_products 里把该 md_rel 记为自己的产物（台账证据）。"""
+    if not hashes:
+        return []
+    q = ",".join("?" * len(hashes))
+    try:
+        rows = conn.execute(
+            f"SELECT DISTINCT doc_hash FROM document_products "
+            f"WHERE md_rel=? AND doc_hash IN ({q})", [rel, *hashes]).fetchall()
+    except Exception:  # noqa: BLE001 —— 老库没有 document_products 表：按无证据处理
+        return []
+    return [r[0] for r in rows]
+
+
 def build(conn, md_root: Path) -> Mapping:
     """扫 md 目录 + 内容池台账（classified/processing/processed），产出映射与报告（纯只读）。"""
     m = Mapping()
@@ -129,17 +143,29 @@ def build(conn, md_root: Path) -> Mapping:
                 conflicts.append({"md": rel, "how": how, "candidates": [c[0] for c in cands],
                                   "chosen": doc_hash, "rule": "content_hash_match"})
             else:
-                conflicts.append({"md": rel, "how": how, "candidates": [c[0] for c in cands],
-                                  "chosen": None, "rule": "unresolved_kept_orphan"})
-                stats["ambiguous"] += 1
-                stats["orphans"] += 1
-                mh = mirror_hash(rel)
-                m.orphans[mh] = (rel, p)
-                orphans_list.append(rel)
-                m.products.append({"rel": rel, "path": p, "hash_suffix": bool(hit),
-                                   "doc_hash": None, "size": p.stat().st_size,
-                                   "selected": False})
-                continue
+                # 2026-12-10（B 方案）：字节对不上时用**台账既成事实**裁决——若恰有一个
+                # 候选源在 document_products 里已把该 md_rel 记为自己的产物（上一轮 extract
+                # 认定过），就归属它。这不是按文件名猜：它沿用台账证据，避免 md 退化成孤儿后
+                # G1（源判 has_doc_contents=N）与 G2（md 判 0 题）互相打架、永远无解。
+                # 多个候选都声明过 → 仍不裁决，保持孤儿。
+                claimed = _product_claims(conn, rel, [c[0] for c in cands])
+                if len(claimed) == 1:
+                    doc_hash = claimed[0]
+                    stats[{"hash8": "by_hash8", "stem": "by_stem"}[how]] += 1
+                    conflicts.append({"md": rel, "how": how, "candidates": [c[0] for c in cands],
+                                      "chosen": doc_hash, "rule": "product_row_match"})
+                else:
+                    conflicts.append({"md": rel, "how": how, "candidates": [c[0] for c in cands],
+                                      "chosen": None, "rule": "unresolved_kept_orphan"})
+                    stats["ambiguous"] += 1
+                    stats["orphans"] += 1
+                    mh = mirror_hash(rel)
+                    m.orphans[mh] = (rel, p)
+                    orphans_list.append(rel)
+                    m.products.append({"rel": rel, "path": p, "hash_suffix": bool(hit),
+                                       "doc_hash": None, "size": p.stat().st_size,
+                                       "selected": False})
+                    continue
         elif len(cands) == 1:
             doc_hash = cands[0][0]
             stats[{"hash8": "by_hash8", "stem": "by_stem"}[how]] += 1
