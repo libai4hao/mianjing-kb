@@ -6,6 +6,15 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-10（第 2 批续：M18 / M19）
+
+- **M18**：`purge --rmdirs` 的上溯清理抽成 `_rmdir_emptied(emptied, roots)`，每层先查 `paths.is_link()`，
+  遇 junction/软链立即停手（旧实现只判"在 `--roots` 内 + 目录为空"，扫描后被换成链接的父目录会让
+  `listdir`/`rmdir` 作用在别处）。删除主链路五重复验不变。新增 2 条用例（链接守卫拦下 / 普通空壳照清）。
+- **M19 复核完成、暂不收口**：9 个 `safe_join` 调用点里 `gate.py` 实际已由 `hashing.sha256_file` 走 `open_verified`；
+  其余 8 处把路径交给外部进程/库（PDF/docx 转换器、PaddleOCR 子进程、copy）或仅 stat，`open_verified` 无法在不改造
+  这些接口的前提下注入；真正收口需 Windows 句柄级 no-follow 原语（`docs/63` #64），按 `docs/63` §8.5 单独排期。
+
 ## 2026-12-10（第 2 批续：M26 / M4）
 
 - **M26 G7 判据改锚点**：`verify_ledger.g7_docs` 改为委托 `doc_audit.check_repo()`（单一来源），问题以
