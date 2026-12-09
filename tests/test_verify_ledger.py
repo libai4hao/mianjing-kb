@@ -122,6 +122,34 @@ def test_g1_pass(mini_env):
     assert g["detail"]["classified"] == 2
 
 
+def test_g1_reports_stem_fallback_and_borrowed_docs(mini_env):
+    """2026-12-10 评审 S4（按推荐先只读评估）：G1 detail 给出同名族兜底与"借用"计数。
+
+    判据不变（仍 PASS/FAIL 照旧），只是把"同名多源下靠同名族才算已覆盖"的文档数摆出来，
+    生产上先看这个数再决定要不要把 G1 改成纯按身份校验。
+    """
+    kb, out = mini_env["kb"], mini_env["out"]
+    g0 = vl.g1_coverage(kb, out, {})
+    assert g0["detail"]["stem_fallback_docs"] == 2        # 无精确映射 → 两篇都走同名族
+    assert g0["detail"]["stem_borrowed_doc"] == 0         # 各自 stem 唯一，没有借用
+
+    # 造一份同名不同源的件：03-数据库/甲.pdf（stem 与 02-Java进阶/甲.pdf 相同）
+    kb.execute("INSERT INTO source_documents (doc_hash, sha256, file_name, ext, size_bytes, "
+               "src_path, dir_path, status, batch_id, first_seen_at, last_seen_at, note) "
+               "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+               ("duphash", "duphash" + "0" * 56, "甲.pdf", ".pdf", 3,
+                str(mini_env["corpus"] / "03" / "甲.pdf"), "03-数据库", "classified",
+                "t", "now", "now", None))
+    kb.commit()
+    g = vl.g1_coverage(kb, out, {})
+    d = g["detail"]
+    assert d["stem_borrowed_doc"] == 1                    # 自身无 doc_contents，靠同名族算覆盖
+    assert d["stem_borrowed_pass"] == 0                   # 但没有题 → G1 仍 FAIL，不放行
+    assert d["stem_borrowed_samples"][0]["rel"] == "03-数据库/甲.pdf"
+    assert d["stem_borrowed_samples"][0]["shared_sources"] == 2
+    assert g["state"] == "FAIL"                           # 判据未变
+
+
 def test_g1_fail_and_backfill_plan(mini_env):
     out = mini_env["out"]
     out.execute("DELETE FROM questions WHERE qid=2")          # 乙：有 doc 无题

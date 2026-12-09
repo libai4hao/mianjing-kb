@@ -193,6 +193,14 @@ def g1_coverage(kb_conn, out_conn, skip: dict[str, str],
     fails, n_skip = [], 0
     exact_map = _rel_to_md_map()
     n_exact = 0
+    # 2026-12-10 评审 S4（按推荐：先只读评估，不动判据）：统计"同名多源 + 靠同名族兜底
+    # 才算有 doc_contents"的文档。生产上先看这个计数，再决定要不要把 G1 改成纯按身份校验。
+    stem_sources: dict[str, list[str]] = {}
+    for r in rows:
+        stem_sources.setdefault(
+            norm_stem(base_stem(Path(r["file_name"]).stem)), []).append(r["doc_hash"])
+    n_stem_fallback = n_borrowed_doc = n_borrowed_pass = 0
+    borrowed_samples: list[dict] = []
     for r in rows:
         rel = f"{r['dir_path']}/{r['file_name']}" if r["dir_path"] else r["file_name"]
         stem = norm_stem(base_stem(Path(r["file_name"]).stem))
@@ -215,6 +223,19 @@ def g1_coverage(kb_conn, out_conn, skip: dict[str, str],
         mirrors = [mirror_hash_of(x) for x in md_rels]
         has_doc = (r["doc_hash"] in dc_doc) or bool(md_rels)
         has_q = (r["doc_hash"] in q_docs) or any(m in q_docs for m in mirrors)
+        if not exact:
+            n_stem_fallback += 1
+            shared = len(stem_sources.get(stem, [])) > 1
+            if shared and has_doc and r["doc_hash"] not in dc_doc:
+                # 自身没有 doc_contents 行，靠同名族的 md 算"已覆盖"——同名多源时可能张冠李戴
+                n_borrowed_doc += 1
+                if has_q:
+                    n_borrowed_pass += 1
+                if len(borrowed_samples) < 10:
+                    borrowed_samples.append({
+                        "rel": rel, "doc_hash": r["doc_hash"], "stem": stem,
+                        "shared_sources": len(stem_sources.get(stem, [])),
+                        "has_questions": "Y" if has_q else "N"})
         if has_doc and has_q:
             continue
         if rel in skip:
@@ -273,7 +294,14 @@ def g1_coverage(kb_conn, out_conn, skip: dict[str, str],
     return _gate("G1", "源-库全覆盖", "硬", state, fails,
                  {"classified": len(rows), "skipped_by_log": n_skip,
                   "exact_rel_mapped": n_exact,
-                  "note": "优先精确源→md 映射（backfill/gate_report），找不到才按同名族判定"}, sql)
+                  "stem_fallback_docs": n_stem_fallback,
+                  "stem_borrowed_doc": n_borrowed_doc,
+                  "stem_borrowed_pass": n_borrowed_pass,
+                  "stem_borrowed_samples": borrowed_samples,
+                  "note": "优先精确源→md 映射（backfill/gate_report），找不到才按同名族判定；"
+                          "stem_borrowed_* 是同名多源下靠同名族才算已覆盖的文档数——"
+                          "先在生产上只读复核这个计数，再决定是否把 G1 改成纯按身份校验"
+                          "（docs/64 S4）"}, sql)
 
 
 # ---------------- G2 转换链闭环 ----------------

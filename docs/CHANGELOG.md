@@ -6,6 +6,16 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-10（S4 拍板）
+
+- **S4 拍板落地**（`docs/64` §2）：G4 向量内容抽样**有意不做**（需重算向量、依赖 embedding 模型，
+  成本与收益不匹配；G4 已有 qid 集 + vec0 元数据逐行校验）。
+- `verify_ledger.g1_coverage` 新增**只读诊断**（判据不变）：`stem_fallback_docs`（走同名族兜底的文档数）、
+  `stem_borrowed_doc` / `stem_borrowed_pass`（同名多源下自身无 `doc_contents`、靠同名族的 md 才算已覆盖的文档数，
+  后者是"借用且还通过"的最危险情形）与 `stem_borrowed_samples`（前 10 条样例）。
+  生产上先只读跑 `kb verify` 看这三个计数，再决定是否把 G1 改成纯按身份校验。
+- 新增 1 条回归用例（同名不同源 → `stem_borrowed_doc=1`、`stem_borrowed_pass=0`、G1 仍 FAIL）。
+
 ## 2026-12-10（第 2 批部分）
 
 - **评审第 2 批（部分）修复**（明细见 `docs/64` §4.1）：
