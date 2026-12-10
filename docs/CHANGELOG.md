@@ -6,6 +6,23 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-10（S1 剩余：chunk_regress 回归集 fixture 化，CI 可跑）
+
+- **问题**：`eval/chunk_regress/docs.txt` 只存 20 个 `doc_hash`，原文在语料根、映射在台账里，
+  CI（无台账/无语料）无法跑切题回归——chunker 改坏了只能靠人工重跑。
+- **新增 `--fixtures` 模式**：`chunk_regress --fixtures` 以仓库内合成 md
+  （`eval/chunk_regress/fixtures/*.md`）当"镜像"，生产链路文本仍走 `extract.text_of`，
+  双口径（原始 md vs text_of）照旧；基线是独立的 `eval/chunk_regress/fixtures_baseline.json`，
+  `--make` 仍需 `--force`（防顺手重建把门禁变绿）。
+- **4 篇合成样本**（人工编写，无真实语料）：编号题 + 空答案 + 长答案、章节标题噪声、
+  代码围栏 + 表格、行内粘连题号 + 无题号问答。当前基线：题 24 / 空答案 1 / 弱题 0 /
+  答案吞行 0 / 答案串题 0 / structure_loss 0。
+- **CI 增一步** `python -m mianjing_kb.chunk_regress --fixtures`；pytest 增
+  `tests/test_chunk_regress_fixtures.py` 5 条（基线完整性、PASS、题数漂移 FAIL、
+  样本内容改动 FAIL、`--make` 无 `--force` 退出 2）。
+- 真实语料的 20 篇回归（`--db` + 语料根）仍是人工门禁，两者互补：fixtures 守行为形状，
+  真实集守生产口径。
+
 ## 2026-12-10（C3 破坏性迁移显式化 + S5 一条命令 `rebuild`）
 
 - **C3 开库不再静默删行**：`kb/db.py` 新增 `DESTRUCTIVE_MIGRATIONS`（当前只有 016 去重）与只读预演

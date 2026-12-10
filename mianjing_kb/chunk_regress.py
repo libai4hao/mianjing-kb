@@ -49,6 +49,10 @@ MONOTONIC_KEYS = ("weak_questions", "probe", "answer_head_dropped", "a_bleed")
 PROD_PREFIX = "prod_"   # 生产链路（text_of → chunk_v2）口径前缀
 PROD_KEYS = tuple(PROD_PREFIX + k for k in KEYS)
 DEFAULT_META = "eval/chunk_regress/docs_meta.json"
+# 仓库内自带回归素材（2026-12-10 评审 S1 剩余部分）：合成 md，不含真实语料，
+# 不依赖台账/语料根，CI 里能真跑切题回归。
+FIXTURE_DIR = "eval/chunk_regress/fixtures"
+FIXTURE_BASELINE = "eval/chunk_regress/fixtures_baseline.json"
 
 
 def measure(md_text: str) -> dict:
@@ -214,6 +218,33 @@ def run(doc_hashes: list[str], db_path: Path, corpus_root: Path,
             "total": total, "per_doc": per}
 
 
+def run_fixtures(md_dir: Path) -> dict:
+    """仓库内 fixture 回归：`md_dir/*.md` 当"镜像"，文档名即 doc_hash（S1 剩余部分）。
+
+    与 `run()` 的区别只有取文本的一步：这里不查 `document_products`、不碰语料根，
+    直接读仓库内合成 md；生产链路文本仍走 `extract.text_of`（md/txt 分支），
+    所以双口径（原始 md vs text_of）照旧成立，CI 不需要台账或真实语料。
+    """
+    per = {}
+    for p in sorted(Path(md_dir).glob("*.md")):
+        h = p.stem
+        try:
+            data = p.read_bytes()
+        except OSError:
+            per[h] = {"missing": True}
+            continue
+        text, _enc = textio.read_text_info(p)
+        prod = extract.text_of(p)
+        per[h] = {**measure_chain(text, prod if prod is not None else ""),
+                  "md_hash": _digest(data), "features": features(text)}
+    ok = [v for v in per.values() if not v.get("missing")]
+    total = {k: sum(v.get(k, 0) for v in ok) for k in KEYS + PROD_KEYS}
+    return {"docs": len(per),
+            "missing": sum(1 for v in per.values() if v.get("missing")),
+            "structure_loss": sum(1 for v in ok if v.get("structure_loss")),
+            "total": total, "per_doc": per}
+
+
 def compare(cur: dict, base: dict) -> dict:
     """按容差判 PASS/FAIL；返回可读的违规项。
 
@@ -285,8 +316,22 @@ def main(argv=None) -> int:
     ap.add_argument("--force", action="store_true",
                     help="配合 --make：确认覆盖现有基线（防顺手重建把门禁变绿）")
     ap.add_argument("--check", action="store_true", help="对比基线（默认行为）")
+    ap.add_argument("--fixtures", nargs="?", const=FIXTURE_DIR, default=None,
+                    help="用仓库内合成 md 当回归集（默认 eval/chunk_regress/fixtures），"
+                         "不需要台账/语料根，CI 可跑；配套基线默认 fixtures_baseline.json")
     ap.add_argument("--json", action="store_true", help="输出 JSON")
     args = ap.parse_args(argv)
+
+    fixture_dir = Path(args.fixtures) if args.fixtures else None
+    if fixture_dir is not None:
+        if not fixture_dir.is_dir():
+            print(f"[fatal] fixture 目录不存在：{fixture_dir}", file=sys.stderr)
+            return 2
+        result = run_fixtures(fixture_dir)
+        baseline_arg = args.baseline
+        if baseline_arg == "eval/chunk_regress/baseline.json":
+            baseline_arg = FIXTURE_BASELINE   # fixtures 模式默认写/读独立基线
+        return _finish(result, Path(baseline_arg), args)
 
     docs_path = Path(args.docs)
     hashes = [x.strip() for x in docs_path.read_text(encoding="utf-8").splitlines()
@@ -296,7 +341,11 @@ def main(argv=None) -> int:
         return 2
     result = run(hashes, Path(args.db), Path(args.corpus_root),
                  meta=load_meta(Path(args.meta)))
+    return _finish(result, Path(args.baseline), args)
 
+
+def _finish(result: dict, baseline_path: Path, args) -> int:
+    """--make / --check 的共用出口（语料模式与 fixtures 模式同一套判定）。"""
     if args.make:
         # #5：不完整测量不得成为基线——全缺失/部分缺失的基线会让 --check 空过。
         if result["missing"]:
@@ -316,19 +365,18 @@ def main(argv=None) -> int:
             print("[fatal] --make 会覆盖现有基线：确认切题行为是有意改变后加 --force；"
                   "只想对比请用 --check（不写基线）。", file=sys.stderr)
             return 2
-        Path(args.baseline).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.baseline).write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n",
-                                       encoding="utf-8")
-        print(json.dumps({"baseline": str(args.baseline), "total": result["total"],
+        baseline_path.parent.mkdir(parents=True, exist_ok=True)
+        baseline_path.write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n",
+                                 encoding="utf-8")
+        print(json.dumps({"baseline": str(baseline_path), "total": result["total"],
                           "missing": result["missing"],
                           "structure_loss": result["structure_loss"]}, ensure_ascii=False))
         return 0
 
-    base_path = Path(args.baseline)
-    if not base_path.exists():
-        print(f"[fatal] 基线不存在：{base_path}（先跑 --make）", file=sys.stderr)
+    if not baseline_path.exists():
+        print(f"[fatal] 基线不存在：{baseline_path}（先跑 --make）", file=sys.stderr)
         return 2
-    base = json.loads(base_path.read_text(encoding="utf-8"))
+    base = json.loads(baseline_path.read_text(encoding="utf-8"))
     verdict = compare(result, base)
     if args.json:
         print(json.dumps({"current": result["total"], "baseline": base.get("total"),
