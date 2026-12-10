@@ -319,6 +319,31 @@ def test_rag_cluster_keeps_second_variant_when_answer_differs(tmp_path):
     con.close()
 
 
+def test_rag_cluster_multi_membership_is_deterministic(tmp_path):
+    """M10：同一 q_key 挂在多个簇时，取字典序最小的 canonical_id，且与行顺序无关。"""
+    con = _dedupe_db(tmp_path / "multi.db")
+    con.executescript("CREATE TABLE canonical_dependents(q_key TEXT, canonical_id TEXT);")
+    _insert_dedupe_row(con, 1, "d1", "Java 集合 List 和 Set 区别", "List 有序。", "d1:q1", "n1")
+    _insert_dedupe_row(con, 2, "d2", "Java 集合 List 与 Set 有什么不同", "List 有序。", "d2:q2", "n2")
+    con.executemany("INSERT INTO canonical_dependents VALUES(?,?)", [
+        ("d1:q1", "cluster-9"), ("d1:q1", "cluster-2"),
+        ("d2:q2", "cluster-2"), ("d2:q2", "cluster-7")])
+    con.commit()
+    out_a = rag_contexts(con, "Java 集合", 5)
+    # 两题都归到 cluster-2 → 同簇去重只留一条代表
+    assert len(out_a["contexts"]) == 1
+    assert out_a["contexts"][0]["duplicates"] == 2
+
+    con.execute("DELETE FROM canonical_dependents")
+    con.executemany("INSERT INTO canonical_dependents VALUES(?,?)", [
+        ("d1:q1", "cluster-2"), ("d1:q1", "cluster-9"),
+        ("d2:q2", "cluster-7"), ("d2:q2", "cluster-2")])
+    con.commit()
+    out_b = rag_contexts(con, "Java 集合", 5)
+    assert [c["q_key"] for c in out_b["contexts"]] == [c["q_key"] for c in out_a["contexts"]]
+    con.close()
+
+
 def test_rag_context_budget_keeps_rank_order(tmp_path):
     con = _dedupe_db(tmp_path / "budget.db")
     for i in range(1, 4):

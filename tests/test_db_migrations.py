@@ -284,6 +284,19 @@ def test_009_partial_state_is_completed(tmp_path):
 
 
 # ---------------- T14：迁移事务化 + 并发保护 ----------------
+def test_022_cd_qkey_index_exists(tmp_path):
+    """M10：`canonical_dependents` 必须能按 `q_key` 走索引（rag_contexts 的反查路径）。"""
+    conn = db.connect(tmp_path / "kb.sqlite")
+    indexes = {r["name"] for r in conn.execute(
+        "PRAGMA index_list(canonical_dependents)").fetchall()}
+    assert "idx_cd_qkey" in indexes
+    plan = conn.execute(
+        "EXPLAIN QUERY PLAN SELECT q_key, canonical_id FROM canonical_dependents "
+        "WHERE q_key IN ('a','b')").fetchall()
+    assert any("idx_cd_qkey" in str(tuple(r)) for r in plan)
+    conn.close()
+
+
 def test_010_batches_state_column(tmp_path):
     conn = db.connect(tmp_path / "kb.sqlite")
     assert {"state", "updated_at"} <= _cols(conn, "batches")

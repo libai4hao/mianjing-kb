@@ -574,6 +574,18 @@ def _ensure_llm_attempts(conn: sqlite3.Connection) -> None:
         " PRIMARY KEY (qid, phase))")
 
 
+def _ensure_cd_qkey_index(conn: sqlite3.Connection) -> None:
+    """022：`canonical_dependents.q_key` 补索引（2026-12-10 评审 M10）。
+
+    表上原有 `idx_cd_canon`(canonical_id) / `idx_cd_doc`(doc_hash)，而 `rag_contexts`
+    每次都是按 `q_key IN (...)` 反查所属簇——没有索引就是全表扫。这是纯加速，不动数据。
+    """
+    tables = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    if "canonical_dependents" in tables:
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cd_qkey ON canonical_dependents(q_key)")
+
+
 MIGRATIONS = [
     ("001_init", _init_schema),
     ("002_parent_dir", _ensure_parent_dir),
@@ -596,6 +608,7 @@ MIGRATIONS = [
     ("019_answer_source", _ensure_answer_source),
     ("020_gate_md_hash", _ensure_gate_md_hash),
     ("021_llm_attempts", _ensure_llm_attempts),
+    ("022_cd_qkey_index", _ensure_cd_qkey_index),
 ]
 
 

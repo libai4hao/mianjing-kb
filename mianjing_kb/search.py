@@ -411,14 +411,24 @@ def _dedupe_exact(rows: list[dict]) -> list[dict]:
 
 
 def _canonical_ids(con, rows: list[dict]) -> dict[str, str]:
-    keys = [str(r.get("q_key") or "") for r in rows if r.get("q_key")]
+    """q_key → canonical_id。
+
+    评审 M10 两处：① `canonical_dependents` 只在 `canonical_id` 上有索引，按 `q_key` 查是
+    全表扫（每次 `rag_contexts` 都扫一遍）——迁移 022 已补 `idx_cd_qkey`；② 同一 `q_key`
+    在表里可以挂到多个簇（PK 是 `(canonical_id, q_key)`），原实现用 dict 推导"后者覆盖
+    前者"，取到哪条取决于 SQLite 返回顺序——现在显式 `ORDER BY canonical_id` 并保留
+    字典序最小的那个，同一份库每次结果一致。
+    """
+    keys = sorted({str(r.get("q_key") or "") for r in rows if r.get("q_key")})
     if not keys:
         return {}
     try:
         q = ("SELECT q_key, canonical_id FROM canonical_dependents "
-             "WHERE q_key IN (%s)" % ",".join("?" for _ in keys))
-        return {str(r["q_key"]): str(r["canonical_id"])
-                for r in con.execute(q, keys).fetchall()}
+             "WHERE q_key IN (%s) ORDER BY canonical_id" % ",".join("?" for _ in keys))
+        out: dict[str, str] = {}
+        for r in con.execute(q, keys).fetchall():
+            out.setdefault(str(r["q_key"]), str(r["canonical_id"]))
+        return out
     except Exception:  # noqa: BLE001 —— 旧库/测试库没有簇表
         return {}
 

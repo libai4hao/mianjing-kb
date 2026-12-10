@@ -6,6 +6,19 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-10（medium/low 第三批：M10 簇反查索引与多簇确定性）
+
+- **新迁移 `022_cd_qkey_index`**：`canonical_dependents` 补 `idx_cd_qkey(q_key)`。原表只有
+  `idx_cd_canon` / `idx_cd_doc`，而 `rag_contexts` 每次按 `q_key IN (...)` 反查所属簇，
+  生产台账 19,015 行只能整表扫覆盖索引。落地后查询计划变 `SEARCH ... USING INDEX idx_cd_qkey`，
+  同一批 12 个 `q_key` 跑 200 次反查 289.8 ms → 6.7 ms（约 43×）。纯建索引，不动数据。
+- **`search._canonical_ids` 多簇确定性**：表 PK 是 `(canonical_id, q_key)`，同一 `q_key` 理论上
+  可挂多簇；原实现用 dict 推导"后者覆盖前者"，取到哪条看 SQLite 返回顺序。改为
+  `ORDER BY canonical_id` + `setdefault`，固定取字典序最小的簇，并在 IN 列表前去重。
+  生产实测当前多簇 `q_key` 为 **0** 条，属潜在缺陷而非正在出错。
+- 新增 2 条用例：`test_db_migrations`（索引存在 + `EXPLAIN QUERY PLAN` 命中）、
+  `test_search`（同一 `q_key` 两簇、插入顺序相反时结果一致）。
+
 ## 2026-12-10（medium/low 第二批：M2 题型假继承、M23 标签身份漂移）
 
 - **M2 默认题型不再是治理证据**：`chunker.py` 把 `_QTYPE_DEFAULT = "八股"` 公开成 `QTYPE_DEFAULT` 作单一事实源。
