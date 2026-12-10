@@ -1,10 +1,34 @@
 # 工程变更日志（CHANGELOG）
 
-> 状态：现行 · 最后更新：2026-12-10 · 适用版本：v2-R3
+> 状态：现行 · 最后更新：2026-12-11 · 适用版本：v2-R3
 >
 > 只记**工程变更**（代码、门禁、依赖、文档结构），不记数据快照——题数、库大小会随重建漂移，
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
+
+## 2026-12-11（medium/low 第七批：low 收口 L1/L7/L8/L10/L11/L13，L2 判为不改）
+
+- **L1 R8 续块 span 左漂**：`_paras_with_spans` 增加按行映射分支（`_seg_offset_map` / `_orig_at`）——
+  答案区剔除页码/水印后 `a_text` 在原文里不连续，"起始偏移 + 段内累加"会随剔除量左漂；
+  能按 `a_segs` 拼回原文就建偏移阶梯表，拼不上（`a_text` 被裁过）退回旧口径。
+  仅影响 `chunk(split_long=True)`，生产 `chunk_v2` 不受影响，`chunk_regress --check` 数字不变。
+- **L2 页码当答案首行：不改**。`RE_PAGE` 也匹配裸数字，"页码 vs 数值答案"在题干后首行不可判别；
+  吞掉的代价是整题空答案（coverage 仍报 1.0），误放只是答案多一行。冲突写进 `_looks_like_answer_head` docstring。
+- **L7 列名白名单**：新增 `_check_columns()`，`upsert_document` / `record_batch` 拼 INSERT 前对
+  `PRAGMA table_info` 校验，未知列抛 `ValueError`。`ingest_queue` 视图的 f-string 拼常量不动——
+  它在迁移 002 的函数体里，迁移 checksum = 函数源码 sha256，改一个字符就让已上线库开库 `RuntimeError`。
+- **L8 缺 `sqlite_vec` 不降级**：`vector_search` 先探活扩展（缺了抛 `VectorUnavailable`）再加载模型，
+  `hybrid_search` 得以按 docstring 承诺降级关键词，且不会在缺扩展时白下载 ONNX 模型。
+- **L10 PDF 句柄与墙钟**：`pdf_to_md` 改 `try/finally` 必关句柄（页数超预算的老路径不再把
+  `Document` 交给 GC，Windows 上会挡住删/挪）；`pdfbudget` 新增 `Deadline` 墙钟预算
+  （默认 120s，`KB_PDF_MAX_SECONDS` 可覆盖），图片抽取逐页、页数检查后与文本抽取后各查一次。
+- **L11 失败清单句柄**：`run_review` 从"每条失败 open 一次"改为整批一次打开，与 `run_batch` 同口径。
+- **L13 测试环境隔离**：`tests/conftest.py` 顶层装 `KB_*` 沙箱（早于任何 `mianjing_kb.*` 导入），
+  `pytest_configure` 兜底断言生效，`KB_TEST_KEEP_ENV=1` 保留逃生口；`KB_META_DIR` 不动。
+  另加 `empty_kb_db` 夹具。**实证**：沙箱落地前的一次全量测试把迁移 023 落到了生产台账
+  （数据行数不变，门禁报告转 STALE），落地后复跑不再触碰生产库；STALE 已通过重跑 `verify_ledger` 消除。
+- 新增 11 条用例（`tests/test_low_fixes.py` 10 条 + `test_batch_label` 1 条 open 次数断言）。
+  全量 1542 用例 / 0 failed / 0 error（skipped 11），`ruff` 干净，`doc_audit` 70 份通过，`privacy_scan` 356 文件 0 命中。
 
 ## 2026-12-10（medium/low 第六批：M21 依赖锁定 + L6/L9/L12/L14）
 

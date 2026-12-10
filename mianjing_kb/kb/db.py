@@ -183,6 +183,23 @@ def _column_exists(conn: sqlite3.Connection, table: str, column: str) -> bool:
     return any(r["name"] == column for r in rows)
 
 
+def _check_columns(conn: sqlite3.Connection, table: str, cols) -> None:
+    """拼 INSERT 的列名白名单校验（L7）：列名只来自调用方 dict 的 key。
+
+    代码里所有列名都是字面量，但 `upsert_document(row)` / `record_batch(**kw)` 的 key
+    是调用方给的——拼进 SQL 前先对一次 `PRAGMA table_info`，拼错了要在拼 SQL 时报
+    明确的列名错误，而不是让 SQLite 报 "no such column" 或把值塞错列。
+    """
+    allowed = {r["name"] for r in conn.execute(f'PRAGMA table_info("{table}")')}
+    bad = [c for c in cols if c not in allowed]
+    if bad:
+        raise ValueError(f"{table}: 未知列 {bad}；可用列 {sorted(allowed)}")
+
+
+# 注意：`_ensure_parent_dir`（迁移 002）的**函数体**不能改——迁移 checksum 是函数源码
+# 的 sha256，改注释都会让已上线库开库时 RuntimeError（要演进只能新增迁移）。它里面
+# 用 f-string 拼 `status.CLASSIFIED` / `config.QUARANTINE_PREFIX` 两个常量，风险仅是
+# "常量里混进单引号会打断 DDL"，由 `tests/test_db_migrations.py` 的常量断言兜住。
 def _ensure_parent_dir(conn: sqlite3.Connection) -> None:
     """补 parent_dir（父目录名）字段 + 可入库清单视图（002）。"""
     if not _column_exists(conn, "source_documents", "parent_dir"):
@@ -874,6 +891,7 @@ def upsert_document(conn: sqlite3.Connection, row: dict, *, overwrite: bool = Fa
     返回 'inserted' / 'exists'。
     """
     cols = list(row.keys())
+    _check_columns(conn, "source_documents", cols)
     placeholders = ",".join("?" for _ in cols)
     action = "DO NOTHING"
     if overwrite:
@@ -888,6 +906,7 @@ def upsert_document(conn: sqlite3.Connection, row: dict, *, overwrite: bool = Fa
 def record_batch(conn: sqlite3.Connection, **kw) -> None:
     """写批次摘要：普通 INSERT，batch_id 冲突直接报错，不静默覆盖上一批统计。"""
     cols = list(kw.keys())
+    _check_columns(conn, "batches", cols)
     conn.execute(
         f"INSERT INTO batches ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
         [kw[c] for c in cols],

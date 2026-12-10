@@ -895,6 +895,33 @@ def test_run_review_updates_states(mini_db, monkeypatch, tmp_path):
     assert json.loads(note2)["suggestion"]["topic"] == "Redis"
 
 
+def test_run_review_opens_failed_log_once(mini_db, monkeypatch, tmp_path):
+    """L11：失败清单整批只开一次句柄（原来每条失败 `open("a")` 一次，批量全失败
+    时白开成千上万个句柄）。断言 open 次数 + 内容行数，防止"改成一次性打开"时漏写。"""
+    for qid in (1, 2, 3):
+        _stage(mini_db, qid, "玄学")
+    mini_db.commit()
+
+    def boom(cfg, row):
+        raise RuntimeError("LLM 超时")
+
+    monkeypatch.setattr(bl, "review_one", boom)
+    fp = tmp_path / "rf.jsonl"
+    opens: list[int] = []
+    real_open = Path.open
+
+    def counting_open(self, *args, **kwargs):
+        if Path(self) == fp:
+            opens.append(1)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", counting_open)
+    out = bl.run_review(CFG, mini_db, failed_path=fp)
+    assert out["failed"] == 3
+    assert len(opens) == 1
+    assert len(fp.read_text(encoding="utf-8").splitlines()) == 3
+
+
 
 def test_review_budget_stops_and_consumes_inflight(mini_db, monkeypatch, tmp_path):
     """复核达到预算后停止补单，但已在途复核均要更新 staging。"""

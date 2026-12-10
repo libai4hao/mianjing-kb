@@ -1131,6 +1131,12 @@ def _looks_like_answer_head(line: str) -> bool:
     这两类一旦被水印/页码规则吞掉，题就变成空答案且 coverage 仍报 1.0。
     实测 20 篇固定语料里「题干后首行」的水印命中 237 处，绝大多数是
     `普通人`/`高手`/`面试点评` 这类版式标签，不能一刀切放过，故只放这两类。
+
+    纯数字这条是有意"宁放不吞"的：页码（`RE_PAGE` 也匹配裸数字）与数值答案在
+    这一行上不可区分，吞掉的代价是整题空答案且 coverage 仍报 1.0，而误放一个
+    页码只是答案前缀多一行。评审 L2 提议"page 行不放行"，与
+    `tests/test_answer_head_drop.py::test_numeric_answers_survive_page_rule`
+    的直接要求冲突，故**不改代码**，口径记在 docs/64 §3.3 L2。
     """
     s = (line or "").strip()
     if not s:
@@ -2234,7 +2240,7 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
             continue
         head_end = (b["a_segs"][0][0] if b.get("a_segs")
                     else b["source_span"][0] + head_len_of(md_text, b["source_span"][0]))
-        parts = _paras_with_spans(b["a_text"], head_end)
+        parts = _paras_with_spans(b["a_text"], head_end, b.get("a_segs"), md_text)
         runs, acc, acc_tok, run_start = [], "", 0, None
         for ptext, (ps, pe) in parts:
             pt = _tokens(ptext)
@@ -2271,13 +2277,48 @@ def head_len_of(md_text: str, start: int) -> int:
     return (nl - start + 1) if nl != -1 else (len(md_text) - start)
 
 
-def _paras_with_spans(a_text: str, base: int):
-    """a_text 按空行切段 → [(段文本, [s,e])]，span 相对原文。"""
+def _seg_offset_map(a_text: str, segs, md_text: str):
+    """`a_text` 偏移 → 原文偏移的阶梯表；对不上返回 None。
+
+    答案区剔除页码/水印后 `a_text` 在原文里**不连续**（L1），此时"起始偏移 + 段落内
+    累加"会随剔除量左漂。`a_segs` 给了每行在原文里的真实位置，按行拼一遍能还原
+    精确映射；`a_text` 与拼出来的行文本不一致（被 `_reclaim_stem_continuation`
+    裁过）就放弃，由调用方退回旧口径。
+    """
+    pieces = [md_text[s:e] for s, e in segs]
+    if "".join(pieces).rstrip("\n") != a_text:
+        return None
+    a_starts, o_starts, off = [], [], 0
+    for (s, _e), piece in zip(segs, pieces):
+        a_starts.append(off)
+        o_starts.append(s)
+        off += len(piece)
+    return a_starts, o_starts
+
+
+def _orig_at(mapping, x: int) -> int:
+    """把 `a_text` 偏移换成原文偏移（落在某一行内则按行内相对位置平移）。"""
+    a_starts, o_starts = mapping
+    i = max(0, bisect.bisect_right(a_starts, x) - 1)
+    return o_starts[i] + (x - a_starts[i])
+
+
+def _paras_with_spans(a_text: str, base: int, segs=None, md_text: Optional[str] = None):
+    """a_text 按空行切段 → [(段文本, [s,e])]，span 相对原文。
+
+    给了 `segs` + `md_text` 就按行映射算偏移（答案区有空洞也准，见 L1）；
+    映射对不上或没给，退回 `base` 累加的旧口径。
+    """
+    mapping = _seg_offset_map(a_text, segs, md_text) if (segs and md_text is not None) else None
     parts, pos = [], 0
     for m in re.finditer(r'\n[ \t]*\n', a_text):
-        parts.append((a_text[pos:m.end()], (base + pos, base + m.end())))
+        seg = ((_orig_at(mapping, pos), _orig_at(mapping, m.end()))
+               if mapping else (base + pos, base + m.end()))
+        parts.append((a_text[pos:m.end()], seg))
         pos = m.end()
-    parts.append((a_text[pos:], (base + pos, base + len(a_text))))
+    seg = ((_orig_at(mapping, pos), _orig_at(mapping, len(a_text)))
+           if mapping else (base + pos, base + len(a_text)))
+    parts.append((a_text[pos:], seg))
     return parts
 
 

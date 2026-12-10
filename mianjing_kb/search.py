@@ -5,7 +5,7 @@
 - vec：bge-small-zh-v1.5 (fastembed ONNX, 512维) 对 vec_questions 做 KNN——需先跑 embed_questions.py
 - hybrid：双路各取 top n → RRF 融合 score=Σ 1/(60+rank) → 并列时命中查询实体词的题优先
 用法：
-    python -m mianjing_kb.search "HashMap 扩容"                     # 默认 hybrid（无向量表自动降级 kw）
+    python -m mianjing_kb.search "HashMap 扩容"                     # 默认 hybrid（无向量表 / 无 sqlite_vec / 模型不可用都自动降级 kw）
     python -m mianjing_kb.search "端口" --topic MySQL --limit 5
 """
 from __future__ import annotations
@@ -204,12 +204,22 @@ def vector_search(con, query: str, limit: int = 10, topic: str | None = None,
                   qtype: str | None = None, difficulty: int | None = None,
                   position: str | None = None, quality: str | None = None,
                   tags=None) -> list[dict]:
+    """向量通道：vec_questions 上的 KNN。
+
+    L8：`vec_questions` 是 vec0 虚表，没有 sqlite_vec 扩展时连 SELECT 都做不到。
+    原来这条 `import` 直接抛 ImportError，绕过 `hybrid_search` 的降级（只捕
+    `VectorUnavailable`），与模块 docstring「无向量表自动降级 kw」的承诺不符。
+    现在先探活扩展、再加载模型——缺扩展时按"不可用"降级，且不会白下载模型。
+    """
+    try:
+        import sqlite_vec  # noqa: F401 —— 仅探活：真正加载在 `_con()`
+    except ImportError as ex:
+        raise VectorUnavailable(f"sqlite_vec 未安装，向量通道不可用：{ex}") from ex
     from mianjing_kb.embed_questions import embed_texts, vec_metadata_ready  # 惰性加载模型
     try:
         vec = embed_texts([query])[0]
     except Exception as ex:  # noqa: BLE001 —— 模型下载/ONNX/推理失败统一视为可降级
         raise VectorUnavailable(f"向量模型不可用：{type(ex).__name__}: {ex}") from ex
-    import sqlite_vec
     meta = vec_metadata_ready(con)
     # 标量字段可下推；多选/标签只能在 KNN 后过滤。旧表没有 metadata 时，
     # topic/qtype/difficulty 也是后过滤，必须一起纳入过采样判断。

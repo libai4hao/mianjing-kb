@@ -1102,7 +1102,10 @@ def run_review(cfg, conn, *, limit: int = 0, budget: float = 10.0,
             pending[pool.submit(_worker, target)] = target
             submitted += 1
 
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+    # L11：失败清单整批开一次句柄（原来每条失败 `failed_path.open("a")` 一次，
+    # 大批量全失败时白开成千上万个句柄）。`run_batch` 早就是这个口径。
+    with failed_path.open("a", encoding="utf-8") as fail_fh, \
+            ThreadPoolExecutor(max_workers=max_workers) as pool:
         submit_available(pool)
         while pending:
             finished, _ = wait(tuple(pending), return_when=FIRST_COMPLETED)
@@ -1131,8 +1134,7 @@ def run_review(cfg, conn, *, limit: int = 0, budget: float = 10.0,
                     failed.append({"qid": row["qid"],
                                    "err": f"{type(exc).__name__}: {str(exc)[:160]}",
                                    "at": datetime.now().strftime(NOW_FMT)})
-                    with failed_path.open("a", encoding="utf-8") as fh:
-                        fh.write(json.dumps(failed[-1], ensure_ascii=False) + "\n")
+                    fail_fh.write(json.dumps(failed[-1], ensure_ascii=False) + "\n")
                     continue
                 if res["verdict"] == "agree":
                     note = res["note"]

@@ -6,16 +6,26 @@
 覆盖（KB_PDF_MAX_*），默认值按生产语料实测留足余量：
 - 最大渲染像素 40M（A4@200dpi ≈ 3.9M，超大幅面工程图也够用）；
 - 单图解码字节 64MiB、单 PDF 图片累计 512MiB、图片张数 2000；
-- 单 PDF 页数 5000（生产最大合订本 ~1500 页）。
+- 单 PDF 页数 5000（生产最大合订本 ~1500 页）；
+- 单 PDF 墙钟 120s（L10）：页数/字节预算管不了"页数不多但每页都慢"的挂死。
 """
 from __future__ import annotations
 
 import os
+import time
 
 
 def _env_int(name: str, default: int) -> int:
     try:
         v = int(os.environ.get(name, "") or default)
+        return v if v > 0 else default
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        v = float(os.environ.get(name, "") or default)
         return v if v > 0 else default
     except ValueError:
         return default
@@ -27,6 +37,7 @@ MAX_IMAGES_PER_DOC = _env_int("KB_PDF_MAX_IMAGES", 2000)
 MAX_IMAGE_TOTAL_BYTES = _env_int("KB_PDF_MAX_IMAGE_TOTAL_BYTES", 512 * 1024 * 1024)
 MAX_PDF_PAGES = _env_int("KB_PDF_MAX_PAGES", 5000)
 MAX_TOC_ENTRIES = _env_int("KB_PDF_MAX_TOC", 10_000)
+MAX_SECONDS = _env_float("KB_PDF_MAX_SECONDS", 120.0)
 
 
 class ResourceBudgetError(ValueError):
@@ -61,3 +72,26 @@ def check_image_decode(width: int, height: int, channels: int,
 def check_page_count(n: int, *, max_pages: int = MAX_PDF_PAGES) -> None:
     if n > max_pages:
         raise ResourceBudgetError(f"PDF 页数超限: {n} > {max_pages}")
+
+
+class Deadline:
+    """单个 PDF 的墙钟预算（L10）：页数/字节预算管不了"页数不多但每页都慢"。
+
+    `check()` 在抽取循环里周期性调用；超时抛 ResourceBudgetError，调用方按
+    "这件失败、跳过"处理，不要让一页坏 PDF 把整批拖到天亮。
+    """
+
+    __slots__ = ("seconds", "started")
+
+    def __init__(self, seconds: float | None = None):
+        self.seconds = MAX_SECONDS if seconds is None else float(seconds)
+        self.started = time.monotonic()
+
+    def elapsed(self) -> float:
+        return time.monotonic() - self.started
+
+    def check(self, what: str = "PDF 解析") -> None:
+        used = self.elapsed()
+        if used > self.seconds:
+            raise ResourceBudgetError(
+                f"{what}超时: {used:.1f}s > {self.seconds:.0f}s（KB_PDF_MAX_SECONDS）")

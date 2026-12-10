@@ -168,11 +168,13 @@ def txt_to_text(path: str | Path) -> str:
     return data.decode("gbk", "ignore")
 
 
-def pdf_extract_images(doc, img_dir: str, doc_stem: str) -> tuple[list, int, int]:
+def pdf_extract_images(doc, img_dir: str, doc_stem: str,
+                       deadline=None) -> tuple[list, int, int]:
     """提取图片，过滤小图和跨页装饰。返回 (refs, kept, skipped)。
 
     #65：页数/单图解码字节/图片张数/累计字节都有预算；超限记 skip 不崩溃，
     恶意超大图在解码前按 xref 尺寸拒绝。
+    L10：再叠一层墙钟预算——每页开头 `deadline.check()`，挂死的件不会拖住整批。
     """
     import pymupdf
 
@@ -184,6 +186,8 @@ def pdf_extract_images(doc, img_dir: str, doc_stem: str) -> tuple[list, int, int
     budget_skipped = 0
     total_bytes = 0
     for pno in range(len(doc)):
+        if deadline is not None:
+            deadline.check(f"第 {pno + 1} 页图片抽取")
         for im in doc[pno].get_images(full=True):
             xref = im[0]
             if len(kept) >= pdfbudget.MAX_IMAGES_PER_DOC:
@@ -226,23 +230,34 @@ def pdf_extract_images(doc, img_dir: str, doc_stem: str) -> tuple[list, int, int
 
 def pdf_to_md(path: str | Path, img_dir: str, doc_stem: str,
               extractor: str = "pymupdf4llm") -> tuple[str, int, int, int]:
+    """PDF → markdown。L10：`open()` 出来的句柄无论成功、页数超预算还是抽取抛错都要关。
+
+    原实现只在正常路径末尾 `doc.close()`，`check_page_count` 超限时直接抛错走人，
+    pymupdf 的 Document 只能等 GC——批量导入里遇到一堆超页数的 PDF 就会攥着一堆
+    打开的文件句柄（Windows 上还会挡住删除/移动）。
+    """
     import pymupdf
     import pymupdf4llm
 
     from mianjing_kb.kb import pdfbudget
+    deadline = pdfbudget.Deadline()
     doc = pymupdf.open(str(path))
-    pdfbudget.check_page_count(len(doc))       # #65：文本抽取前的页数预算
-    refs, kept, skipped = pdf_extract_images(doc, img_dir, doc_stem)
-    if extractor == "pymupdf4llm":
-        md = pymupdf4llm.to_markdown(doc, write_images=False, show_progress=False)
-    else:  # pypdf fallback
-        from pypdf import PdfReader
-        import logging
-        logging.getLogger("pypdf").setLevel(logging.CRITICAL)
-        md = "\n\n".join((p.extract_text() or "") for p in PdfReader(str(path)).pages)
-    md = normalize_ascii_dot_space(md)
-    pages = len(doc)
-    doc.close()
+    try:
+        pdfbudget.check_page_count(len(doc))       # #65：文本抽取前的页数预算
+        deadline.check("页数检查")
+        refs, kept, skipped = pdf_extract_images(doc, img_dir, doc_stem, deadline)
+        if extractor == "pymupdf4llm":
+            md = pymupdf4llm.to_markdown(doc, write_images=False, show_progress=False)
+        else:  # pypdf fallback
+            from pypdf import PdfReader
+            import logging
+            logging.getLogger("pypdf").setLevel(logging.CRITICAL)
+            md = "\n\n".join((p.extract_text() or "") for p in PdfReader(str(path)).pages)
+        deadline.check("文本抽取")
+        md = normalize_ascii_dot_space(md)
+        pages = len(doc)
+    finally:
+        doc.close()
     if refs:
         md += (f"\n\n---\n\n## 配图（{len(refs)}张）\n\n"
                + "\n".join(f"![配图 原文第{p}页](./images/{fn})\n" for fn, p in refs))
