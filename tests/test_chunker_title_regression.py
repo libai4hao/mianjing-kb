@@ -22,7 +22,7 @@ def test_supported_chapter_headings_are_not_emitted(heading):
     assert not any(item["q"] == heading for item in items), [x["q"] for x in items]
 
 
-@pytest.mark.xfail(strict=False, reason="词表未扩：扩了会让 20 篇语料弱题 +13（docs/52 §3）")
+@pytest.mark.xfail(strict=True, reason="词表未扩：扩了会让 20 篇语料弱题 +13（docs/52 §3）")
 @pytest.mark.parametrize("heading", KNOWN_HEADINGS)
 def test_known_uncovered_headings(heading):
     md = f"## 1. {heading}\n\n本节介绍相关知识。"

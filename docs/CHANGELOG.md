@@ -6,6 +6,23 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-10（medium/low 第四批：M11 迁移范围单一事实源、M24 解码测试与 xfail 收紧）
+
+- **M11 迁移范围不再手抄**：`kb/db.py` 模块 docstring 删掉"表结构见 `meta/schema/001~009`"（这句
+  本身是错的：`.sql` 只有 `001/003/004/005/007/008` 六份，其余在代码里），改为"`MIGRATIONS` 是
+  唯一事实源，要范围请现算 `MIGRATIONS[-1][0]`"。`docs/33` 的 `db.py` 行改 `001–022`；`docs/29`
+  §3 保留 17 条快照值但标注"版本范围不复述，见代码"。
+- **`doc_audit` 新增两项机器检查**（CI 门禁，防再漂）：⑦ `docs/33` 的 `迁移 `001–0NN`` 末位版本
+  必须等于 `MIGRATIONS[-1]`（`migration_range_stale`）；⑧ `meta/schema/*.sql` 的版本号必须能在
+  `MIGRATIONS` 里对上（`schema_file_not_in_migrations`）。下次加迁移忘改文档会直接红。
+- **M24 `kb/textio.py` 补测试**：新增 `tests/test_textio.py` 6 条，覆盖普通 utf-8、BOM 必须剥掉、
+  gb18030 兜底、不可解码时 `utf-8-replace`、`read_text` 与 `read_text_info` 一致、空文件。
+- **M24 xfail 收紧**：`test_chunker_title_regression.py` 的 `xfail(strict=False)` 改 `strict=True`
+  （6 个已知未覆盖标题当前确实全部 xfail）。将来扩词表把它们修好会 XPASS 失败，强制同步
+  `docs/52` §3 的弱题基线。
+- 新增用例 34 条：`tests/test_doc_audit.py`（新建 28 条，含 22 条迁移函数可调用性参数化）、
+  `tests/test_textio.py`（6 条）。
+
 ## 2026-12-10（medium/low 第三批：M10 簇反查索引与多簇确定性）
 
 - **新迁移 `022_cd_qkey_index`**：`canonical_dependents` 补 `idx_cd_qkey(q_key)`。原表只有

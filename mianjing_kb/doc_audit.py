@@ -8,7 +8,9 @@
   4. `docs/15` 门禁表 vs `verify_ledger` 实际 `_gate("G#", ...)`，
      且 `refresh.REQUIRED_GATES` 必须全部在文档表里；
   5. README 是否收录了每一份 `docs/*.md`，README 引用的文件是否存在；
-  6. 每份现行 docs 是否带状态头（`> 状态：`）。
+  6. 每份现行 docs 是否带状态头（`> 状态：`）；
+  7. `docs/33` 写的迁移范围是否等于 `db.MIGRATIONS` 的实际范围（评审 M11：范围手抄必漂）；
+  8. `meta/schema/*.sql` 的版本号是否都能在 `db.MIGRATIONS` 里对上（孤儿 SQL 也会让口径失真）。
 
 用法：
     python -m mianjing_kb.doc_audit            # 有问题 exit 1
@@ -28,6 +30,8 @@ BACKTICK_RE = re.compile(r"`([^`]+)`")
 GATE_DOC_RE = re.compile(r"\|\s*\*\*(G[0-9A-Za-z]+)\*\*\s*\|\s*([^|]+?)\s*\|")
 GATE_CODE_RE = re.compile(r'_gate\(\s*"(G[0-9A-Za-z]+)"\s*,\s*"([^"]+)"')
 DOC_REF_RE = re.compile(r"`((?:\d+|archive/|项目审核报告/)[^`]*?\.md)`")
+# docs/33 里 `db.py` 行的迁移范围写法：`001–022` / `001-022`
+MIGRATION_RANGE_RE = re.compile(r"迁移\s*`001[–-](0\d\d)`")
 
 
 def _read(p: Path) -> str:
@@ -138,6 +142,26 @@ def check_repo(repo: Path = REPO) -> dict:
         for ref in DOC_REF_RE.findall(readme):
             if not (docs / ref).exists():
                 issues.append({"kind": "readme_ref_missing", "ref": ref})
+
+    # 7) docs/33 的迁移范围 vs db.MIGRATIONS（评审 M11）
+    from mianjing_kb.kb import db as kbdb
+
+    versions = [str(v) for v, _fn in kbdb.MIGRATIONS]
+    last = versions[-1].split("_", 1)[0]
+    d33 = _read(docs / "33-代码地图与维护索引-2026-11-19.md")
+    m = MIGRATION_RANGE_RE.search(d33)
+    if not m:
+        issues.append({"kind": "cannot_parse", "what": "docs/33 迁移范围（`迁移 `001–0NN``）"})
+    elif m.group(1) != last:
+        issues.append({"kind": "migration_range_stale", "docs33": m.group(1),
+                       "code": last, "count": len(versions)})
+
+    # 8) meta/schema/*.sql 版本号必须在 MIGRATIONS 里
+    known = set(versions)
+    for p in sorted(meta_dir.glob("*.sql")):
+        fv = p.name.split("_", 1)[0]
+        if not any(v.startswith(fv + "_") for v in known):
+            issues.append({"kind": "schema_file_not_in_migrations", "file": p.name})
 
     # 6) 状态头（索引页 README 自身豁免）
     for p in sorted(docs.glob("*.md")):
