@@ -590,6 +590,35 @@ def _ensure_cd_qkey_index(conn: sqlite3.Connection) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_cd_qkey ON canonical_dependents(q_key)")
 
 
+def _ensure_question_freq_n_docs(conn: sqlite3.Connection) -> None:
+    """023：`question_freq.n_docs` 与 `n_distinct_docs` 口径统一（2026-12-10 评审 L9）。
+
+    016 的 `uq_questions_qkey(doc_hash, q_norm_hash)` 落地后，一道题在一篇文档里最多一行，
+    所以 `COUNT(*)` 与 `COUNT(DISTINCT q.doc_hash)` 恒等；原视图并列这两列，任何拿它们
+    做差/做比的报表都会把 0 差值误读成"同文档内有重复题"。这里直接把 `n_docs` 定义成
+    distinct 文档数：两列恒等且语义明确，旧读数不受影响。
+    其余列与 HAVING（014 口径：见证按 collection 计）保持不变。
+    """
+    conn.execute("DROP VIEW IF EXISTS question_freq")
+    conn.execute(
+        """
+        CREATE VIEW question_freq AS
+        SELECT q.q_norm_hash,
+               MIN(q.q_norm) AS sample_q,
+               COUNT(DISTINCT q.doc_hash) AS n_docs,
+               COUNT(DISTINCT q.doc_hash) AS n_distinct_docs,
+               COUNT(DISTINCT COALESCE(NULLIF(TRIM(sd.collection), ''),
+                                       'doc:' || q.doc_hash)) AS n_distinct_collections
+        FROM questions q
+        LEFT JOIN source_documents sd ON sd.doc_hash = q.doc_hash
+        GROUP BY q.q_norm_hash
+        HAVING COUNT(DISTINCT COALESCE(NULLIF(TRIM(sd.collection), ''),
+                                       'doc:' || q.doc_hash)) >= 2
+        ORDER BY n_distinct_collections DESC
+        """
+    )
+
+
 MIGRATIONS = [
     ("001_init", _init_schema),
     ("002_parent_dir", _ensure_parent_dir),
@@ -613,6 +642,7 @@ MIGRATIONS = [
     ("020_gate_md_hash", _ensure_gate_md_hash),
     ("021_llm_attempts", _ensure_llm_attempts),
     ("022_cd_qkey_index", _ensure_cd_qkey_index),
+    ("023_question_freq_n_docs", _ensure_question_freq_n_docs),
 ]
 
 

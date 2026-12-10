@@ -343,10 +343,11 @@ def _rep_index(reps: list[tuple[str, str]]):
 
 
 def _fullhash_index(conn, exclude_keys: set[str] | None = None) -> dict[str, set[str]]:
-    """截断前缀 → 该前缀下**已归属代表题**的全文 q_norm_hash 集合（#4 撞车守卫）。
+    """代表题身份键的前 500 字 → 该前缀下**已归属代表题**的全文 q_norm_hash 集合（#4 撞车守卫）。
 
-    q_norm 落库只存前 500 字，但 q_norm_hash 按全文算；前缀相同而全文 hash
-    不同的两条长题不是同题。只统计已进 question_variants 的题（代表题身份），
+    **库内 q_norm 是全文、不截断**（`docs/32` §2：截断会让 `q_norm_hash` 复现不出来）；
+    这里截到 `TITLE_MAX` 的只是本函数的**身份键**，为了让超长题也能走"前缀精确命中"。
+    前缀相同而全文 hash 不同的两条长题不是同题。只统计已进 question_variants 的题（代表题身份），
     不含当前待处理新题——否则新题自己的 hash 会让自己"撞自己"而失效。
     """
     out: dict[str, set[str]] = defaultdict(set)
@@ -374,9 +375,9 @@ def _best_existing(norm: str, by_norm, gram_sets, index, titles=None,
                    q_norm_hash: str = "") -> tuple[str | None, float]:
     key = norm[:TITLE_MAX]
     if key in by_norm:
-        # #4：q_norm 落库截断到 500 字——前缀相同但全文 hash 不同的长题不是同题。
-        # 当前题全文 hash 与该前缀下已知 hash 不同 → 不给 1.0 精确命中，
-        # 落到 gram/Jaccard 路径（截断 gram 全等时降到 FILTER_JAC 以下：
+        # #4：身份键只取 q_norm 前 500 字（库内 q_norm 是全文）——前缀相同但全文 hash
+        # 不同的长题不是同题。当前题全文 hash 与该前缀下已知 hash 不同 → 不给 1.0 精确命中，
+        # 落到 gram/Jaccard 路径（前缀 gram 全等时降到 FILTER_JAC 以下：
         # 既不自动吸附也不进候选带，自建新簇——R6-40 口径更正，见下方降档处）。
         known_hashes = fullhash.get(key) if fullhash else None
         if not (known_hashes and q_norm_hash and q_norm_hash not in known_hashes):
@@ -391,7 +392,7 @@ def _best_existing(norm: str, by_norm, gram_sets, index, titles=None,
             continue
         s = jaccard(qg, gram_sets.get(cid, frozenset()))
         if s >= 1.0 and fullhash and q_norm_hash:
-            # 截断前缀的 gram 全等不代表全文同题：当前全文 hash 与该代表前缀下
+            # 前缀 gram 全等不代表全文同题：当前全文 hash 与该代表前缀下
             # 已知 hash 不同 → 降到候选带以下（不自动吸附、不进候选，自建簇）
             rep_hashes = fullhash.get((titles.get(cid, "") if titles else "")[:TITLE_MAX])
             if rep_hashes and q_norm_hash not in rep_hashes:

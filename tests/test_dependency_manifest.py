@@ -69,9 +69,19 @@ _LOCAL = {"mianjing_kb", "kb"}
 _OPTIONAL = {"psutil", "fcntl"}
 
 
-def _runtime_imports():
+def _declared(*, include_dev: bool) -> set[str]:
+    project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    specs = list(project["dependencies"])
+    if include_dev:
+        specs += list(project.get("optional-dependencies", {}).get("dev", []))
+    return {re.sub(r"[-_.]+", "-", Requirement(s).name).lower() for s in specs}
+
+
+def _scan_imports(root: Path) -> set[str]:
     mods = set()
-    for py in (REPO / "mianjing_kb").rglob("*.py"):
+    if not root.exists():
+        return mods
+    for py in root.rglob("*.py"):
         tree = ast.parse(py.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -81,12 +91,58 @@ def _runtime_imports():
     return mods
 
 
-def test_runtime_imports_are_declared():
-    project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    declared = {re.sub(r"[-_.]+", "-", Requirement(s).name).lower()
-                for s in project["dependencies"]}
-    raw = {m for m in _runtime_imports()
+def _third_party(mods: set[str]) -> set[str]:
+    raw = {m for m in mods
            if m not in sys.stdlib_module_names and m not in _LOCAL and m != "__future__"
            and m not in _OPTIONAL}
-    need = {re.sub(r"[-_.]+", "-", _IMPORT_ALIASES.get(m, m)).lower() for m in raw}
-    assert need <= declared, f"运行时 import 未在 pyproject 依赖中声明: {sorted(need - declared)}"
+    return {re.sub(r"[-_.]+", "-", _IMPORT_ALIASES.get(m, m)).lower() for m in raw}
+
+
+def test_package_imports_are_runtime_declared():
+    """`mianjing_kb/` 的 import 必须是运行期依赖（不是 dev-only）。"""
+    need = _third_party(_scan_imports(REPO / "mianjing_kb"))
+    declared = _declared(include_dev=False)
+    assert need <= declared, f"包内 import 未在 pyproject 运行期依赖中声明: {sorted(need - declared)}"
+
+
+def test_script_imports_are_declared():
+    """`scripts/` 是维护脚本，允许依赖 dev extras（如 openpyxl）——评审 M21 之前这里没被扫。"""
+    need = _third_party(_scan_imports(REPO / "scripts"))
+    declared = _declared(include_dev=True)
+    assert need <= declared, f"scripts 的 import 未在任何依赖清单里声明: {sorted(need - declared)}"
+
+
+def test_lock_covers_all_declared_dependencies():
+    """requirements.lock.txt 必须钉住每个直接依赖的已装版本；改依赖后要重新生成。"""
+    lock_text = (REPO / "requirements.lock.txt").read_text(encoding="utf-8")
+    pinned: dict[str, str] = {}
+    for line in lock_text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        assert re.fullmatch(r"[A-Za-z0-9_.\-]+==[^\s;]+", line), f"lock 行不是精确钉版: {line}"
+        name, ver = line.split("==", 1)
+        key = re.sub(r"[-_.]+", "-", name).lower()
+        assert key not in pinned, f"lock 中重复: {name}"
+        pinned[key] = ver
+    missing = sorted(_declared(include_dev=True) - set(pinned))
+    assert not missing, f"lock 未覆盖 pyproject 声明的依赖: {missing}"
+
+
+def test_lock_versions_satisfy_declared_specifiers(tmp_path):
+    """lock 里的版本要能落进 pyproject 的版本约束（防止手改 lock 造成假绿）。"""
+    lock_text = (REPO / "requirements.lock.txt").read_text(encoding="utf-8")
+    project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    specs = list(project["dependencies"]) + list(
+        project.get("optional-dependencies", {}).get("dev", []))
+    locked = {}
+    for line in lock_text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line and "==" in line:
+            name, ver = line.split("==", 1)
+            locked[re.sub(r"[-_.]+", "-", name).lower()] = ver.strip()
+    for spec in specs:
+        req = Requirement(spec)
+        key = re.sub(r"[-_.]+", "-", req.name).lower()
+        assert key in locked, f"lock 缺 {req.name}"
+        assert req.specifier.contains(locked[key]), f"{req.name}=={locked[key]} 不满足 {req.specifier}"

@@ -26,13 +26,10 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mianjing_kb import canonical as cn  # noqa: E402
 from mianjing_kb import report as rp  # noqa: E402
+from mianjing_kb.kb import db as kbdb  # noqa: E402
 from mianjing_kb.question_freq import short_latin_conflict  # noqa: E402
 
 MAX_PAIRS_DEFAULT = 80_000_000
-
-
-def _ro_uri(path: Path) -> str:
-    return Path(path).resolve().as_uri() + "?mode=ro"
 
 
 def _within_stats(qs: list[dict], clusters: list[dict], grams: dict,
@@ -193,7 +190,7 @@ def audit_db(db_path: Path, jac: float = cn.ATTACH_JAC,
              band: float = cn.CANDIDATE_JAC,
              max_pairs: int = MAX_PAIRS_DEFAULT, samples: int = 8) -> dict:
     import sqlite3
-    con = sqlite3.connect(_ro_uri(db_path), uri=True)
+    con = sqlite3.connect(kbdb.ro_uri(db_path), uri=True)
     con.row_factory = sqlite3.Row
     try:
         qs = rp.load_questions(con)

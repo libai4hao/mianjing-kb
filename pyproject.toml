@@ -16,11 +16,13 @@ dependencies = [
     "pypdf>=4.2",
     "fastembed>=0.4",
     "sqlite-vec>=0.1.6",
-    "pywin32>=306; sys_platform == 'win32'",
+    "pywin32>=305; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pyflakes>=3", "ruff>=0.6", "openpyxl>=3.1"]
+# 下界＝实测通过的最低版本（pytest 7.4.0 / openpyxl 3.0.10 在本机全套测试通过）；
+# 升级环境时同步抬下界，别让"声明"长期高于"实际"（评审 M21）。
+dev = ["pytest>=7.4", "pyflakes>=3", "ruff>=0.6", "openpyxl>=3.0", "packaging>=23"]
 
 [project.scripts]
 kb = "mianjing_kb.cli:main"

@@ -6,6 +6,23 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-10（medium/low 第六批：M21 依赖锁定 + L6/L9/L12/L14）
+
+- **M21 依赖锁定**：新增 `scripts/gen_requirements_lock.py` + `requirements.lock.txt`（47 个包）。
+  从 pyproject 直接依赖（含 `[dev]`）按 `Requires-Dist` 展开闭包，钉住当前已验证版本；
+  `--check` 漂移返回 1。不用 `pip freeze`（本环境有坏掉的 editable dist，会抛 `NotADirectoryError`）。
+- **M21 声明修正**：`packaging>=23` 进 `[dev]`；依赖扫描扩到 `scripts/`（包内 import 必须运行期声明，
+  scripts 允许 dev extras——这一扩立刻抓出 `openpyxl` 只在 dev）。修掉三处"声明高于实装"：
+  `pywin32>=306`→`>=305`（实测 305.1）、`pytest>=8`→`>=7.4`（实测 7.4.0）、
+  `openpyxl>=3.1`→`>=3.0`（实测 3.0.10）。
+- **L9 迁移 023 `question_freq.n_docs`**：视图里 `n_docs` 直接定义成 `COUNT(DISTINCT doc_hash)`
+  （016 唯一索引后它本来就和 `n_distinct_docs` 恒等），消掉"报表拿两列做差误读"的地雷。
+  生产台账已落地，`n_docs != n_distinct_docs` 行数 0。
+- **L6**：`canonical.py` 撞车守卫注释改口径——库内 `q_norm` 是全文，截 500 字的是身份键（与 `docs/32` §2 一致）。
+- **L12**：`canonical_audit` 删自带 `_ro_uri`，改走 `kbdb.ro_uri()`。
+- **L14**：`kb/proc.py` 两处 `taskkill` 指定 `encoding="utf-8", errors="replace"`，不再随系统代码页解码。
+- 新增 5 条用例（依赖锁 2 条、依赖分层断言拆成包内/scripts 2 条、迁移 023 1 条）。
+
 ## 2026-12-10（medium/low 第五批：M20 命令表补齐 + `doc_audit` 命令表检查）
 
 - **`docs/33` 命令表补齐**：补 `pilot`（`pilot5000.py`）、`preflight`（`preflight.py`）两行——

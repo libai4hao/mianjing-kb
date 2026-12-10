@@ -284,6 +284,31 @@ def test_009_partial_state_is_completed(tmp_path):
 
 
 # ---------------- T14：迁移事务化 + 并发保护 ----------------
+def test_023_question_freq_n_docs_equals_distinct_docs(tmp_path):
+    """L9：016 唯一索引后 `n_docs` 与 `n_distinct_docs` 必然相等，视图里直接统一，
+    别让报表拿两者做差/做比误读成"同文档内有重复题"。"""
+    conn = db.connect(tmp_path / "kb.sqlite")
+    sql = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='view' AND name='question_freq'").fetchone()[0]
+    assert "COUNT(DISTINCT q.doc_hash) AS n_docs" in sql
+    conn.execute(
+        "INSERT INTO source_documents (doc_hash, sha256, file_name, src_path, dir_path, status,"
+        " collection, batch_id, first_seen_at, last_seen_at) VALUES"
+        " ('d1','s1','a.md','/a.md','A','processed','课A','b','t','t'),"
+        " ('d2','s2','b.md','/b.md','B','processed','课B','b','t','t')")
+    for i, dh in enumerate(("d1", "d2"), start=1):
+        conn.execute(
+            "INSERT INTO questions (doc_hash, seq, q_text, a_text, span_start, span_end, qtype,"
+            " conf, q_norm, q_norm_hash, simhash, q_key, answer_state, extracted_at)"
+            " VALUES (?,1,'什么是 Redis 持久化？','答案',0,1,'八股','high','n','h',0,?, 'ok','t')",
+            (dh, f"{dh}:h"))
+    conn.commit()
+    row = conn.execute(
+        "SELECT n_docs, n_distinct_docs, n_distinct_collections FROM question_freq").fetchone()
+    assert tuple(row) == (2, 2, 2)
+    conn.close()
+
+
 def test_022_cd_qkey_index_exists(tmp_path):
     """M10：`canonical_dependents` 必须能按 `q_key` 走索引（rag_contexts 的反查路径）。"""
     conn = db.connect(tmp_path / "kb.sqlite")

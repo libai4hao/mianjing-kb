@@ -25,7 +25,8 @@ def _kill_tree(pid: int) -> None:
     """杀整个进程树：Word 由 COM 拉起，是子进程的子进程，只杀直接子进程会留孤儿 WINWORD。"""
     if os.name == "nt":
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)],
-                       capture_output=True, text=True, errors="ignore")
+                       capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")   # 评审 L14：别吃系统 locale
     else:
         try:
             os.killpg(os.getpgid(pid), signal.SIGKILL)
@@ -77,7 +78,8 @@ def kill_pid(pid: int) -> bool:
         return False
     if os.name == "nt":
         r = subprocess.run(["taskkill", "/F", "/PID", str(pid)],
-                           capture_output=True, text=True, errors="ignore")
+                           capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")   # 评审 L14
         return r.returncode == 0
     try:
         os.kill(pid, signal.SIGKILL)

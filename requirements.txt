@@ -12,13 +12,17 @@ fastembed>=0.4           # 题向量（默认 bge 系模型，首次跑会下载
 sqlite-vec>=0.1.6        # sqlite-vec 扩展：vec_questions 虚拟表
 
 # ---- Windows 专属（doc_convert / question_freq 的 .doc 抽取）----
-pywin32>=306; sys_platform == "win32"
+# 下界对齐实测环境（Anaconda 里是 305.1，全套测试通过）；要用 306+ 的新 API 时
+# 同时升环境与下界，别只改声明——M21 就是"声明 >=306、实际 305.1"的对不上。
+pywin32>=305; sys_platform == "win32"
 
 # ---- 开发与门禁（与 pyproject [dev] 严格等价，tests/test_dependency_manifest.py 校验）----
-pytest>=8
+# 下界＝实测通过的最低版本，别把声明写得比装得高（评审 M21：曾声明 pytest>=8 实际 7.4.0）。
+pytest>=7.4
 pyflakes>=3
 ruff>=0.6
-openpyxl>=3.1           # scripts/gen_answer_baseline.py 读标注工作簿；tests/test_xlsx_budget.py 造表
+openpyxl>=3.0           # scripts/gen_answer_baseline.py 读标注工作簿；tests/test_xlsx_budget.py 造表
+packaging>=23           # tests/test_dependency_manifest.py 解析依赖声明（别靠 transitive）
 
 # 非 pip 依赖（需单独安装，代码里按路径调用）：
 #   PaddleOCR-json v2.1.5   —— ocr_pages 的页级 OCR 引擎（KB_OCR_ENGINE_DIR 指向安装目录）
