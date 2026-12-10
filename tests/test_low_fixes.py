@@ -138,7 +138,42 @@ def test_pdf_to_md_closes_handle_when_page_budget_exceeded(tmp_path, monkeypatch
     assert not src.exists()
 
 
-# ---------------- L13：测试进程的 KB_* 落在沙箱里 ----------------
+# ---------------- L5：版本号不是层级题号 ----------------
+
+def test_version_number_is_not_hier_qno():
+    """`JDK 1.8.0` / `MySQL 8.0.13` 是版本号；`4.1.6` 在纯编号语境仍是题号。"""
+    assert chunker._is_version_number("JDK 1.8.0 里 newFixedThreadPool", 4)
+    assert chunker._is_version_number("MySQL 8.0.13 版本引入了索引跳跃扫描", 6)
+    assert chunker._is_version_number("版本 1.2.3 说明", 3)
+    assert not chunker._is_version_number("第 4.1.6 题 说说 synchronized", 2)
+    # "server" 里也含 "ver"，不能被当成版本词
+    assert not chunker._is_version_number("server 192.168.0.12 weight=2", 7)
+
+
+def test_hier_glued_bodies_keeps_version_and_strips_leading_qno():
+    got = chunker._hier_glued_bodies(
+        "JDK 1.8.0 里 newFixedThreadPool 有什么坑4.1.6 说说 synchronized")
+    assert got == ["JDK 1.8.0 里 newFixedThreadPool 有什么坑", "说说 synchronized"]
+    got2 = chunker._hier_glued_bodies("4.1.5 说说 volatile 的作用4.1.6 说说 synchronized")
+    assert got2 == ["说说 volatile 的作用", "说说 synchronized"]
+
+
+def test_inline_hier_split_skips_version_number():
+    """S4 预拆分：版本号不产生拆分点；非版本语境的行内层级号照旧拆。"""
+    lines, _ = chunker._split_inline_hierarchical_lines("MySQL 8.0.13 版本引入了索引跳跃扫描\n")
+    assert len(lines) == 1 and "8.0.13" in lines[0]
+    lines2, _ = chunker._split_inline_hierarchical_lines("见 11.3.1 什么是复制？\n")
+    assert len(lines2) == 2 and lines2[1].startswith("11.3.1")
+
+
+def test_match_question_keeps_version_prefix():
+    """`## JDK 1.8.0 里 …` 的版本号不再让题干前缀被当"引用残渣"丢掉。"""
+    qid, body, style = chunker._match_question("## JDK 1.8.0 里 newFixedThreadPool 有什么坑")
+    assert qid is None and style == "标题"
+    assert body == "JDK 1.8.0 里 newFixedThreadPool 有什么坑"
+    # 原用法（网页把"参考：URL"和下一节题拼一行）不受影响
+    qid2, body2, _ = chunker._match_question("参考：https://x.com/a 11.3.0 如何查看慢查询日志")
+    assert qid2 is None and body2 == "如何查看慢查询日志"
 
 def test_kb_env_is_sandboxed():
     """conftest 把 KB_BUILD_DIR/KB_DB 指到会话临时目录——漏传 --db 的用例写不到生产台账。

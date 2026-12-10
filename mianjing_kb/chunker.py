@@ -1227,16 +1227,33 @@ def _hier_glued_bodies(stem: str) -> List[str]:
 
     S4 预拆分（`_split_inline_hierarchical_lines`）用 `RE_INLINE_HIER`，其前置断言要求编号
     前不是汉字，所以"说说 volatile 的作用4.1.6 说说 synchronized"这种紧贴粘连漏网。
+
+    L5（2026-12-11）：版本号（`JDK 1.8.0 里…`）也是三段数字，按题号拆会把题干削碎
+    （`JDK` 3 字随后又被调用方的 `len >= 4` 滤掉，直接丢）。命中版本语境的位置不作拆分点。
     """
-    marks = list(_HIER_GLUE.finditer(stem))
+    marks = [m for m in _HIER_GLUE.finditer(stem) if not _is_version_number(stem, m.start())]
     if not marks:
         return [stem]
-    parts, seg = [], 0
+    # 只剥"每段自己开头的层级题号"。原来对所有段一律 `_HIER_GLUE.sub(count=1)`，
+    # 会连首段正文里的版本号一起抹掉（`JDK 1.8.0 里…` → `JDK 里…`）：版本号已被
+    # 剔出 `marks`，但 `sub` 是重新扫文本的，照样命中。
+    segments = []
+    seg = 0
     for m in marks:
-        parts.append(stem[seg:m.start()].strip())
+        segments.append(stem[seg : m.start()].strip())
         seg = m.start()
-    parts.append(stem[seg:].strip())
-    return [_HIER_GLUE.sub("", p, count=1).strip() for p in parts if p]
+    segments.append(stem[seg:].strip())
+    out: List[str] = []
+    for k, text in enumerate(segments):
+        if not text:
+            continue
+        if k:                                    # 首段之前没有题号，不做任何剥离
+            head = _HIER_GLUE.match(text)
+            if head:
+                text = text[head.end() :].strip()
+        if text:
+            out.append(text)
+    return out
 
 
 def _glued_parts(qid, qtext):
@@ -1266,6 +1283,8 @@ def _match_question(line: str) -> Optional[Tuple[Optional[int], str, str]]:
     for hm in reversed(list(re.finditer(r'\d{1,3}(?:\.\d{1,3}){2,3}', line))):
         if hm.start() <= 0:
             continue
+        if _is_version_number(line, hm.start()):
+            continue          # L5：`JDK 1.8.0` 是版本号，不能把题干前半句当"引用残渣"丢掉
         body = line[hm.end():].strip()
         if (len(body) >= 4 and not _is_codeish(body)
                 and not body.startswith(("的", "了", "是", "在", "和", "与"))
@@ -1313,6 +1332,18 @@ def _match_question(line: str) -> Optional[Tuple[Optional[int], str, str]]:
 
 RE_INLINE_HIER = re.compile(r'(?<![\w./])(\d{1,4}(?:[.、．]\d{1,3}){2,})[ \t]+')
 RE_INLINE_QNO = re.compile(r'(?<![\w./()])(\d{1,3})\s*[.、．]\s*(?=[^\d\s]|$)')
+# L5（2026-12-11）：三段数字前面紧贴版本语境（`JDK1.8.0` / `JDK 1.8.0` / `版本 1.2.3`）时
+# 是版本号，不是层级题号。实测语料 1274 个行内层级匹配里有 10 个是版本号
+# （`MySQL 8.0.13 版本…`、`Spring 5.1.3 @RestController`），按题号拆会把题干/答案切成碎片。
+_VERSION_CTX = re.compile(
+    r'(?<![A-Za-z0-9])(?:JDK|jdk|Java|java|JAVA|Spring|spring|SpringBoot|springboot|Python|python'
+    r'|Node|node|Vue|vue|React|react|MySQL|mysql|Redis|redis|Tomcat|tomcat|Nginx|nginx'
+    r'|版本|ver|Ver|VER|v|V)[\s\-_]*$')
+
+
+def _is_version_number(text: str, start: int) -> bool:
+    """`text[start:]` 起头的三段数字是不是版本号（L5）。"""
+    return bool(_VERSION_CTX.search(text[max(0, start - 12):start]))
 # #83：单行行内题号候选上限——超过即整行不做行内拆分（病态密度行按整行处理，
 # 避免每个匹配 O(L) 前后缀切片的二次方复制；正常文档一行不会有上百个题号）。
 INLINE_MATCH_CAP = 64
@@ -1359,6 +1390,8 @@ def _split_inline_hierarchical_lines(md_text: str) -> Tuple[List[str], List[int]
                 if not prefix:
                     continue
                 if m.re is RE_INLINE_HIER:
+                    if _is_version_number(plain, m.start()):     # L5：`JDK 1.8.0` 不是题号
+                        continue
                     if (len(suffix) >= 4 and not _is_codeish(suffix)
                             and not suffix.startswith(("的", "了", "是", "在", "和", "与"))
                             and (prefix[-1] in "）)】」』。！？!?；;：:"
@@ -1656,9 +1689,14 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
                 and _no_answer_body_between(lines, bounds[-1]["line"], i)
                 and _is_qlist_line(hm.group(2).strip())
                 and not RE_GLUED.search(hm.group(2).strip())):
-            bodies = [b for b in _hier_glued_bodies(hm.group(2).strip()) if len(b) >= 4]
-            if bodies:
-                bounds.append({"line": i, "parts": [(None, b) for b in bodies], "style": "标题"})
+            bodies = _hier_glued_bodies(hm.group(2).strip())
+            kept = [b for b in bodies if len(b) >= 4]
+            if len(kept) != len(bodies):
+                # L5：有片段短到不成题（"对比 1.2.3 和 1.2.4 两个版本" → ['对比','和',…]）时
+                # 宁可不拆、整行当一个题干，也不要静默把字丢掉。
+                kept = [hm.group(2).strip()]
+            if kept:
+                bounds.append({"line": i, "parts": [(None, b) for b in kept], "style": "标题"})
                 last_hier_was_section = False
                 list_active = False
                 list_pending = False
