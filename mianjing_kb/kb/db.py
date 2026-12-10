@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -669,6 +670,53 @@ def _apply_one(conn: sqlite3.Connection, version: str, fn) -> str:
         raise
 
 
+DESTRUCTIVE_MIGRATIONS = {
+    "016_stable_question_keys":
+        "按 q_key 去重：同一文档内同题只留答案最长的一行，其余 DELETE（不可逆）",
+}
+ALLOW_DESTRUCTIVE_ENV = "KB_ALLOW_DESTRUCTIVE_MIGRATION"
+
+
+def _db_file(conn: sqlite3.Connection) -> Path | None:
+    """取 main 库文件路径（预演/备份要用；:memory: 返回 None）。"""
+    for row in conn.execute("PRAGMA database_list").fetchall():
+        if row[1] == "main":
+            return Path(row[2]) if row[2] else None
+    return None
+
+
+def preview_destructive(conn: sqlite3.Connection, version: str) -> dict | None:
+    """破坏性迁移预演：只 SELECT，不写库（2026-12-10 评审 C3）。
+
+    非破坏性版本返回 None。接口给 `kb rehearse_migrate` 与开库前的自检共用，
+    用于回答"这条迁移到底会删多少行"，而不是让调用方自己去猜。
+    """
+    if version not in DESTRUCTIVE_MIGRATIONS:
+        return None
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(questions)")}
+    if "q_key" in cols:
+        expr = "COALESCE(NULLIF(q_key,''), doc_hash || ':' || " \
+               "CASE WHEN COALESCE(q_norm_hash,'')='' THEN 'seq:' || seq " \
+               "ELSE q_norm_hash END)"
+    else:
+        expr = "doc_hash || ':' || CASE WHEN COALESCE(q_norm_hash,'')='' " \
+               "THEN 'seq:' || seq ELSE q_norm_hash END"
+    total = conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
+    uniq = conn.execute(
+        f"SELECT COUNT(*) FROM (SELECT DISTINCT {expr} AS k FROM questions)").fetchone()[0]
+    groups = conn.execute(
+        f"SELECT COUNT(*) FROM (SELECT {expr} AS k FROM questions "
+        f"GROUP BY k HAVING COUNT(*)>1)").fetchone()[0]
+    return {"version": version, "reason": DESTRUCTIVE_MIGRATIONS[version],
+            "questions": total, "unique_keys": uniq, "duplicate_groups": groups,
+            "rows_to_delete": total - uniq}
+
+
+def _destructive_allowed() -> bool:
+    return os.environ.get(ALLOW_DESTRUCTIVE_ENV, "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def _apply_migrations(conn: sqlite3.Connection) -> None:
     _ensure_schema_version(conn)
     conn.commit()
@@ -684,6 +732,22 @@ def _apply_migrations(conn: sqlite3.Connection) -> None:
                     f"当前 {_migration_checksum(fn)}）：老库不会重跑该迁移，代码与库会静默分叉；"
                     "请新增一个版本号承载改动，不要原地改已发布迁移的函数体")
             continue
+        if version in DESTRUCTIVE_MIGRATIONS:
+            # C3：破坏性迁移不再"开库即执行"。先只读预演，有行要删就必须显式放行，
+            # 放行后先热备份再动库——误连一个老库不该静默删掉题行。
+            pv = preview_destructive(conn, version)
+            if pv and pv["rows_to_delete"] > 0:
+                if not _destructive_allowed():
+                    raise RuntimeError(
+                        f"破坏性迁移 {version} 需要显式放行：{pv['reason']}；"
+                        f"预演 {pv['questions']} 题 / 唯一键 {pv['unique_keys']} / "
+                        f"重复组 {pv['duplicate_groups']} / 将删除 {pv['rows_to_delete']} 行。"
+                        f"先 `python -m mianjing_kb.rehearse_migrate --db <库>` 复核，"
+                        f"确认后设 {ALLOW_DESTRUCTIVE_ENV}=1 再连库（迁移前自动备份到 backups/）")
+                path = _db_file(conn)
+                if path is not None and path.exists():
+                    backup = backup_db(path)
+                    print(f"[migrate] 破坏性迁移 {version} 前已备份：{backup}")
         _apply_one(conn, version, fn)
     _validate_schema(conn)
 

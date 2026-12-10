@@ -98,6 +98,69 @@ def test_legacy_db_without_schema_version_is_backfilled(tmp_path):
     conn.close()
 
 
+def _legacy_db_with_duplicate_questions(tmp_path):
+    """造一个"016 还没跑 + 同文档同题重复"的老库（C3 场景）。"""
+    import sqlite3
+    p = tmp_path / "dup.sqlite"
+    db.connect(p).close()
+    raw = sqlite3.connect(str(p))
+    raw.execute("DROP INDEX IF EXISTS uq_questions_qkey")
+    raw.execute("DELETE FROM schema_version WHERE version='016_stable_question_keys'")
+    rows = [
+        ("d1", "h1", 1, "短答案"),
+        ("d1", "h1", 2, "长答案，应保留"),
+        ("d1", "h2", 3, "另一题"),
+    ]
+    for doc_hash, q_norm_hash, seq, a_text in rows:
+        raw.execute(
+            "INSERT INTO questions (doc_hash, q_norm_hash, seq, q_text, a_text, topic,"
+            " span_start, span_end, q_norm, simhash, extracted_at) "
+            "VALUES (?,?,?,?,?, '未分类', 0, 0, ?, 0, '2026-01-01T00:00:00')",
+            (doc_hash, q_norm_hash, seq, f"q{seq}", a_text, f"q{seq}"))
+    raw.commit()
+    raw.close()
+    return p
+
+
+def test_016_destructive_migration_requires_explicit_flag(tmp_path, monkeypatch):
+    """C3：016 会删重复题，未显式放行时必须拦下并报出预演数字。"""
+    monkeypatch.delenv(db.ALLOW_DESTRUCTIVE_ENV, raising=False)
+    p = _legacy_db_with_duplicate_questions(tmp_path)
+    with pytest.raises(RuntimeError, match="破坏性迁移 016"):
+        db.connect(p)
+    with pytest.raises(RuntimeError, match=db.ALLOW_DESTRUCTIVE_ENV):
+        db.connect(p)
+
+
+def test_016_destructive_migration_backs_up_then_dedupes(tmp_path, monkeypatch):
+    """C3：放行后先热备份、再去重；重复题只留答案最长那条。"""
+    monkeypatch.setenv(db.ALLOW_DESTRUCTIVE_ENV, "1")
+    p = _legacy_db_with_duplicate_questions(tmp_path)
+    conn = db.connect(p)
+    n = conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
+    kept = conn.execute(
+        "SELECT a_text FROM questions WHERE doc_hash='d1' AND q_norm_hash='h1'").fetchone()[0]
+    conn.close()
+    assert n == 2 and kept == "长答案，应保留"
+    backups = list((tmp_path / "backups").glob("*.db"))
+    assert backups, "破坏性迁移前必须留下热备份"
+
+
+def test_preview_destructive_counts_rows(tmp_path):
+    """预演接口只读：给出将删行数，且不改动库内容。"""
+    import sqlite3
+    p = _legacy_db_with_duplicate_questions(tmp_path)
+    raw = sqlite3.connect(str(p))
+    raw.row_factory = sqlite3.Row
+    pv = db.preview_destructive(raw, "016_stable_question_keys")
+    total_after = raw.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
+    raw.close()
+    assert pv["questions"] == 3 and pv["rows_to_delete"] == 1
+    assert pv["duplicate_groups"] == 1
+    assert total_after == 3
+    assert db.preview_destructive(sqlite3.connect(str(p)), "001_init") is None
+
+
 def test_008_golden_labels_migration(tmp_path):
     """008：golden_labels 金标表（批次二 G1，键=q_norm_hash 跨重切存活）。"""
     conn = db.connect(tmp_path / "kb.sqlite")

@@ -6,6 +6,22 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-10（C3 破坏性迁移显式化 + S5 一条命令 `rebuild`）
+
+- **C3 开库不再静默删行**：`kb/db.py` 新增 `DESTRUCTIVE_MIGRATIONS`（当前只有 016 去重）与只读预演
+  `preview_destructive(conn, version)`（题行 / 唯一键 / 重复组 / 将删行数）。`_apply_migrations` 遇到未落地的
+  破坏性版本：有行要删且未设 `KB_ALLOW_DESTRUCTIVE_MIGRATION=1` → `RuntimeError`（信息里带预演数字与复核命令）；
+  已放行 → 先 `backup_db()` 热备份再迁移。测试库实测 3 题 2 键 → 删 1 行、备份落在 `backups/`。
+- **`rehearse_migrate` 报告增 `destructive` 段**（在副本上统计，源库仍只读）；副本本身自动放行，
+  预演照样能跑到结尾，而不是被新护栏拦在半路。
+- **`rebuild`：切题器改动后的一条命令**——前置检查（待落地破坏性迁移即停）→ `chunk_regress --check` →
+  `backup_db` → `extract [--doc-list]` → `canonical` → `refresh --reembed`；任一步非 0 即停并给回滚指向；
+  `--check-only` 只做检查与回归、不写库；`--copy-vec` / `--no-canonical` / `--no-chunk-check` 可拆解。
+- 新增用例：`tests/test_db_migrations.py` 3 条（拦截、放行后备份+去重、预演只读计数）、`tests/test_rebuild.py` 4 条
+  （步骤顺序与备份、extract 失败即停、check-only 不写库、待落地破坏性迁移拦截）。
+- 生产只读实测：`rebuild --check-only` 通过（`chunk_regress` PASS，未写库）；`rehearse_migrate` 通过且
+  `destructive` 为空。文档侧顺带修 `docs/64` §4.1/§6 的「M14 未做」自相矛盾（迁移 021 早已落地）。
+
 ## 2026-12-10（新增 `remap_state`：重抽治理字段重挂）
 
 - **背景**：`extract` 的状态保护会拦下「重抽后旧题对不上」的文档（43 篇），而核对显示未匹配的旧题多是

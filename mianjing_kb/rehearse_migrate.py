@@ -106,13 +106,31 @@ def rehearse(src: Path, work: Path, *, keep: bool = False, run_plan: bool = True
         before["migrations"] = db.applied_versions(before_conn)
     except sqlite3.OperationalError:
         pass                                     # 还没建 schema_version（P1-5 的产库现状）
+    # C3：破坏性迁移的预演要出现在报告里，而不是等 connect 抛错才知道会删多少行。
+    # 这里在副本上只读统计（源库全程只读，见模块 docstring）。
+    destructive: list[dict] = []
+    for version, _fn in db.MIGRATIONS:
+        if version not in db.DESTRUCTIVE_MIGRATIONS or version in set(before["migrations"]):
+            continue
+        try:
+            pv = db.preview_destructive(before_conn, version)
+        except sqlite3.OperationalError as ex:   # 老库连 questions 都没有
+            pv = {"version": version, "reason": db.DESTRUCTIVE_MIGRATIONS[version],
+                  "rows_to_delete": 0, "note": f"跳过统计：{ex}"}
+        if pv:
+            destructive.append(pv)
+    before["destructive"] = destructive
     before_conn.close()
 
     applied = []
     after = {}
     plan = {"skipped": True}
     cleanup = "kept"
+    prev_allow = os.environ.get(db.ALLOW_DESTRUCTIVE_ENV)
     try:
+        # 副本本来就是"可以随便删"的预演体：放行破坏性迁移，让它照常跑到结尾，
+        # 预演结果（before.destructive 的行数）已经如实记在报告里。
+        os.environ[db.ALLOW_DESTRUCTIVE_ENV] = "1"
         conn = db.connect(dry)
         try:
             conn.row_factory = sqlite3.Row
@@ -138,6 +156,10 @@ def rehearse(src: Path, work: Path, *, keep: bool = False, run_plan: bool = True
                     "stderr": proc.stderr.strip()[-1000:],
                     "report": str(build / "md_identity_report.json")}
     finally:
+        if prev_allow is None:
+            os.environ.pop(db.ALLOW_DESTRUCTIVE_ENV, None)
+        else:
+            os.environ[db.ALLOW_DESTRUCTIVE_ENV] = prev_allow
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
             # 删除是真的发生了才算"已删除"：rmtree(ignore_errors=True) 可能静默失败
@@ -154,6 +176,7 @@ def rehearse(src: Path, work: Path, *, keep: bool = False, run_plan: bool = True
         "dry_db": str(dry) if keep else ("(已删除)" if cleanup == "removed" else str(dry)),
         "before": before,
         "after": after,
+        "destructive": destructive,
         "new_migrations": [v for v in applied if v not in set(before["migrations"])],
         "plan": plan,
         "kept": keep,
