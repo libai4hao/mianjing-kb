@@ -76,6 +76,12 @@ def main(argv=None) -> int:
     if dst_path == src_path:
         print(json.dumps({"fatal": f"目标与源库同一文件，拒绝覆盖: {dst_path}"}, ensure_ascii=False))
         return 2
+    prod_like = {(config.BUILD_DIR / name).resolve() for name in ("kb.sqlite", "面经库.db")}
+    if dst_path in prod_like:
+        # F-1（2026-12-11 复核）：`--dst build/kb.sqlite --force` 会用 200 题抽样库整体替换台账，
+        # 这里显式拒绝；测试库一律用别的名字（默认 kb_test.sqlite）。
+        print(json.dumps({"fatal": f"目标是生产库文件名，拒绝覆盖: {dst_path}"}, ensure_ascii=False))
+        return 2
     if dst_path.exists() and not args.force:
         print(json.dumps({"fatal": f"目标已存在（--force 覆盖）: {dst_path}"}, ensure_ascii=False))
         return 2

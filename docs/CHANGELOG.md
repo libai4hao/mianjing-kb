@@ -6,6 +6,14 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-11（证据缺口补齐 + F-1 守卫）
+
+- **`scripts/seed_test_db.py` 加守卫（F-1）**：原实现只拒"目标 == 源库"，但 `--dst <build>/kb.sqlite --force`
+  会用 200 题抽样库原子替换台账。现在目标是生产库文件名（`kb.sqlite` / `面经库.db`）即拒，配 1 条用例。
+- **§8 证据缺口补完**：`docs/64` §4.15 给出 22 个模块（6 154 行）的写入面结论——写库工具都有
+  `write_lock` + `--apply` + 备份；`lazy_images`/`ocr_merge`/`reconvert` 默认即写但先做内容级备份 + 原子写；
+  114 个测试文件自动扫描 `assert True` 0 / 裸 `except:` 0 / `xfail(strict=False)` 0。
+
 ## 2026-12-11（L3：抽样标注清单工具）
 
 - **新增 `scripts/l3_review.py`**：给"标题题答案里的编号行"做候选筛选并落 CSV（`build/l3_review.csv`，

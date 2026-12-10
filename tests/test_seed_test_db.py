@@ -67,6 +67,20 @@ def test_force_refuses_target_that_is_the_source(tmp_path, capsys):
     assert src.exists()
 
 
+def test_refuses_production_db_filename_as_target(tmp_path, capsys):
+    """F-1：`--dst build/kb.sqlite --force` 会用抽样库替换台账，必须拒。"""
+    mod = _load()
+    src = tmp_path / "kb.sqlite"
+    _src_db(src, [(1, "题")])
+    from mianjing_kb.kb import config
+    dst = Path(config.BUILD_DIR) / "kb.sqlite"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+
+    assert mod.main(["--src", str(src), "--dst", str(dst), "--force"]) == 2
+    assert "生产库文件名" in capsys.readouterr().out
+    assert not dst.exists()
+
+
 def test_success_replaces_target_atomically(tmp_path, capsys):
     mod = _load()
     src = tmp_path / "kb.sqlite"
