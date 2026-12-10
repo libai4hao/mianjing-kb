@@ -6,6 +6,17 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-10（medium/low 第五批：M20 命令表补齐 + `doc_audit` 命令表检查）
+
+- **`docs/33` 命令表补齐**：补 `pilot`（`pilot5000.py`）、`preflight`（`preflight.py`）两行——
+  补齐前实测 `cli.COMMANDS` 38 条 vs 表内 36 条，差的正是这两条。
+- **表格被截断修复**：原表在 `status` 行后被插入"门禁/抽题关键参数"两个 bullet，
+  `manifest`/`purge`/`demo`/`privacy` 四行掉到段落后面、表格在渲染上断开；四行挪回表体。
+- **调试入口补登**：`chunk_diag.py` 有 `__main__` 但两张表都没记，补进"不在 `kb` 子命令里的模块"表。
+- **`doc_audit` 第 ⑨ 项**：`cli.COMMANDS` ↔ `docs/33` §3 命令表双向比对，
+  缺登记报 `cli_command_not_in_docs33`、多写报 `docs33_command_not_in_cli`，加子命令忘登记 CI 直接红。
+- 新增 2 条用例：`test_doc_audit`（真实仓库命令表与 `COMMANDS` 全等、删一行能检出）。
+
 ## 2026-12-10（medium/low 第四批：M11 迁移范围单一事实源、M24 解码测试与 xfail 收紧）
 
 - **M11 迁移范围不再手抄**：`kb/db.py` 模块 docstring 删掉"表结构见 `meta/schema/001~009`"（这句

@@ -10,7 +10,8 @@
   5. README 是否收录了每一份 `docs/*.md`，README 引用的文件是否存在；
   6. 每份现行 docs 是否带状态头（`> 状态：`）；
   7. `docs/33` 写的迁移范围是否等于 `db.MIGRATIONS` 的实际范围（评审 M11：范围手抄必漂）；
-  8. `meta/schema/*.sql` 的版本号是否都能在 `db.MIGRATIONS` 里对上（孤儿 SQL 也会让口径失真）。
+  8. `meta/schema/*.sql` 的版本号是否都能在 `db.MIGRATIONS` 里对上（孤儿 SQL 也会让口径失真）；
+  9. `cli.COMMANDS` 与 `docs/33` §3 命令表是否双向一致（评审 M20：加子命令忘登记是常态）。
 
 用法：
     python -m mianjing_kb.doc_audit            # 有问题 exit 1
@@ -32,6 +33,8 @@ GATE_CODE_RE = re.compile(r'_gate\(\s*"(G[0-9A-Za-z]+)"\s*,\s*"([^"]+)"')
 DOC_REF_RE = re.compile(r"`((?:\d+|archive/|项目审核报告/)[^`]*?\.md)`")
 # docs/33 里 `db.py` 行的迁移范围写法：`001–022` / `001-022`
 MIGRATION_RANGE_RE = re.compile(r"迁移\s*`001[–-](0\d\d)`")
+# docs/33 §3 命令表的行：`| 域 | `cmd` | `module.py` |`
+CMD_ROW_RE = re.compile(r"^\|\s*[^|]*\|\s*`([a-z0-9-]+)`\s*\|\s*`[a-z0-9_./]+`\s*\|\s*$", re.M)
 
 
 def _read(p: Path) -> str:
@@ -162,6 +165,21 @@ def check_repo(repo: Path = REPO) -> dict:
         fv = p.name.split("_", 1)[0]
         if not any(v.startswith(fv + "_") for v in known):
             issues.append({"kind": "schema_file_not_in_migrations", "file": p.name})
+
+    # 9) cli.COMMANDS ↔ docs/33 §3 命令表（评审 M20）
+    from mianjing_kb import cli as kbcli
+
+    d33_sec = d33.split("## 3. 入口与 CLI 命令", 1)
+    cmds_code = set(kbcli.COMMANDS)
+    if len(d33_sec) < 2:
+        issues.append({"kind": "cannot_parse", "what": "docs/33 §3 命令表"})
+    else:
+        body = d33_sec[1].split("## 4.", 1)[0]
+        cmds_doc = set(CMD_ROW_RE.findall(body))
+        for name in sorted(cmds_code - cmds_doc):
+            issues.append({"kind": "cli_command_not_in_docs33", "command": name})
+        for name in sorted(cmds_doc - cmds_code):
+            issues.append({"kind": "docs33_command_not_in_cli", "command": name})
 
     # 6) 状态头（索引页 README 自身豁免）
     for p in sorted(docs.glob("*.md")):

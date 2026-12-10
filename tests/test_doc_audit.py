@@ -68,6 +68,24 @@ def test_status_enum_mismatch_is_flagged(tmp_path):
     assert any(it["kind"] == "status_enum_mismatch" for it in issues)
 
 
+def test_cli_commands_match_docs33_table():
+    """M20：`cli.COMMANDS` 与 docs/33 §3 命令表必须一一对应。"""
+    from mianjing_kb import cli
+
+    doc = (REPO / "docs" / "33-代码地图与维护索引-2026-11-19.md").read_text(encoding="utf-8")
+    body = doc.split("## 3. 入口与 CLI 命令", 1)[1].split("## 4.", 1)[0]
+    assert set(doc_audit.CMD_ROW_RE.findall(body)) == set(cli.COMMANDS)
+
+
+def test_missing_command_row_is_flagged(tmp_path):
+    repo = _mini_repo(tmp_path)
+    doc33 = repo / "docs" / "33-代码地图与维护索引-2026-11-19.md"
+    text = doc33.read_text(encoding="utf-8")
+    doc33.write_text(text.replace("| 维护 | `status` | `status.py` |\n", ""), encoding="utf-8")
+    kinds = {it["kind"] for it in doc_audit.check_repo(repo)["issues"]}
+    assert "cli_command_not_in_docs33" in kinds
+
+
 def test_status_schema_parser_reads_check_enum():
     text = (REPO / "meta" / "schema" / "001_init.sql").read_text(encoding="utf-8")
     assert doc_audit.status_schema(text) == set(status.ALL)
