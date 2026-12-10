@@ -6,6 +6,23 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-10（medium/low 第二批：M2 题型假继承、M23 标签身份漂移）
+
+- **M2 默认题型不再是治理证据**：`chunker.py` 把 `_QTYPE_DEFAULT = "八股"` 公开成 `QTYPE_DEFAULT` 作单一事实源。
+  `extract.store()` 的治理字段继承循环对 `qtype` 单列判断——旧值 `None`/空/默认值就跳过，其余列仍按
+  "旧值非空且新值空"继承。旧实现 `governed()` 认为「八股」未治理、继承循环却只判"非空"，于是重切后
+  chunker 新判的「场景」被旧默认值顶回去，题型分布看着永远停在八股。
+  `remap_state` 同步：`_governed()` 用该常量；`_merge_into()` 的 `qtype` 由"一律不搬"改为
+  "旧值非默认且新值空/默认才补"，真判过的「算法」不再永久丢失，新判值也不会被覆盖。
+- **M23 `qcheck stats` 按身份匹配标签**：新增 `stale_items(conn, items)`，判据与 `render` 一致
+  （优先 `q_key`，缺失时用归一题干比对），返回 `qid → 原因`（`qid_missing`/`q_key_mismatch`/`q_norm_mismatch`）。
+  `stats()` 增 `stale` 参数，命中者既不进分子也不进分母，输出增加 `stale`、`identity_verified`、`stale_reasons`；
+  CLI 增 `--db`（只读打开，缺库返回 2）。不给 `--db` 时保留旧口径但显式 `identity_verified=false`——
+  旧实现按 AUTOINCREMENT 的 `qid` 直配，重抽后同一 qid 指向别的题，准确率静默失真。
+- 新增 9 条用例：`test_extract`（默认 qtype 不继承、真治理 qtype 仍继承）、
+  `test_remap_state`（默认值不搬、`_governed` 口径、真治理值补进默认位、新判值优先）、
+  `test_qcheck`（`q_key` 漂移判 stale、无 `--db` 保持旧口径、CLI `--db` 检出漂移）。
+
 ## 2026-12-10（medium/low 第一批：M7 快照完整性、M6 URI 编码、M17 staged 先量后读、M25 钩子 fail-closed）
 
 - **M7 `_snapshot` 不再产出半成品快照**：改"写 `*.tmp` → `quick_check` 通过才改名正式快照"，

@@ -34,6 +34,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from mianjing_kb import chunker  # noqa: E402  # M2：默认题型哨兵与 extract 同源
 from mianjing_kb.kb import config  # noqa: E402
 from mianjing_kb.kb import db as kbdb, wlock  # noqa: E402
 
@@ -150,7 +151,7 @@ def _governed(row: dict) -> bool:
         return True
     if any(_present(row.get(c)) for c in LABEL_COLS if c != "qtype"):
         return True
-    return str(row.get("qtype") or "") not in ("", "八股")
+    return str(row.get("qtype") or "") not in ("", chunker.QTYPE_DEFAULT)
 
 
 def _merge_into(new: dict, old: dict, label_cols: list[str], answer_cols: list[str]) -> dict:
@@ -158,6 +159,13 @@ def _merge_into(new: dict, old: dict, label_cols: list[str], answer_cols: list[s
     updates: dict[str, object] = {}
     for col in label_cols:
         if col == "qtype":
+            # M2：默认题型（八股）不是治理证据，不能拿来填；但真判过的题型仍要搬进
+            # 新行"没判出来"（空/仍是默认值）的位置。
+            old_qtype = str(old.get(col) or "")
+            new_qtype = str(new.get(col) or "")
+            if new_qtype in ("", chunker.QTYPE_DEFAULT) \
+                    and old_qtype not in ("", chunker.QTYPE_DEFAULT):
+                updates[col] = old.get(col)
             continue
         if not _present(new.get(col)) and _present(old.get(col)):
             updates[col] = old.get(col)

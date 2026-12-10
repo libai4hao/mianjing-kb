@@ -99,8 +99,63 @@ class TestIdentityBinding:
         conn.close()
         assert detail[0]["stale"] == "qid_missing"  # 不再静默跳过
 
+    def test_stats_marks_stale_on_qkey_mismatch(self, tmp_path):
+        """M23：stats 必须像 render 一样复核身份，旧标签不许算到新题头上。"""
+        from mianjing_kb import qcheck
+        conn = self._db(tmp_path, q_text="什么是 Redis？", q_key="d1:h2")
+        items = [{"qid": 1, "q_key": "d1:h1", "q_norm": "什么是jvm",
+                  "answer_state": "ok", "label": "pass"}]
+        stale = qcheck.stale_items(conn, items)
+        res = qcheck.stats(items, {}, stale=stale)
+        conn.close()
+        assert stale == {"1": "q_key_mismatch"}
+        assert res["stale"] == 1 and res["judged"] == 0
+        assert res["counts"]["pass"] == 0            # 旧标签不再冒充 pass
+        assert res["strict_accuracy"] is None
+        assert res["stale_reasons"] == {"q_key_mismatch": 1}
+        assert res["identity_verified"] is True
+
+    def test_stats_without_db_keeps_legacy_behavior(self):
+        """不给 --db 时保持旧口径，但必须显式告诉调用方"身份未复核"。"""
+        from mianjing_kb import qcheck
+        res = qcheck.stats([{"qid": 1, "answer_state": "ok", "label": "pass"}], {})
+        assert res["identity_verified"] is False and res["stale"] == 0
+        assert res["strict_accuracy"] == 1.0
+
+    def test_stats_cli_db_flag_detects_drift(self, tmp_path, capsys):
+        import json as _json
+
+        from mianjing_kb import qcheck
+        conn = self._db(tmp_path, q_text="什么是 Redis？", q_key="d1:h2")
+        conn.close()
+        set_path = tmp_path / "set.json"
+        set_path.write_text(_json.dumps({"items": [
+            {"qid": 1, "q_key": "d1:h1", "q_norm": "什么是jvm",
+             "answer_state": "ok", "label": "pass"}]}), encoding="utf-8")
+        rc = qcheck.main(["stats", "--set", str(set_path),
+                          "--db", str(tmp_path / "kb.sqlite")])
+        assert rc == 0
+        out = _json.loads(capsys.readouterr().out)
+        assert out["stale"] == 1 and out["identity_verified"] is True
+
+    def test_stats_accepts_legacy_bare_list_set(self, tmp_path, capsys):
+        """2026-11 之前的历史样本集是裸列表，没有 items 包装，stats 也要能吃。"""
+        import json as _json
+
+        from mianjing_kb import qcheck
+        conn = self._db(tmp_path, q_text="什么是 Redis？", q_key="d1:h2")
+        conn.close()
+        set_path = tmp_path / "legacy.json"
+        set_path.write_text(_json.dumps([
+            {"qid": 1, "q_key": "d1:h1", "label": "pass"}]), encoding="utf-8")
+        rc = qcheck.main(["stats", "--set", str(set_path),
+                          "--db", str(tmp_path / "kb.sqlite")])
+        assert rc == 0
+        out = _json.loads(capsys.readouterr().out)
+        assert out["items"] == 1 and out["stale"] == 1
+
     def test_carry_matches_by_qkey_not_qid(self, tmp_path, monkeypatch, capsys):
-        import json
+        import json  # noqa: F401 —— 本用例直接读写样本 JSON
 
         from mianjing_kb import qcheck
         # 当前库：qid=1 已是另一题（h2）；旧样本判的是 h1（现 qid=2）

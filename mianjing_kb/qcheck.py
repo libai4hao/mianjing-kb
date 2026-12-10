@@ -17,10 +17,11 @@
     python -m mianjing_kb.qcheck make --db <kb.sqlite> --n 200 --seed 20261123 \
         --out eval/qcheck/set-20261123.json
     python -m mianjing_kb.qcheck render --db <kb.sqlite> --set <set.json> --out <dir>
-    python -m mianjing_kb.qcheck stats --set <set.json> --labels <labels.json>
+    python -m mianjing_kb.qcheck stats --set <set.json> --labels <labels.json> --db <kb.sqlite>
 
 `labels.json` 形如 `{"<qid>": {"label": "pass|partial|fail", "reason": "..."}}`；
-未标注的题在统计里记 `unlabeled`，不混进准确率。
+未标注的题在统计里记 `unlabeled`，不混进准确率。`--db` 可省略，但省略后不做身份复核：
+qid 是可变行号，重抽过的库上准确率可能把旧标签算到新题上（M23）。
 """
 from __future__ import annotations
 
@@ -165,18 +166,51 @@ def render(conn, items: list[dict]) -> tuple[str, list[dict]]:
     return "\n".join(lines), detail
 
 
-def stats(items: list[dict], labels: dict) -> dict:
+def stale_items(conn, items: list[dict]) -> dict[str, str]:
+    """样本自带身份（q_key / q_norm）对当前行的复核：{str(qid): 原因}，只读。
+
+    M23：`stats` 旧实现直接按 `qid` 取标签。qid 是 AUTOINCREMENT 行号，重抽一次就变，
+    同一个 qid 会指向另一道题——旧标签被静默算到新题头上，准确率"看起来没变"其实已经错了。
+    这里复用 `render` 的身份判据（q_key 优先、其次归一题干），把对不上的样本单列成 stale。
+    """
+    out: dict[str, str] = {}
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
+    qkey_col = ", coalesce(q_key,'')" if "q_key" in cols else ", ''"
+    for it in items:
+        row = conn.execute("select q_text" + qkey_col + " from questions where qid=?",
+                           (it["qid"],)).fetchone()
+        if not row:
+            out[str(it["qid"])] = "qid_missing"
+            continue
+        if it.get("q_key") and row[1] and it["q_key"] != row[1]:
+            out[str(it["qid"])] = "q_key_mismatch"
+            continue
+        if it.get("q_norm") and not _qnorm_matches(it["q_norm"], row[0]):
+            out[str(it["qid"])] = "q_norm_mismatch"
+    return out
+
+
+def stats(items: list[dict], labels: dict, stale: dict[str, str] | None = None) -> dict:
     """算三档分布、严格准确率/可用率，并按 answer_state 分层。
 
     - 严格准确率 = pass / (pass+partial+fail)
     - 可用率     = (pass+partial) / (pass+partial+fail)
     - `no_answer_source` 另列"口径外"：它答不出来不是切块缺陷，但会影响用户体验。
+    - `stale`（M23）：给了身份复核结果时，对不上的样本既不进分子也不进分母，
+      单独计数——把旧标签算到新题上是最坏的一种"静默失真"。
     """
     counts = Counter()
     per_state = defaultdict(Counter)
     unlabeled = 0
+    stale_count = 0
+    stale_reasons = Counter()
     for it in items:
-        lab = (labels.get(str(it["qid"])) or {}).get("label") or it.get("label")
+        key = str(it["qid"])
+        if stale and key in stale:
+            stale_count += 1
+            stale_reasons[stale[key]] += 1
+            continue
+        lab = (labels.get(key) or {}).get("label") or it.get("label")
         st = it.get("answer_state") or "unmarked"
         if lab not in LABELS:
             unlabeled += 1
@@ -189,11 +223,15 @@ def stats(items: list[dict], labels: dict) -> dict:
         "items": len(items),
         "judged": judged,
         "unlabeled": unlabeled,
+        "stale": stale_count,
+        "identity_verified": stale is not None,
         "counts": {l: counts.get(l, 0) for l in LABELS},
         "strict_accuracy": round(counts["pass"] / judged, 4) if judged else None,
         "usable_rate": round((counts["pass"] + counts["partial"]) / judged, 4) if judged else None,
         "by_state": {st: dict(per_state[st]) for st in sorted(per_state)},
     }
+    if stale_count:
+        out["stale_reasons"] = dict(stale_reasons)
     # 有答案口径：把"源文档没答案"排除在分母外，用于衡量切块/抽取质量本身
     answered = Counter()
     for st in ("ok", "boundary_gap", "toc_noise"):
@@ -229,6 +267,9 @@ def main(argv=None) -> int:
     s = sub.add_parser("stats", help="按标注算准确率（分层）")
     s.add_argument("--set", required=True)
     s.add_argument("--labels", default=None)
+    s.add_argument("--db", default=None,
+                   help="可选：只读复核样本身份（q_key/q_norm）。给了才把对不上的样本记为 stale，"
+                        "不给则沿用旧口径（identity_verified=false，准确率可能被串题污染）")
     s.add_argument("--out", default=None)
 
     args = ap.parse_args(argv)
@@ -296,6 +337,9 @@ def main(argv=None) -> int:
         return 0
 
     payload = json.loads(Path(args.set).read_text(encoding="utf-8"))
+    if isinstance(payload, list):
+        # 2026-11 之前的历史样本集是裸列表（无 items/quotas 包装），照样能吃。
+        payload = {"items": payload}
     if args.cmd == "render":
         conn = _open_ro(args.db)
         if conn is None:
@@ -312,7 +356,18 @@ def main(argv=None) -> int:
         return 0
 
     labels = json.loads(Path(args.labels).read_text(encoding="utf-8")) if args.labels else {}
-    res = stats(payload["items"], labels)
+    stale = None
+    if args.db:
+        conn = _open_ro(args.db)
+        if conn is None:
+            print(json.dumps({"error": f"无法以只读方式打开 {args.db}（缺库？）"},
+                             ensure_ascii=False))
+            return 2
+        try:
+            stale = stale_items(conn, payload["items"])
+        finally:
+            conn.close()
+    res = stats(payload["items"], labels, stale=stale)
     text = json.dumps(res, ensure_ascii=False, indent=1)
     if args.out:
         Path(args.out).write_text(text, encoding="utf-8")

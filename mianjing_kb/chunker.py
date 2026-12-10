@@ -2290,6 +2290,9 @@ _QTYPE_RULES = [
     ("场景", re.compile(r'如何设计|怎么设计|设计一个|设计一套|线上|生产环境|排查|宕机|秒杀|高并发|怎么办|突发|限流')),
 ]
 _QTYPE_DEFAULT = "八股"
+# 对外口径（评审 M2）：`八股` 是抽取的默认值，不构成"人工/模型治理过"的证据；
+# extract / remap_state 判治理与继承时都必须认这一个常量，别再各写一遍字面量。
+QTYPE_DEFAULT = _QTYPE_DEFAULT
 
 
 def classify_qtype(q_text: str) -> str:

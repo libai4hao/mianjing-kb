@@ -84,6 +84,37 @@ def test_unmatched_governed_rows_are_reported_not_dropped():
     assert res["applied"] is False
 
 
+def test_qtype_default_is_not_treated_as_governed_state():
+    """M2：老行的"八股"是抽取默认值，不该被当成已治理数据搬进新行。"""
+    con = _db()
+    _insert(con, 1, "d1", "Redis 怎么持久化", "h1", qtype="八股")
+    old = [{"qid": 1, "q_text": "Redis 怎么持久化", "q_norm_hash": "h1", "qtype": "八股"}]
+    res = rs.apply_snapshot(con, _snap(old), apply=True)
+    assert con.execute("SELECT qtype FROM questions WHERE qid=1").fetchone()[0] == "八股"
+    assert "qtype" not in res["fields"]
+    # 而"八股"也不构成治理证据：同一行被判成未匹配时不该报 unmatched_governed
+    assert rs._governed({"qtype": "八股"}) is False
+    assert rs._governed({"qtype": "算法"}) is True
+
+
+def test_qtype_governed_value_overrides_new_default():
+    """M2 的另一半：真判过的题型（算法）要能补进新行的默认值，别把 M2 修成"永不搬题型"。"""
+    con = _db()
+    _insert(con, 1, "d1", "Redis 怎么持久化", "h1", qtype="八股")
+    old = [{"qid": 1, "q_text": "Redis 怎么持久化", "q_norm_hash": "h1", "qtype": "算法"}]
+    rs.apply_snapshot(con, _snap(old), apply=True)
+    assert con.execute("SELECT qtype FROM questions WHERE qid=1").fetchone()[0] == "算法"
+
+
+def test_qtype_new_judged_value_wins():
+    """新行 chunker 已判出"场景"时不许被旧值顶回去。"""
+    con = _db()
+    _insert(con, 1, "d1", "Redis 怎么持久化", "h1", qtype="场景")
+    old = [{"qid": 1, "q_text": "Redis 怎么持久化", "q_norm_hash": "h1", "qtype": "算法"}]
+    rs.apply_snapshot(con, _snap(old), apply=True)
+    assert con.execute("SELECT qtype FROM questions WHERE qid=1").fetchone()[0] == "场景"
+
+
 def test_greedy_assignment_is_one_to_one():
     con = _db()
     _insert(con, 1, "d1", "Redis 持久化方式 RDB", "h1", qtype="八股")

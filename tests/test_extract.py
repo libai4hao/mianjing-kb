@@ -925,6 +925,42 @@ def test_store_refuses_unmatched_governance_field(tmp_env, field, value):
         (h, "different-hash")).fetchone()[0] == 1
 
 
+def test_store_does_not_inherit_default_qtype(tmp_env):
+    """M2：`八股` 是抽取默认值，不是治理证据——它不许覆盖 chunker 新判的题型。
+
+    旧实现按"非空"继承，重切后新判的"场景/算法"会被库里的默认"八股"顶回去，
+    题型分布看起来永远没变。
+    """
+    corpus, conn = tmp_env
+    h, _ = _seed_doc(conn, corpus, "qtype.md", MD_A)
+    rows = extract.extract_doc(h, corpus / "qtype.md")
+    extract.store(conn, h, rows)
+    conn.execute("UPDATE questions SET qtype='八股' WHERE doc_hash=?", (h,))
+    conn.commit()
+    changed = [dict(r) for r in rows]
+    changed[0]["qtype"] = "场景"
+    extract.store(conn, h, changed)
+    got = conn.execute(
+        "SELECT qtype FROM questions WHERE doc_hash=? ORDER BY seq LIMIT 1", (h,)).fetchone()
+    assert got["qtype"] == "场景"
+
+
+def test_store_inherits_real_governed_qtype(tmp_env):
+    """反过来：人工/模型判过的题型（非默认值）仍要继承，别把 M2 修成"永不继承"。"""
+    corpus, conn = tmp_env
+    h, _ = _seed_doc(conn, corpus, "qtype2.md", MD_A)
+    rows = extract.extract_doc(h, corpus / "qtype2.md")
+    extract.store(conn, h, rows)
+    conn.execute("UPDATE questions SET qtype='算法' WHERE doc_hash=? AND seq=1", (h,))
+    conn.commit()
+    changed = [dict(r) for r in rows]
+    changed[0]["qtype"] = "八股"
+    extract.store(conn, h, changed)
+    got = conn.execute(
+        "SELECT qtype FROM questions WHERE doc_hash=? AND seq=1", (h,)).fetchone()
+    assert got["qtype"] == "算法"
+
+
 def test_store_refuses_to_orphan_last_label_fact(tmp_env):
     from mianjing_kb.extract import StateLossError
 

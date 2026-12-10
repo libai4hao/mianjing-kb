@@ -38,7 +38,7 @@ if __package__ in (None, ""):
 from mianjing_kb.kb import config, db, hashing, mdmap, paths, products, status, textio, wlock  # noqa: E402
 from mianjing_kb.kb.qtext import clean_question_text  # noqa: E402
 from mianjing_kb.question_freq import close_word, extract, normalize, simhash  # noqa: E402
-from mianjing_kb.chunker import chunk_v2  # noqa: E402
+from mianjing_kb.chunker import QTYPE_DEFAULT, chunk_v2  # noqa: E402
 
 NOW_FMT = "%Y-%m-%dT%H:%M:%S"
 MIN_CHARS = config.TEXT_MIN_CHARS
@@ -411,7 +411,7 @@ def _prepare_rows_preserving_state(conn, doc_hash: str, rows: list[dict], *,
             return True
         if any(present(old.get(c)) for c in label_cols if c != "qtype"):
             return True
-        return old.get("qtype") not in (None, "", "八股")
+        return old.get("qtype") not in (None, "", QTYPE_DEFAULT)
 
     def recomputable_fields(old: dict) -> list[str]:
         fields = []
@@ -509,8 +509,15 @@ def _prepare_rows_preserving_state(conn, doc_hash: str, rows: list[dict], *,
         elif "answer_state" in columns:
             row["answer_state"] = "ok"
         for col in label_cols:
-            if present(old.get(col)):
-                row[col] = old.get(col)
+            if col == "qtype":
+                # M2：`八股` 是抽取默认值，不是治理证据（与 governed() 同口径）。
+                # 旧实现按"非空"就继承，等于用默认值覆盖 chunker 新判的类型——
+                # 重切后题型分布永久停在"八股"，看着像没变，其实是假继承。
+                if old.get(col) in (None, "", QTYPE_DEFAULT):
+                    continue
+            elif not present(old.get(col)):
+                continue
+            row[col] = old.get(col)
 
     if new_rows:
         keys = set(new_rows[0])
