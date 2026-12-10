@@ -11,6 +11,7 @@
     python -m mianjing_kb.review_cli                       # 全灰区汇总
     python -m mianjing_kb.review_cli --list suggest        # 看某桶明细
     python -m mianjing_kb.review_cli --resolve <rel或file_name> --status superseded --note "退役：V1.1 已替换"
+        # 默认只预览（命中件 + 旧/新状态 + note），加 --apply 才落库
         # 只允许 classified/superseded/rejected 三态；note 自动带时间戳留痕
 """
 from __future__ import annotations
@@ -60,7 +61,12 @@ def _like_any(key: str) -> str:
     return f"%{k}%"
 
 
-def resolve(conn, key: str, status: str, note: str) -> dict:
+def resolve(conn, key: str, status: str, note: str, *, apply: bool = True) -> dict:
+    """把匹配件改成 status 并追加 note。
+
+    `apply=False`（CLI 默认）只回预览：命中哪一件、旧/新状态、将要追加的 note，
+    不写库、不记事件——改状态会直接影响 G5/复核队列，手滑一次就是"文件凭空退役"。
+    """
     if status not in RESOLVABLE:
         return {"ok": False, "err": f"status 只允许 {sorted(RESOLVABLE)}"}
     pat = _like_any(key)
@@ -83,6 +89,11 @@ def resolve(conn, key: str, status: str, note: str) -> dict:
     old_note = (row["note"] or "").strip()
     # 追加而非覆盖：converted_to / replaced_by / needs_convert 等留痕要留给 G5 与人工
     new_note = f"{old_note} | {entry}" if old_note else entry
+    if not apply:
+        return {"ok": True, "dry_run": True, "file_name": row["file_name"],
+                "old_status": row["status"], "new_status": status,
+                "note_preview": new_note,
+                "hint": "预览未落库——确认无误后同命令加 --apply"}
     conn.execute("UPDATE source_documents SET status=?, note=? WHERE doc_hash=?",
                  (status, new_note, row["doc_hash"]))
     # note 与事件双写（T12）：人工复核也进事件表，读方不必再解析 "[review_cli ...]" 文本
@@ -99,16 +110,24 @@ def main(argv=None) -> int:
     ap.add_argument("--resolve", default=None, help="rel 尾段或 file_name 关键字")
     ap.add_argument("--status", default=None, choices=sorted(RESOLVABLE))
     ap.add_argument("--note", default="")
+    ap.add_argument("--apply", action="store_true",
+                    help="真正落库（默认只预览命中件与新旧状态）")
     args = ap.parse_args(argv)
 
     # R6-12：--list 是只读巡检，不能借 db.connect 的 PRAGMA 把 DELETE 库永久切成 WAL
-    conn = db.connect(config.DB_PATH, create=False, readonly=not args.resolve)
+    can_write = bool(args.resolve and args.apply)
+    conn = db.connect(config.DB_PATH, create=False, readonly=not can_write)
     try:
         if args.resolve:
             if not args.status:
                 print(json.dumps({"ok": False, "err": "--resolve 需配合 --status"},
                                  ensure_ascii=False))
                 return 2
+            if not args.apply:
+                # 预览不持写锁、不写库：只读连接上跑同一套匹配逻辑
+                out = resolve(conn, args.resolve, args.status, args.note, apply=False)
+                print(json.dumps(out, ensure_ascii=False, indent=1))
+                return 0 if out["ok"] else 2
             try:
                 with wlock.write_lock("kb", tool="review_cli",
                                       build_dir=Path(config.DB_PATH).parent):

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """P2-③ review_cli 测试：灰区汇总计数 + resolve 状态落库。"""
+import json
 import sqlite3
 
 import pytest
@@ -119,3 +120,31 @@ def test_main_closes_connection_after_resolve(tmp_env, capsys):
     assert review_cli.main(["--resolve", "Leetcode-Go", "--status", "superseded"]) == 0
     capsys.readouterr()
     config.DB_PATH.unlink()     # 旧实现连接未 close：这里 PermissionError
+
+
+# ---------- M22：危险写操作默认不落库 ----------
+
+def test_resolve_preview_by_default_then_apply(tmp_env, capsys):
+    """不带 --apply 只预览：命中件/新旧状态给出，库与事件都不动。"""
+    corpus, conn = tmp_env
+    conn.close()
+
+    def _status():
+        c = sqlite3.connect(str(config.DB_PATH))
+        try:
+            return c.execute("SELECT status FROM source_documents "
+                             "WHERE file_name='Leetcode-Go.pdf'").fetchone()[0]
+        finally:
+            c.close()
+
+    assert review_cli.main(["--resolve", "Leetcode-Go", "--status", "superseded",
+                            "--note", "测试退役"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["dry_run"] is True and out["new_status"] == "superseded"
+    assert out["file_name"] == "Leetcode-Go.pdf" and "--apply" in out["hint"]
+    assert _status() == "classified"          # 预览没写库
+
+    assert review_cli.main(["--resolve", "Leetcode-Go", "--status", "superseded",
+                            "--note", "测试退役", "--apply"]) == 0
+    capsys.readouterr()
+    assert _status() == "superseded"          # 显式 --apply 才落库

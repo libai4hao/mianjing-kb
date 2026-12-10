@@ -3,7 +3,9 @@
 
 - documents：classified 源文档（含 source_count/sources_json 书签源边界）
 - questions：13.5k 题块（q/a/qtype/conf/topic + q_norm_hash 供一题多源聚合）
-- doc_contents + docs_fts：20-题库MD 正文（trigram，中文子串检索免分词）
+- doc_contents：20-题库MD 正文（供 search 取 md_rel；**不再建 docs_fts**，
+  见 M12：search/demo_query 从不查它，正文按 200000 字存、索引只建前 100000 字，
+  等于花钱维护一个没人读、且与正文不一致的索引）
 - questions_fts：题干 + 答案[:8000]（trigram）
 - vec_questions：向量表由 embed_questions 建（sqlite-vec）；本脚本重建时**连带 DROP**，
   否则旧向量会按 qid 残留在新题表上（新题无向量、已删题留旧向量，检索静默少召回）。
@@ -60,7 +62,6 @@ CREATE TABLE doc_contents(doc_id INTEGER PRIMARY KEY, md_rel TEXT, doc_hash TEXT
 CREATE INDEX IF NOT EXISTS idx_dc_mirror ON doc_contents(mirror_hash);
 CREATE INDEX IF NOT EXISTS idx_dc_doc ON doc_contents(doc_hash);
 CREATE VIRTUAL TABLE questions_fts USING fts5(q_text, a_text, tokenize='trigram');
-CREATE VIRTUAL TABLE docs_fts USING fts5(file_name, content, tokenize='trigram');
 """
 
 
@@ -168,41 +169,50 @@ def build(out_db: Path | None = None) -> dict:
             out.execute(
                 "INSERT INTO doc_contents(md_rel, doc_hash, mirror_hash, content) VALUES(?,?,?,?)",
                 (rel, doc_hash, mirror_hash, text[:200000]))
-            out.execute("INSERT INTO docs_fts(rowid, file_name, content) VALUES(?,?,?)",
-                        (out.execute("SELECT last_insert_rowid()").fetchone()[0],
-                         Path(rel).stem, text[:100000]))
             n_docs_content += 1
         # ---- questions ----
         # 题级 topic 优先（006 列，batch_label merge 的事实源落点）→ 文档级 → 镜像继承兜底
         # T22：difficulty/tags/position/quality 只存在于 kb.sqlite，必须下沉到检索库才能过滤。
-        q_rows = src.execute(
+        # M12：原来 fetchall 把全量题一次拉进内存；改为游标分块（2000 行）——同一条连接
+        # 上边读边写目标库，内存占用与题量脱钩，插入语句与字段口径不变。
+        q_sql = (
             "SELECT q.qid, q.doc_hash, q.seq, q.q_text, q.a_text, q.qtype, q.conf, q.q_norm_hash, "
             "       COALESCE(q.topic, sd.topic, ''), COALESCE(sd.category, ''), "
             "       q.difficulty, q.tags, q.position, q.quality, q.q_key, sd.status AS source_status "
-            "FROM questions q LEFT JOIN source_documents sd ON sd.doc_hash=q.doc_hash").fetchall()
-        qs = [r for r in q_rows if
-              r["source_status"] in status.INGESTED
-              or (r["source_status"] is None and r["doc_hash"] in eligible_mirrors)]
-        out.executemany(
-            "INSERT INTO questions(qid, doc_hash, seq, q_text, a_text, qtype, conf, "
-            "  q_norm_hash, topic, category, difficulty, tags_json, position, quality, q_key) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            [(r[0], r[1], r[2], r[3], (r[4] or "")[:8000], r[5], r[6], r[7],
-              r[8] or mirror_topic.get(r[1], ""), r[9] or mirror_cat.get(r[1], ""),
-              r[10], _tags_json(r[11]), r[12], r[13],
-              r[14] or f"{r[1]}:{r[7]}") for r in qs])
-        out.executemany(
-            "INSERT INTO questions_fts(rowid, q_text, a_text) VALUES(?,?,?)",
-            [(r[0], r[3], (r[4] or "")[:8000]) for r in qs])
-        # T22：标签规范化索引。json 数组里的每个值落一行；同一题同标签去重，供 --tag 过滤。
-        tag_rows = []
-        for r in qs:
-            for tag in _tags_list(r[11]):
-                norm = tag.strip().lower()
-                if norm:
-                    tag_rows.append((r[0], tag.strip(), norm))
-        out.executemany(
-            "INSERT OR IGNORE INTO question_tags(qid, tag, tag_norm) VALUES(?,?,?)", tag_rows)
+            "FROM questions q LEFT JOIN source_documents sd ON sd.doc_hash=q.doc_hash")
+
+        def _flush_q(rows: list) -> None:
+            out.executemany(
+                "INSERT INTO questions(qid, doc_hash, seq, q_text, a_text, qtype, conf, "
+                "  q_norm_hash, topic, category, difficulty, tags_json, position, quality, q_key) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                [(r[0], r[1], r[2], r[3], (r[4] or "")[:8000], r[5], r[6], r[7],
+                  r[8] or mirror_topic.get(r[1], ""), r[9] or mirror_cat.get(r[1], ""),
+                  r[10], _tags_json(r[11]), r[12], r[13],
+                  r[14] or f"{r[1]}:{r[7]}") for r in rows])
+            out.executemany(
+                "INSERT INTO questions_fts(rowid, q_text, a_text) VALUES(?,?,?)",
+                [(r[0], r[3], (r[4] or "")[:8000]) for r in rows])
+            # T22：标签规范化索引。json 数组里的每个值落一行；同一题同标签去重，供 --tag 过滤。
+            tag_rows = []
+            for r in rows:
+                for tag in _tags_list(r[11]):
+                    norm = tag.strip().lower()
+                    if norm:
+                        tag_rows.append((r[0], tag.strip(), norm))
+            out.executemany(
+                "INSERT OR IGNORE INTO question_tags(qid, tag, tag_norm) VALUES(?,?,?)", tag_rows)
+
+        buf: list = []
+        for r in src.execute(q_sql):
+            if (r["source_status"] in status.INGESTED
+                    or (r["source_status"] is None and r["doc_hash"] in eligible_mirrors)):
+                buf.append(r)
+                if len(buf) >= 2000:
+                    _flush_q(buf)
+                    buf = []
+        if buf:
+            _flush_q(buf)
         out.commit()
     except BaseException:
         out.rollback()

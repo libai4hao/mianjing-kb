@@ -56,3 +56,15 @@ def test_check_mode_also_propagates_intake_failure(tmp_path, monkeypatch):
     assert pipeline.main(["--root", str(_root(tmp_path)), "--db", str(tmp_path / "kb.sqlite"),
                           "--check"]) == 1
     assert len(calls) == 1
+
+
+def test_write_mode_warns_but_check_does_not(tmp_path, monkeypatch, capsys):
+    """M22：默认仍真写，但要在 stderr 明说；--check 不该出现这条提示。"""
+    monkeypatch.setattr(pipeline, "run", lambda args: {"actions": {}, "ok": True})
+    db = str(tmp_path / "kb.sqlite")
+
+    pipeline.main(["--root", str(_root(tmp_path)), "--db", db])
+    assert "[write]" in capsys.readouterr().err
+
+    pipeline.main(["--root", str(tmp_path / "inbox2"), "--db", db, "--check"])
+    assert "[write]" not in capsys.readouterr().err

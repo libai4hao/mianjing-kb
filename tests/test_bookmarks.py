@@ -113,3 +113,15 @@ def test_bookmarks_written_to_db(tmp_path, capsys, monkeypatch):
     spans = json.loads(row[1])
     assert spans[0] == {"name": "51道.pdf", "page_start": 1, "page_end": 3}
     assert spans[1]["page_end"] == 6
+
+
+def test_missing_db_fails_instead_of_creating_empty(tmp_path, monkeypatch, capsys):
+    """M22：库路径写错时不许 create=True 新建空库再报"扫了 0 行成功"。"""
+    from mianjing_kb.kb import config
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    monkeypatch.setattr(config, "CORPUS_ROOT", corpus)
+    missing = tmp_path / "nope" / "kb.sqlite"      # 父目录也不存在
+    assert bookmarks.main(["--db", str(missing)]) == 2
+    assert not missing.exists()
+    assert "数据库不存在" in capsys.readouterr().err

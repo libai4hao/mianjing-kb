@@ -6,7 +6,22 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
-## 2026-12-11（T20 清单通道 + T23 批量打标）
+## 2026-12-11（M12 死索引 + 分块建库；M22 危险写默认预览）
+
+- **删 `docs_fts`（M12）**：`search`/`demo_query` 从不查它，且只索引前 10 万字而 `doc_contents` 存 20 万字
+  （93 篇超限）——没人读、又与正文不一致。重建时不再 `CREATE`/`INSERT`，`DROP TABLE IF EXISTS` 留在清单里
+  清旧库；`docs/18`/`docs/19`/`docs/33`/`meta/exclusions.json` 的"全文可搜"措辞同步改掉。现存线上库仍带该表，
+  下次 `kb refresh` 后消失。
+- **`build_db` 题目改分块读写（M12）**：`fetchall()` 全量进内存 → 游标 + 2000 行一批，
+  `questions`/`questions_fts`/`question_tags` 同批落库，过滤条件与字段口径不变。
+- **`bookmarks` 写路径 `create=False`（M22）**：库路径写错时原来会新建空库、扫 0 行、报"成功"；
+  现在库不存在直接 `ok:false` + 退出码 2，不落任何文件。
+- **`review_cli --resolve` 默认只预览（M22）**：默认输出命中件/旧新状态/将写入的 note，`--apply` 才落库
+  （预览走只读连接、不持写锁）；`resolve()` 函数级调用仍默认 `apply=True`，既有调用方不受影响。
+- **`pipeline` 写模式明示（M22）**：默认仍真写，但 stderr 先打 `[write] 将真写台账 …`；`--check` 不打。
+- 新增用例 3 条；全量 **1560 用例 / 0 failed / 0 error / skipped 19**，`ruff` 干净，`doc_audit` 70 份通过。
+
+
 
 - **新增 `scripts/golden_todo_csv.py`（T20）**：金标清单 JSON ⇄ CSV 双向通道。`--to-csv` 把 500 条
   `golden_todo.json` 摊成 Excel 可直开的表（utf-8-sig，带 `current_*` 参照列，**不预填建议值**）；

@@ -77,7 +77,14 @@ def spans_from_toc(toc: list, page_count: int, file_name: str) -> tuple[int, lis
 
 
 def _run(args) -> int:
-    conn = db.connect(args.db, create=not args.dry_run, readonly=args.dry_run)
+    # M22：写路径也不许 create=True——路径写错时会新建空库、扫 0 行、报"成功"，
+    # 把"台账路径错了"伪装成"没有待扫的 PDF"。库不存在就直接失败。
+    try:
+        conn = db.connect(args.db, create=False, readonly=args.dry_run)
+    except FileNotFoundError as ex:
+        print(json.dumps({"ok": False, "err": f"数据库不存在: {ex}"}, ensure_ascii=False),
+              file=sys.stderr)
+        return 2
     sql = (
         "SELECT doc_hash, file_name, src_path, dir_path, source_count "
         f"FROM source_documents WHERE ext = '.pdf' AND status = '{status.CLASSIFIED}' "

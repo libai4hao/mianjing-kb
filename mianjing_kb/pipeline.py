@@ -59,6 +59,9 @@ def main(argv=None) -> int:
         base += ["--batch", args.batch]
     if args.check:
         base.append("--dry-run")
+    else:
+        # M22：默认仍是真写（流水线的主用途），但至少让人知道"这一下会改库"
+        print(f"[write] 将真写台账 {args.db}（只预览请加 --check）", file=sys.stderr)
     print("=== 1/3 去重登记 ===")
     intake = run(base)
     if intake is None:
