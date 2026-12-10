@@ -10,7 +10,8 @@ repos:
         always_run: true
       - id: ruff
         name: ruff check
-        entry: python -m ruff check mianjing_kb tests
+        # 与 CI 同口径（三个目录）：少扫 scripts/ 会让 CI 才发现的 lint 问题漏过本地门禁
+        entry: python -m ruff check mianjing_kb tests scripts
         language: system
         pass_filenames: false
         types_or: [python]

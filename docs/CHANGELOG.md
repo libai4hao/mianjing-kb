@@ -6,6 +6,20 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-10（medium/low 第一批：M7 快照完整性、M6 URI 编码、M17 staged 先量后读、M25 钩子 fail-closed）
+
+- **M7 `_snapshot` 不再产出半成品快照**：改"写 `*.tmp` → `quick_check` 通过才改名正式快照"，
+  任何失败都清掉临时文件并抛错；切换前快照失败 → refresh 直接 ABORT（线上库不动、影子保留）。
+  旧实现直接写正式文件名且不校验，`_restore` 会拿半成品覆盖线上库。
+- **M6 开库 URI 编码**：新增 `kbdb.rwc_uri()`（`Path.as_uri()` + `?mode=rwc`，与 `ro_uri` 同口径）；
+  `refresh.copy_vec` 不再自己拼 `file:{path}`——目标名含空格/`#` 时旧写法会连到另一个文件。
+- **M17 `privacy_scan --staged` 先量后读**：新增 `_staged_size()`（`git cat-file -s :rel`），
+  超 512KB 直接记 `oversize`，不再把整块 blob 读进内存；git 不可用时退回"读完再判"。
+- **M25 钩子 fail-closed**：`pre-push` 找不到能导入 `mianjing_kb` 的 Python 时阻止推送并给修法，
+  只有 `KB_SKIP_PRIVACY_SCAN=1` 才放行；`.pre-commit-config.yaml` 的 ruff 补齐 `scripts/`（与 CI 三目录一致）。
+- 新增 6 条用例：`test_refresh`（快照失败无残留、`quick_check` 不过清理、含 `#`/空格路径的 `copy_vec`）、
+  `test_privacy_scan`（超限不读 blob）、`test_hooks_policy`（fail-closed 分支、ruff 目录与 CI 一致）。
+
 ## 2026-12-10（S1 剩余：chunk_regress 回归集 fixture 化，CI 可跑）
 
 - **问题**：`eval/chunk_regress/docs.txt` 只存 20 个 `doc_hash`，原文在语料根、映射在台账里，

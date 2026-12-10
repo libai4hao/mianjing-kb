@@ -52,6 +52,15 @@ def ro_uri(path: Path | str) -> str:
     return Path(path).resolve().as_uri() + "?mode=ro"
 
 
+def rwc_uri(path: Path | str) -> str:
+    """可读写 SQLite URI（不存在则建）：与 `ro_uri` 同一编码理由。
+
+    `f"file:{p}?mode=rwc"` 遇到文件名里的 `?` / `#` / 空格会连到另一个文件或丢掉后缀，
+    写库工具（`refresh.copy_vec`）必须走这里，别自己拼查询串。
+    """
+    return Path(path).resolve().as_uri() + "?mode=rwc"
+
+
 def connect(db_path: Path | str | None = None, *, create: bool = True,
             readonly: bool = False) -> sqlite3.Connection:
     """连接数据库；create=True 时自动建库并跑迁移。

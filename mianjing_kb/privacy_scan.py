@@ -94,6 +94,23 @@ def _staged_text(rel: str) -> str | None:
     return out.stdout.decode("utf-8", "replace")
 
 
+def _staged_size(rel: str) -> int | None:
+    """暂存 blob 的字节数（`git cat-file -s`），读内容之前先判大小。
+
+    评审 M17：旧实现先把整个 blob 读成字符串再判 512KB——误 `git add` 一个几百 MB 的
+    语料文件时，pre-commit 会先吃掉内存再报 `oversize`（非 staged 分支本来就是先 stat）。
+    git 不可用/路径不在 index 里时返回 None，调用方退回"读完再判"的老口径。
+    """
+    out = subprocess.run(["git", "-c", "core.quotepath=false", "cat-file", "-s", f":{rel}"],
+                         cwd=REPO, capture_output=True)
+    if out.returncode != 0:
+        return None
+    try:
+        return int(out.stdout.strip() or b"0")
+    except ValueError:
+        return None
+
+
 def scan(files: list[str], *, staged: bool = False, stats: dict | None = None) -> list[dict]:
     """扫给定文件；stats（可选）收集跳过原因，避免"扫了 0 个也算干净"。"""
     hits = []
@@ -117,11 +134,16 @@ def scan(files: list[str], *, staged: bool = False, stats: dict | None = None) -
         if staged:
             # R6-1/R6-2：暂存模式一切以 index blob 为准——工作区是否还有这份文件、
             # 工作区多大，都不影响"将要提交的内容"是否被扫描。
+            size = _staged_size(rel)          # M17：先量大小，超限就不读内容
+            if size is not None and size > SIZE_LIMIT:
+                hits.append({"file": rel, "line": 0, "rule": "oversize",
+                             "text": f"blob {size} 字节"})
+                continue
             text = _staged_text(rel)
             if text is None:
                 hits.append({"file": rel, "line": 0, "rule": "staged_unreadable", "text": rel})
                 continue
-            if len(text.encode("utf-8", "replace")) > SIZE_LIMIT:
+            if size is None and len(text.encode("utf-8", "replace")) > SIZE_LIMIT:
                 hits.append({"file": rel, "line": 0, "rule": "oversize",
                              "text": f"blob {len(text)} chars"})
                 continue

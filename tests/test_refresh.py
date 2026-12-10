@@ -148,6 +148,43 @@ def test_snapshot_uses_backup_api_and_sees_wal(tmp_path):
     s.close()
 
 
+def test_snapshot_failure_leaves_no_partial_file(tmp_path):
+    """M7：线上库读不了时，快照必须抛错且不留下半成品（否则 _restore 会拿它覆盖线上）。"""
+    online = tmp_path / "面经库.db"
+    online.write_bytes(b"not a sqlite database")
+    with pytest.raises(Exception):
+        rf._snapshot(online)
+    d = tmp_path / rf.ROLLBACK_DIR
+    assert not list(d.glob("*")), f"快照失败残留了文件：{[p.name for p in d.glob('*')]}"
+
+
+def test_snapshot_quick_check_failure_cleans_up(tmp_path, monkeypatch):
+    """M7：quick_check 不过的"快照"不许留在 rollback/，也不许当成回滚点返回。"""
+    online = tmp_path / "面经库.db"
+    con = sqlite3.connect(online)
+    con.execute("CREATE TABLE t(x)")
+    con.commit()
+    con.close()
+    monkeypatch.setattr(rf, "_quick_check", lambda _p: "malformed")
+    with pytest.raises(RuntimeError, match="快照完整性校验失败"):
+        rf._snapshot(online)
+    d = tmp_path / rf.ROLLBACK_DIR
+    assert not list(d.glob("*"))
+
+
+def test_copy_vec_encodes_destination_path(tmp_path):
+    """M6：目标路径含空格/`#` 时必须走百分号编码，不能连到另一个文件上。"""
+    src = tmp_path / "src.db"
+    sqlite3.connect(src).close()                 # 无向量表 → copy_vec 走 absent 分支
+    dst_dir = tmp_path / "with space"
+    dst_dir.mkdir()
+    dst = dst_dir / "面经库 #1.db"
+    got = rf.copy_vec(src, dst)
+    assert got["kind"] == "absent"
+    created = sorted(p.name for p in dst_dir.iterdir())
+    assert created == [dst.name], f"路径未编码，SQLite 连到了别的文件：{created}"
+
+
 def test_gate_fail_keeps_online(mini_env, monkeypatch, capsys):
     online = mini_env["online"]
     before = hashlib.sha256(online.read_bytes()).hexdigest()

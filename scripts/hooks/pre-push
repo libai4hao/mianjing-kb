@@ -1,7 +1,8 @@
 #!/bin/sh
 # 隐私门禁（pre-push）：推送前扫描已跟踪文件里的本机绝对路径 / 个人信息。
 # 由 scripts/hooks/install.ps1 安装到 .git/hooks/pre-push；仓库里只保留这份源文件。
-# 找不到可用的 Python 时只告警、不拦推送，避免误伤（要指定解释器就设 KB_PYTHON）。
+# 评审 M25：找不到可用的 Python 时**不再静默放行**——门禁跑不起来就等于没有门禁，
+# 必须让推送失败并提示怎么修；确需临时跳过用 KB_SKIP_PRIVACY_SCAN=1（与 --no-verify 等价）。
 set -u
 
 repo_root=$(git rev-parse --show-toplevel) || exit 0
@@ -33,8 +34,14 @@ find_python() {
 }
 
 if ! py=$(find_python); then
-    echo "[pre-push] 没找到能导入 mianjing_kb 的 Python，跳过隐私门禁（可用 KB_PYTHON 指定）" >&2
-    exit 0
+    if [ "${KB_SKIP_PRIVACY_SCAN:-0}" = "1" ]; then
+        echo "[pre-push] 没找到能导入 mianjing_kb 的 Python，按 KB_SKIP_PRIVACY_SCAN=1 跳过隐私门禁（本次推送未经扫描）" >&2
+        exit 0
+    fi
+    echo "[pre-push] 没找到能导入 mianjing_kb 的 Python，隐私门禁无法执行，推送已阻止。" >&2
+    echo "[pre-push] 修复：用 KB_PYTHON=<解释器绝对路径> 指定，或在那台机器上装好项目依赖；" >&2
+    echo "[pre-push] 确需临时跳过：KB_SKIP_PRIVACY_SCAN=1 git push 或 git push --no-verify" >&2
+    exit 1
 fi
 
 "$py" -m mianjing_kb.privacy_scan

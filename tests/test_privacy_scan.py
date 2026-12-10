@@ -59,6 +59,18 @@ def test_scan_staged_reads_index_blob(tmp_path, monkeypatch):
     assert ps.scan(["h.py"]) == []          # 非 staged 仍按工作区（干净）
 
 
+def test_scan_staged_size_checked_before_reading_blob(tmp_path, monkeypatch):
+    """M17：暂存的巨大 blob 必须先按大小拦下，不能先整块读进内存再报 oversize。"""
+    monkeypatch.setattr(ps, "REPO", tmp_path)
+    (tmp_path / "big.py").write_text("clean\n", encoding="utf-8")
+    monkeypatch.setattr(ps, "_staged_size", lambda rel: ps.SIZE_LIMIT + 1)
+    monkeypatch.setattr(ps, "_staged_text",
+                        lambda rel: (_ for _ in ()).throw(AssertionError("超限时不得读 blob")))
+    hits = ps.scan(["big.py"], staged=True)
+    assert [h["rule"] for h in hits] == ["oversize"]
+    assert "字节" in hits[0]["text"]
+
+
 def test_scan_reports_skipped_files(tmp_path, monkeypatch):
     """跳过的文件必须有账：否则"扫了 0 个"也会被当成干净。"""
     monkeypatch.setattr(ps, "REPO", tmp_path)

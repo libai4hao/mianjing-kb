@@ -147,21 +147,39 @@ def _snapshot(online: Path) -> Path | None:
     """切换前快照线上库：SQLite backup API（ro 连接），WAL 里已提交数据也会带上。
 
     copy2 只复制主文件，-wal 里的数据会丢，做出来的"回滚备份"是不可靠的。
+
+    评审 M7：先写 `<快照>.tmp`，`quick_check` 通过才改名成正式快照；备份中途失败或
+    校验不过就把临时文件删掉并抛错。旧实现直接写正式文件名、既不校验也不清理——
+    一旦 backup 只写了一半，`_restore` 会拿这份半成品覆盖线上库。
     """
     if not online.exists():
         return None
     d = online.parent / ROLLBACK_DIR
     d.mkdir(parents=True, exist_ok=True)
     dst = d / f"{online.stem}-{time.strftime('%Y%m%d-%H%M%S')}.db"
-    src = sqlite3.connect(_ro_uri(online), uri=True)
-    dst_con = sqlite3.connect(str(dst))
+    tmp = dst.with_name(dst.name + ".tmp")
+    tmp.unlink(missing_ok=True)
     try:
-        src.backup(dst_con)
-        dst_con.commit()
-    finally:
-        dst_con.close()
-        src.close()
-    return dst
+        src = sqlite3.connect(_ro_uri(online), uri=True)
+        dst_con = sqlite3.connect(str(tmp))
+        try:
+            src.backup(dst_con)
+            dst_con.commit()
+        finally:
+            dst_con.close()
+            src.close()
+        state = _quick_check(tmp)
+        if state != "ok":
+            raise RuntimeError(f"快照完整性校验失败：{state}")
+        os.replace(tmp, dst)
+        return dst
+    except BaseException:
+        for p in (tmp, *_sidecars(tmp)):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
 
 def _snapshot_gc(online: Path, keep: int = ROLLBACK_KEEP) -> list[str]:
@@ -471,7 +489,9 @@ def copy_vec(src_db: Path, dst_db: Path) -> dict:
     返回 {ok, kind, detail?, vectors, src_vectors, questions}；kind ∈
     absent / copied / misaligned / null_hash / orphan_vectors / no_sqlite_vec / vec_short / error。
     """
-    con = sqlite3.connect(f"file:{dst_db.as_posix()}?mode=rwc", uri=True)
+    # 评审 M6：旧实现自己拼 `file:{path}?mode=rwc`——文件名里的 `?`/`#` 会被 SQLite 当成
+    # 查询串/片段分隔符，连到另一个文件却照样"拷贝成功"。统一走 kbdb.rwc_uri 的百分号编码。
+    con = sqlite3.connect(kbdb.rwc_uri(dst_db), uri=True)
     try:
         con.execute("ATTACH DATABASE ? AS cur", (_ro_uri(src_db),))
         try:
@@ -929,7 +949,16 @@ def main(argv=None) -> int:
                                  ensure_ascii=False, indent=1))
                 return 1
 
-        snapshot = _snapshot(online)
+        try:
+            snapshot = _snapshot(online)
+        except Exception as ex:  # noqa: BLE001 —— 没有可信回滚点就不切换
+            # M7：快照坏了却继续 os.replace，等于把"回滚点"变成一份半成品。
+            print(json.dumps({"verdict": "ABORT",
+                              "why": f"切换前快照失败：{type(ex).__name__}: {ex}",
+                              "note": f"线上 {ONLINE_NAME} 未动；影子库保留在 {shadow.name}，"
+                                      "修复后可用 --swap-only 重试"},
+                             ensure_ascii=False, indent=1))
+            return 1
         try:
             os.replace(shadow, online)
         except OSError as ex:
