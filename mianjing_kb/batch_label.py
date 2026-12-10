@@ -285,6 +285,16 @@ def label_one(cfg: dict, q: dict, tax: dict | None = None) -> dict:
                     "completion_tokens": r.get("completion_tokens") or 0,
                     "tokens": r.get("tokens") or 0}
         raise
+    return _staging_row(cfg, q, spec, r, hit)
+
+
+def _staging_row(cfg: dict, q: dict, spec: dict, r: dict, redacted_hit: bool,
+                 *, batch_size: int = 1, tokens: dict | None = None) -> dict:
+    """把"校验后的标签 + 调用元信息"拼成 staging 行（单题/批量两条路径共用）。
+
+    `tokens` 只在批量路径传：一次调用覆盖多题，usage 按题干长度分摊后逐题记账。
+    """
+    usage = tokens or r
     return {"qid": q["qid"], "q_norm_hash": q.get("q_norm_hash"),
             "topic": spec["topic"],
             "qtype": spec["qtype"], "difficulty": spec["difficulty"],
@@ -294,10 +304,10 @@ def label_one(cfg: dict, q: dict, tax: dict | None = None) -> dict:
             "tags": json.dumps(spec["tags"], ensure_ascii=False),
             "tag_norm_hits": spec["tag_norm_hits"],
             "provider": cfg["provider"], "model": cfg["model"],
-            "redacted": 1 if hit else 0, "latency_ms": r["latency_ms"],
-            "tokens": r["tokens"],
-            "prompt_tokens": r.get("prompt_tokens"),
-            "completion_tokens": r.get("completion_tokens"),
+            "redacted": 1 if redacted_hit else 0, "latency_ms": r["latency_ms"],
+            "tokens": usage.get("tokens") or 0,
+            "prompt_tokens": usage.get("prompt_tokens"),
+            "completion_tokens": usage.get("completion_tokens"),
             # C5：重试后成功时，失败尝试没有 usage；run_batch 据此保守补账。
             "failed_attempts": int(r.get("failed_attempts") or 0),
             "review_state": spec["review_state"],
@@ -305,9 +315,123 @@ def label_one(cfg: dict, q: dict, tax: dict | None = None) -> dict:
             "review_note": (json.dumps({"issues": spec["issues"]}, ensure_ascii=False)
                             if spec.get("issues") else None),
             "labeled_at": datetime.now().strftime(NOW_FMT),
+            # T23：批量调用的归属信息（单题路径保持 1/0 不变，staging 表不落这两列）
+            "_batch_size": batch_size,
             # 诊断用：原始返回和校验 issues 进 sidecar，不落 staging（区分 prompt/解析/状态机）
             "_raw_response": (r.get("text") or "")[:4000],
             "_issues": spec["issues"]}
+
+
+class BatchLabelError(RuntimeError):
+    """批量调用整体失败（截断/解析/条数不符/任一项校验不过）。
+
+    携带 usage：整批失败同样烧了 token，run_batch 必须计入预算；
+    调用方据此**整批降级**为逐题 `label_one`，绝不用半截结果凑 staging。
+    """
+
+    usage: dict
+    attempts: int = 0
+
+
+BATCH_INSTRUCTION = (
+    "\n\n批量模式：下面是 {n} 道互不相关的面试题，请逐题独立标注，不得互相参照。\n"
+    '只输出一个 JSON 对象：{{"items": [{{"i": 1, "topic": ..., "qtype": ..., '
+    '"difficulty": ..., "position": ..., "quality": ..., "canonical_q": ..., "tags": ...}}, ...]}}\n'
+    "硬要求：items 必须恰好 {n} 项；i 从 1 起连续编号且与题序一致；"
+    "不得合并、跳过、重复或新增题目；tags 必须是数组。"
+)
+
+
+def label_many(cfg: dict, qs: list[dict], tax: dict | None = None,
+               *, max_tokens_per_item: int = 240) -> list[dict]:
+    """T23：一次调用标注多题（N 题→1 个 prompt），按 `i` 对齐回各题。
+
+    与 `label_one` 的区别只在"几次调用"：脱敏、prompt 词表、`labelspec` 校验、
+    staging 行结构完全同一条代码路径（共用 `_staging_row`），所以批量与逐题
+    落库的行在字段语义上不可区分。
+
+    失败口径：任何一项不可用（截断/解析失败/条数不符/i 重复或越界/某题校验不过）
+    都抛 `BatchLabelError` 整体失败——调用方降级逐题重打。宁可多花一次钱，
+    也不让"半截数组"被补默认值后当成可信结果。
+    """
+    if len(qs) < 2:
+        raise ValueError("label_many 至少需要 2 题；单题请走 label_one")
+    tax = tax or taxonomy.load()
+    vocab = topic_vocab()
+    system = build_system_prompt(vocab, tax) + BATCH_INSTRUCTION.format(n=len(qs))
+
+    blocks, hits, weights = [], [], []
+    for idx, q in enumerate(qs, start=1):
+        q_text, h1 = redact(str(q.get("q_text") or ""))
+        a_text, h2 = redact(str(q.get("a_text") or ""))
+        q_text, a_text = q_text[:300], a_text[:300]
+        ctx = []
+        if q.get("file_name"):
+            name, h3 = redact(str(q["file_name"]))
+            h1 = h1 or h3
+            ctx.append(f"来源文件：{name[:120]}")
+        if q.get("source_topic"):
+            src, h4 = redact(str(q["source_topic"]))
+            h1 = h1 or h4
+            ctx.append(f"来源主题：{src[:40]}")
+        body = (("上下文（仅辅助理解本题，勿标注相邻题）：" + "；".join(ctx) + "\n") if ctx else "")
+        blocks.append(f"【{idx}】\n{body}题目：{q_text}\n答案片段：{a_text}")
+        hits.append(h1 or h2)
+        weights.append(max(1, len(q_text) + len(a_text)))
+
+    r = chat_json(cfg, system, "\n\n".join(blocks),
+                  max_tokens=min(16000, max(600, max_tokens_per_item * len(qs))))
+    usage = {"prompt_tokens": r.get("prompt_tokens") or 0,
+             "completion_tokens": r.get("completion_tokens") or 0,
+             "tokens": r.get("tokens") or 0}
+
+    def fail(msg: str):
+        err = BatchLabelError(msg)
+        err.usage = usage
+        err.attempts = int(r.get("failed_attempts") or 0)
+        raise err
+
+    if r.get("truncated"):
+        fail(f"批量输出被截断（finish_reason={r.get('finish_reason')}）")
+    obj = r.get("obj")
+    if obj is None:
+        fail("批量 JSON 解析失败")
+    items = obj.get("items") if isinstance(obj, dict) else None
+    if not isinstance(items, list):
+        fail("批量返回缺 items 数组（模型可能仍按单题格式作答）")
+    if len(items) != len(qs):
+        fail(f"批量返回条数不符：期望 {len(qs)} 实得 {len(items)}")
+    by_i: dict[int, dict] = {}
+    for pos, it in enumerate(items):
+        if not isinstance(it, dict):
+            fail(f"items[{pos}] 不是 JSON 对象")
+        i = it.get("i")
+        if isinstance(i, bool) or not isinstance(i, int) or not 1 <= i <= len(qs):
+            fail(f"items[{pos}] 的 i 非法（{i!r}，应为 1..{len(qs)} 的整数）")
+        if i in by_i:
+            fail(f"i={i} 重复出现（items[{pos}]）")
+        by_i[i] = it
+    missing = [i for i in range(1, len(qs) + 1) if i not in by_i]
+    if missing:
+        fail(f"缺少题号 {missing}（模型漏答，整批不用）")
+
+    total_w = sum(weights)
+    rows = []
+    for idx, q in enumerate(qs, start=1):
+        try:
+            spec = labelspec.validate_label(
+                by_i[idx], vocab, q_text=q.get("q_text") or "",
+                synonyms=tax["aliases"], topic_aliases=topic_aliases(),
+                tag_stopwords=tag_stopwords())
+        except Exception as ex:   # noqa: BLE001 —— 任一题不合法即整批失败，降级逐题
+            fail(f"第 {idx} 题校验失败：{type(ex).__name__}: {str(ex)[:120]}")
+        share = weights[idx - 1] / total_w
+        tokens = {"prompt_tokens": int(round(usage["prompt_tokens"] * share)),
+                  "completion_tokens": int(round(usage["completion_tokens"] * share))}
+        tokens["tokens"] = tokens["prompt_tokens"] + tokens["completion_tokens"]
+        rows.append(_staging_row(cfg, q, spec, r, hits[idx - 1],
+                                 batch_size=len(qs), tokens=tokens))
+    return rows
 
 
 def label_one_offline(q: dict, tax: dict | None = None) -> dict:
@@ -460,11 +584,13 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
               dry_run: bool = False, failed_path: Path | None = None,
               label_fn=None, qids: list[int] | None = None,
               skip_code: bool = True,
-              max_attempts: int = MAX_LLM_ATTEMPTS) -> dict:
+              max_attempts: int = MAX_LLM_ATTEMPTS,
+              batch_size: int = 1) -> dict:
     """并发打标 → staging。resume：staging 已有 qid 跳过；budget：估算成本超限即停。
 
     `label_fn` 可替换单题打标实现（离线规则/手动印入的测试用）；缺省走 LLM。
     标签配置表（taxonomy）在这里一次性加载，避免每题查库。
+    `batch_size>1` 时 N 题并成一次调用（T23）；批量失败整批降级逐题，不落半截结果。
     """
     # P1 费用守卫：远程端点零价/缺价/NaN 价格 + 无效预算一律拒跑，先于选题与建文件。
     require_remote_budget(cfg, budget, tool="batch_label 打标")
@@ -509,20 +635,45 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
 
     done, failed, tokens_total, in_total, out_total = [], [], 0, 0, 0
     unaccounted_attempts = 0
+    batch_fallbacks = 0
     issue_counts: dict[str, int] = {}
     started = time.perf_counter()
 
-    def _worker(q):
+    # T23：提交单元 = 一题（默认）或一批 N 题。只有走 LLM 默认实现时才批量；
+    # 传了自定义 label_fn（离线规则/测试/手动印入）一律按题提交，保持语义不变。
+    batch = max(1, int(batch_size or 1))
+    use_batch = batch > 1 and label_fn is None
+    units = ([q] for q in todo) if not use_batch else (
+        todo[i:i + batch] for i in range(0, len(todo), batch))
+
+    def _label_unit(unit):
+        """返回 (rows, errors, extra_usage)。errors 是 (q, exc) 列表。
+
+        批量整体失败 → 立刻降级逐题重打；失败的批量调用 usage 走 extra_usage
+        单独记账（那笔 token 已经花了，不能因为降级就消失）。
+        """
+        if len(unit) == 1:
+            q = unit[0]
+            try:
+                return [call_one(cfg, q)], [], None
+            except Exception as ex:  # noqa: BLE001 —— 单题失败不阻塞整批（docs/15 §3.4）
+                return [], [(q, ex)], None
         try:
-            return q, call_one(cfg, q), None
-        except Exception as ex:  # noqa: BLE001 —— 单题失败不阻塞整批（docs/15 §3.4）
-            return q, None, ex
+            return label_many(cfg, unit, tax), [], None
+        except Exception as ex:  # noqa: BLE001 —— 批量失败：降级逐题，绝不用半截结果
+            rows, errs = [], []
+            for q in unit:
+                try:
+                    rows.append(call_one(cfg, q))
+                except Exception as ex2:  # noqa: BLE001
+                    errs.append((q, ex2))
+            return rows, errs, (getattr(ex, "usage", None) or None)
 
     # 有界提交：任一批次触达预算后，不再提交新请求；所有已提交请求仍须消费并落 staging。
     # 并发预算是软上限，最坏超支被限制在触发阈值时已在途的请求，不再出现结果丢失。
     max_workers = max(1, int(cfg["concurrency"]))
     pending = {}
-    todo_iter = iter(todo)
+    todo_iter = iter(units)
     submitted = 0
     budget_exceeded = False
 
@@ -530,10 +681,10 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
         nonlocal submitted
         while not budget_exceeded and len(pending) < max_workers:
             try:
-                q = next(todo_iter)
+                unit = next(todo_iter)
             except StopIteration:
                 return
-            pending[pool.submit(_worker, q)] = q
+            pending[pool.submit(_label_unit, unit)] = unit
             submitted += 1
 
     with ExitStack() as logs, ThreadPoolExecutor(max_workers=max_workers) as pool:
@@ -543,8 +694,13 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
             finished, _ = wait(tuple(pending), return_when=FIRST_COMPLETED)
             for fut in finished:
                 pending.pop(fut, None)
-                q, row, exc = fut.result()
-                if exc is not None:
+                rows, errs, extra_usage = fut.result()
+                if extra_usage:          # 批量调用失败但 token 已烧：降级也要记账
+                    batch_fallbacks += 1
+                    tokens_total += extra_usage.get("tokens") or 0
+                    in_total += extra_usage.get("prompt_tokens") or 0
+                    out_total += extra_usage.get("completion_tokens") or 0
+                for q, exc in errs:
                     failed.append({"qid": q["qid"], "err_type": type(exc).__name__,
                                    "err": f"{type(exc).__name__}: {str(exc)[:160]}",
                                    "model": cfg["model"], "run_id": run_id,
@@ -576,42 +732,43 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
                             + out_total * cfg["price"][1]) / 1e6
                     if budget and cost > budget:
                         budget_exceeded = True
-                    continue
-                issues = row.pop("_issues", []) or []
-                raw = row.pop("_raw_response", "") or ""
-                raw, _ = redact(raw)
-                for iss in issues:
-                    issue_counts[iss] = issue_counts.get(iss, 0) + 1
-                if not dry_run and trace_fh is None:
-                    trace_fh = logs.enter_context(trace_path.open("a", encoding="utf-8"))
-                if trace_fh is not None:
-                    trace_fh.write(json.dumps({
-                        "qid": row["qid"], "model": row.get("model"),
-                        "review_state": row.get("review_state"),
-                        "issues": issues, "raw_response": raw,
-                        "run_id": run_id, "at": row.get("labeled_at"),
-                    }, ensure_ascii=False) + "\n")
-                    trace_fh.flush()
-                done.append(row)
-                if not dry_run:
-                    clear_attempt(conn, row["qid"], "label")
-                tokens_total += row["tokens"]
-                in_total += row.get("prompt_tokens") or 0
-                out_total += row.get("completion_tokens") or 0
-                # C5：重试后成功的调用，失败尝试同样没有 usage —— 保守补账。
-                n_try = int(row.get("failed_attempts") or 0)
-                if n_try:
-                    add_in, add_out = _charge_unaccounted(
-                        n_try, in_total=in_total, out_total=out_total, calls=len(done))
-                    unaccounted_attempts += n_try
-                    in_total += add_in
-                    out_total += add_out
-                    tokens_total += add_in + add_out
-                if not dry_run and len(done) % 20 == 0:
-                    write_staging(conn, done[-20:])
-                cost = (in_total * cfg["price"][0] + out_total * cfg["price"][1]) / 1e6
-                if budget and cost > budget:
-                    budget_exceeded = True
+                for row in rows:
+                    issues = row.pop("_issues", []) or []
+                    raw = row.pop("_raw_response", "") or ""
+                    raw, _ = redact(raw)
+                    for iss in issues:
+                        issue_counts[iss] = issue_counts.get(iss, 0) + 1
+                    if not dry_run and trace_fh is None:
+                        trace_fh = logs.enter_context(trace_path.open("a", encoding="utf-8"))
+                    if trace_fh is not None:
+                        trace_fh.write(json.dumps({
+                            "qid": row["qid"], "model": row.get("model"),
+                            "review_state": row.get("review_state"),
+                            "issues": issues, "raw_response": raw,
+                            "run_id": run_id, "at": row.get("labeled_at"),
+                            "batch_size": row.get("_batch_size"),
+                        }, ensure_ascii=False) + "\n")
+                        trace_fh.flush()
+                    done.append(row)
+                    if not dry_run:
+                        clear_attempt(conn, row["qid"], "label")
+                    tokens_total += row["tokens"]
+                    in_total += row.get("prompt_tokens") or 0
+                    out_total += row.get("completion_tokens") or 0
+                    # C5：重试后成功的调用，失败尝试同样没有 usage —— 保守补账。
+                    n_try = int(row.get("failed_attempts") or 0)
+                    if n_try:
+                        add_in, add_out = _charge_unaccounted(
+                            n_try, in_total=in_total, out_total=out_total, calls=len(done))
+                        unaccounted_attempts += n_try
+                        in_total += add_in
+                        out_total += add_out
+                        tokens_total += add_in + add_out
+                    if not dry_run and len(done) % 20 == 0:
+                        write_staging(conn, done[-20:])
+                    cost = (in_total * cfg["price"][0] + out_total * cfg["price"][1]) / 1e6
+                    if budget and cost > budget:
+                        budget_exceeded = True
             # 即使预算已触发，也继续收割 pending；但不再补充新任务。
             submit_available(pool)
     if done and not dry_run:
@@ -628,6 +785,8 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
             "est_cost_yuan": round((in_total * cfg["price"][0]
                                     + out_total * cfg["price"][1]) / 1e6, 4),
             "submitted": submitted, "budget_exceeded": budget_exceeded,
+            "batch_size": batch if use_batch else 1,
+            "batch_fallbacks": batch_fallbacks,
             "unaccounted_attempts": unaccounted_attempts,
             "all_submitted_results_consumed": True,
             "dry_run": dry_run, "budget": budget,
@@ -1565,6 +1724,8 @@ def main(argv=None) -> int:
                     help="LLM provider（写入 LLM_PROVIDER 后再解析配置）")
     ap.add_argument("--concurrency", type=int, default=0,
                     help="并发数（写入 LLM_CONCURRENCY 后再解析配置；0=不覆盖）")
+    ap.add_argument("--batch-size", type=int, default=1, metavar="N",
+                    help="T23：N 题并成一次 LLM 调用（默认 1=逐题；批量整体失败自动降级逐题）")
     ap.add_argument("--resume", action="store_true",
                     help="兼容旗标：续跑是默认行为（staging 已有 qid 自动跳过），无需显式传")
     ap.add_argument("--db", default=str(config.DB_PATH))
@@ -1738,7 +1899,8 @@ def main(argv=None) -> int:
             out = run_batch(cfg, conn, limit=args.limit, budget=args.budget,
                             dry_run=args.dry_run, qids=qids,
                             skip_code=not args.include_code_fragments,
-                            max_attempts=args.max_attempts)
+                            max_attempts=args.max_attempts,
+                            batch_size=max(1, args.batch_size))
         except ConfigError as ex:
             print(json.dumps({"fatal": str(ex)}, ensure_ascii=False, indent=1))
             return 2

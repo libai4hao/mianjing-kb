@@ -6,7 +6,20 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
-## 2026-12-11（证据缺口补齐 + F-1 守卫）
+## 2026-12-11（T20 清单通道 + T23 批量打标）
+
+- **新增 `scripts/golden_todo_csv.py`（T20）**：金标清单 JSON ⇄ CSV 双向通道。`--to-csv` 把 500 条
+  `golden_todo.json` 摊成 Excel 可直开的表（utf-8-sig，带 `current_*` 参照列，**不预填建议值**）；
+  `--to-json` 只回填 gold 三列，其余字段以原 JSON 为准，未填/非法/外来 hash 按 Excel 行号报错并整批拒绝
+  （`--allow-partial` 可先落已填部分）。已产出 `…\21-面经数据库\build\golden_todo.csv`（500 行）。
+- **`batch_label` 支持多题批量调用（T23）**：新增 `label_many()`（N 题一次 `chat_json`，返回
+  `{"items":[{"i":…}]}`，按 `i` 对齐不看顺序）+ `run_batch(batch_size=N)` + CLI `--batch-size N`。
+  批量失败口径是"整批失败"：条数不符/`i` 重复越界/漏答/任一项校验不过/截断 → 抛 `BatchLabelError`，
+  由 `run_batch` 当场降级逐题重打，失败那笔调用的 usage 仍计入预算（`batch_fallbacks` 计数）。
+  单题与批量共用 `_staging_row`，staging 字段语义一致；批量 token 按题干长度分摊。**默认 1 = 行为零变化**。
+- 新增用例 7 条（金标 CSV 3 + 批量打标 4）；全量 **1557 用例 / 0 failed / 0 error / skipped 19**，`ruff` 干净。
+
+
 
 - **`scripts/seed_test_db.py` 加守卫（F-1）**：原实现只拒"目标 == 源库"，但 `--dst <build>/kb.sqlite --force`
   会用 200 题抽样库原子替换台账。现在目标是生产库文件名（`kb.sqlite` / `面经库.db`）即拒，配 1 条用例。

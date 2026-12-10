@@ -1543,3 +1543,82 @@ def test_success_clears_attempt_counter(mini_db, monkeypatch, tmp_path):
     monkeypatch.setattr(bl, "label_one", _fake_label())
     bl.run_batch(CFG, mini_db, failed_path=fp, max_attempts=0)
     assert mini_db.execute("SELECT COUNT(*) FROM llm_attempts").fetchone()[0] == 0
+
+
+# ---- T23：多题并一次调用（label_many + run_batch --batch-size） ----
+
+def _batch_reply(items, tokens=1200, prompt=900, completion=300, truncated=False):
+    return {"obj": {"items": items} if items is not None else None, "text": "{}",
+            "latency_ms": 30, "tokens": tokens, "prompt_tokens": prompt,
+            "completion_tokens": completion, "truncated": truncated,
+            "finish_reason": "length" if truncated else "stop"}
+
+
+def _item(i, **kw):
+    o = {"i": i, "topic": "Java基础", "qtype": "八股", "difficulty": 3,
+         "position": ["后端"], "quality": [], "canonical_q": "什么是 HashMap？",
+         "tags": ["HashMap"]}
+    o.update(kw)
+    return o
+
+
+def test_label_many_aligns_by_index_and_splits_usage(mini_db, monkeypatch):
+    qs = bl.pick_targets(mini_db)[:2]
+    # 故意倒序返回：必须按 i 对齐，不能按数组顺序盲配
+    monkeypatch.setattr(bl, "chat_json",
+                        lambda *a, **k: _batch_reply([_item(2, topic="并发编程"),
+                                                      _item(1, topic="JVM")]))
+    tax = bl.taxonomy.load(mini_db)
+    rows = bl.label_many(CFG, qs, tax)
+    assert [r["qid"] for r in rows] == [q["qid"] for q in qs]
+    assert rows[0]["topic"] == "JVM" and rows[1]["topic"] == "并发编程"
+    assert rows[0]["_batch_size"] == 2
+    assert sum(r["tokens"] for r in rows) == 1200      # 一次调用的 token 分摊到各题
+    assert rows[0]["provider"] == CFG["provider"]
+
+
+def test_label_many_rejects_incomplete_or_invalid(mini_db, monkeypatch):
+    qs = bl.pick_targets(mini_db)[:2]
+    tax = bl.taxonomy.load(mini_db)
+
+    monkeypatch.setattr(bl, "chat_json", lambda *a, **k: _batch_reply([_item(1)]))
+    with pytest.raises(bl.BatchLabelError) as ei:
+        bl.label_many(CFG, qs, tax)
+    assert "条数不符" in str(ei.value)
+
+    monkeypatch.setattr(bl, "chat_json",
+                        lambda *a, **k: _batch_reply([_item(1), _item(2, qtype="面试")]))
+    with pytest.raises(bl.BatchLabelError) as ei:
+        bl.label_many(CFG, qs, tax)
+    assert "第 2 题校验失败" in str(ei.value)
+
+    monkeypatch.setattr(bl, "chat_json", lambda *a, **k: _batch_reply(None, truncated=True))
+    with pytest.raises(bl.BatchLabelError) as ei:
+        bl.label_many(CFG, qs, tax)
+    assert "截断" in str(ei.value)
+    assert ei.value.usage["tokens"] == 1200            # 失败调用也要能记账
+
+
+def test_run_batch_batch_failure_falls_back_to_single(mini_db, monkeypatch, tmp_path):
+    def fake_chat(cfg, system, user, **kw):
+        if "批量模式" in system:                        # 批量调用直接失败（截断/格式不符都行）
+            err = bl.BatchLabelError("批量输出被截断")
+            err.usage = {"prompt_tokens": 700, "completion_tokens": 50, "tokens": 750}
+            raise err
+        # 逐题路径：单题 prompt → 直接回单个标签对象（不是 items 包装）
+        reply = _batch_reply(None, tokens=120, prompt=100, completion=20)
+        reply["obj"] = _item(1)
+        return reply
+
+    monkeypatch.setattr(bl, "chat_json", fake_chat)
+    out = bl.run_batch(CFG, mini_db, budget=100, batch_size=2,
+                       failed_path=tmp_path / "f.jsonl")
+    assert out["labeled"] == 3 and out["failed"] == 0      # 降级逐题后全部落表
+    assert out["batch_size"] == 2 and out["batch_fallbacks"] == 1
+    assert out["tokens"] >= 750 + 3 * 120                 # 失败的批量调用同样计费
+    assert mini_db.execute("SELECT COUNT(*) FROM labels_staging").fetchone()[0] == 3
+
+
+def test_run_batch_batch_size_ignored_for_custom_label_fn(mini_db):
+    out = bl.run_batch(CFG, mini_db, budget=100, batch_size=4, label_fn=_fake_label())
+    assert out["batch_size"] == 1 and out["labeled"] == 3   # 自定义实现按题调用，不批量
