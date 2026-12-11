@@ -42,6 +42,34 @@ def test_golden_export_stratifies_and_skips_existing(tmp_path):
     conn.close()
 
 
+def test_golden_export_dedupes_same_hash_across_docs(tmp_path):
+    """同一道题出现在多篇 md 里只算一条：清单重复 hash 会被 golden_load 整批拒绝。"""
+    conn = kbdb.connect(tmp_path / "kb.sqlite")
+    _seed(conn)
+    # 同题干（同 hash）在另一篇文档里再来一行
+    conn.execute(
+        "INSERT INTO questions (doc_hash, seq, q_text, a_text, span_start, span_end, "
+        "qtype, conf, q_norm, q_norm_hash, simhash, extracted_at, topic, difficulty, tags) "
+        "VALUES ('d2', 0, '什么是 JVM 的类加载？', '分五步。', 0, 10, '八股', ?, "
+        "'什么是 JVM 的类加载？', 'h1', 0, ?, 'Java基础', 3, '[]')",
+        (FIXED["conf"], FIXED["extracted_at"]))
+    conn.commit()
+    out = tmp_path / "golden_todo.json"
+    r = bl.golden_export(conn, 5, out=out)
+    items = json.loads(out.read_text(encoding="utf-8"))["items"]
+    hashes = [it["q_norm_hash"] for it in items]
+    assert len(hashes) == len(set(hashes)) == r["sampled"] == 3   # h1/h2/h4（h3 已在金标、h5 无 topic）
+    assert hashes.count("h1") == 1
+
+    # 直接喂回灌也不会因重复被拒
+    for it in items:
+        it["topic_gold"] = "Java基础"
+    out.write_text(json.dumps({"sampled": len(items), "items": items}, ensure_ascii=False),
+                   encoding="utf-8")
+    assert bl.golden_load(conn, out)["ok"] is True
+    conn.close()
+
+
 def test_golden_export_refuses_to_overwrite_pending(tmp_path):
     conn = kbdb.connect(tmp_path / "kb.sqlite")
     _seed(conn)

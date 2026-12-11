@@ -43,6 +43,54 @@ def _fill(csv_path, values):
         w.writerows(rows)
 
 
+def test_split_into_batches_and_merge_back(gtc, tmp_path):
+    src = tmp_path / "golden_todo.json"
+    src.write_text(json.dumps(_todo(7), ensure_ascii=False), encoding="utf-8")
+    dir_ = tmp_path / "batches"
+    res = gtc.to_csv_batches(src, dir_, 3)
+    assert res["ok"] and res["batches"] == 3 and res["rows"] == 7
+    assert [f["rows"] for f in res["files"]] == [3, 3, 1]
+    assert [(f["from"], f["to"]) for f in res["files"]] == [(1, 3), (4, 6), (7, 7)]
+
+    names = sorted(p.name for p in dir_.glob("*.csv"))
+    assert names == ["golden_todo-01.csv", "golden_todo-02.csv", "golden_todo-03.csv"]  # 名字可排序
+    hashes = []
+    for p in dir_.glob("*.csv"):
+        assert p.read_bytes().startswith(b"\xef\xbb\xbf")      # 每批同样能被 Excel 直开
+        hashes += [r["q_norm_hash"] for r in csv.DictReader(p.open(encoding="utf-8-sig"))]
+    assert sorted(hashes) == [f"h{i}" for i in range(7)]       # 不丢、不重、顺序不乱
+
+    # 逐批填，再按目录一次合并
+    for i, p in enumerate(sorted(dir_.glob("*.csv"))):
+        _fill(p, {h: ("JVM", "八股", str(1 + (i % 5))) for h in
+                  [r["q_norm_hash"] for r in csv.DictReader(p.open(encoding="utf-8-sig"))]})
+    out = tmp_path / "filled.json"
+    res = gtc.to_json(dir_, src, out)
+    assert res["ok"] and res["filled"] == 7 and res["sheets"] == 3
+    items = json.loads(out.read_text(encoding="utf-8"))["items"]
+    assert all(it["topic_gold"] == "JVM" for it in items)
+    assert [it["q_norm_hash"] for it in items] == [f"h{i}" for i in range(7)]   # 原顺序
+
+
+def test_merge_rejects_dup_or_unfilled_across_batches(gtc, tmp_path):
+    src = tmp_path / "golden_todo.json"
+    src.write_text(json.dumps(_todo(4), ensure_ascii=False), encoding="utf-8")
+    dir_ = tmp_path / "batches"
+    gtc.to_csv_batches(src, dir_, 2)
+    files = sorted(dir_.glob("*.csv"))
+
+    # 跨批重复：把第二批第一行的 hash 改成第一批第一行的
+    rows = list(csv.DictReader(files[1].open(encoding="utf-8-sig")))
+    rows[0]["q_norm_hash"] = "h0"
+    with files[1].open("w", encoding="utf-8-sig", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        w.writerows(rows)
+    res = gtc.to_json(dir_, src, tmp_path / "o.json", allow_partial=True)
+    assert res["ok"] is False and "重复" in res["errors"][0]
+    assert "golden_todo-02.csv" in res["errors"][0]            # 报错带文件名，能定位到哪一批
+
+
 def test_round_trip_keeps_identity_and_fills_gold(gtc, tmp_path):
     src = tmp_path / "golden_todo.json"
     src.write_text(json.dumps(_todo(), ensure_ascii=False), encoding="utf-8")

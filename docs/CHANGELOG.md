@@ -6,6 +6,21 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-11（金标清单分批 + 修"清单本身有重复 hash"；检索库刷新落地）
+
+- **`golden_todo_csv.py` 支持 `--split N`**：按原顺序把清单切成每批 N 行的目录，人工分批填；
+  `--to-json` 可直接吃该目录一次合并，报错带文件名（`golden_todo-02.csv 第 7 行：…`），跨批重复 hash 也拦。
+- **修抽样阶段的重复 hash（真 bug）**：旧 500 条清单只有 **447 个不同 `q_norm_hash`**（44 组重复、53 条冗余，
+  同一道题在多篇 md 里各被抽中一次），而 `golden_load` 按 hash 判重、重复即整批拒绝——这份清单原本回灌不进去。
+  `golden_export` / `golden_sample` 改为按 hash 去重（"抽 N 条"即 N 道不同的题），补 1 条用例。
+  旧草稿（0 条已填）移入回收站，重抽 500 条唯一清单 → `build/golden_batches/golden_todo-01…05.csv`（各 100 行）。
+- **线上检索库刷新（M12 落地）**：`kb refresh` 退出 0，`G1–G5/G8` 全 PASS，`questions = vec_questions = 21,436`，
+  `docs_fts` 已消失，库体积 **362.1 MB → 226.3 MB**。旧库快照在 `rollback\`。
+- **全量重切评估（未执行，回滚收场）**：`rebuild` 的 `extract` 触发 `StateLossError`（11 篇文档、~28 条未匹配题目），
+  按 backup 回滚；`extract --dry-run` 显示全量重切会得到 **51,467 题**（台账 21,436），
+  属跨版本切题器累积的 +30k 量级数据迁移（需重打标 + eval），单列排期，见 `docs/64` §4.19。
+- 全量 **1563 用例 / 0 failed / 0 error / skipped 19**，`ruff` 干净，`doc_audit` / `privacy_scan` 通过。
+
 ## 2026-12-11（L3：两级层级编号子题不再被整段吞掉）
 
 - **根因（比原判据更靠前一层）**：`3.1 用过哪些数据类型？` 这类**两级**层级题号，

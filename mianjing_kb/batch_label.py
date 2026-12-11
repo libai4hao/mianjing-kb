@@ -948,11 +948,15 @@ def golden_sample(conn, n: int) -> dict:
     for k in keys:
         rng.shuffle(strata[k])
     picked: list[dict] = []
+    seen: set[str] = set()       # 同 hash 只收一条（golden_load / CSV 通道都按 hash 判重）
     i = 0
     while len(picked) < n and any(strata[k] for k in keys):
         k = keys[i % len(keys)]
         if strata[k]:
-            picked.append(strata[k].pop())
+            cand = strata[k].pop()
+            if cand["q_norm_hash"] not in seen:
+                seen.add(cand["q_norm_hash"])
+                picked.append(cand)
         i += 1
     items = [{"qid": it["qid"], "q_norm_hash": it["q_norm_hash"],
               "q_text": (it["q_text"] or "")[:300], "a_text": (it["a_text"] or "")[:300],
@@ -1004,12 +1008,20 @@ def golden_export(conn, n: int, out=None, seed: int = 42) -> dict:
     rng.shuffle(keys)
     for k in keys:
         rng.shuffle(strata[k])
+    # 同一道题（同 q_norm_hash）常出现在多篇 md 里，抽样按行抽会重复出条目；
+    # 而 golden_load 与 CSV 通道都按 hash 判重、重复即整批拒绝——这里先按 hash 去重，
+    # 保证"抽 500 条"就是 500 道不同的题（每篇各抽到的那几个副本只保留最早一行）。
     picked: list[dict] = []
+    seen: set[str] = set()
     i = 0
     while len(picked) < n and any(strata[k] for k in keys):
         k = keys[i % len(keys)]
         if strata[k]:
-            picked.append(strata[k].pop())
+            cand = strata[k].pop()
+            h = cand["q_norm_hash"]
+            if h not in seen:
+                seen.add(h)
+                picked.append(cand)
         i += 1
     items = [{"qid": it["qid"], "q_norm_hash": it["q_norm_hash"],
               "q_text": (it["q_text"] or "")[:300], "a_text": (it["a_text"] or "")[:300],

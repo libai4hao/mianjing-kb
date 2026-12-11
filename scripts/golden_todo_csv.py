@@ -7,8 +7,10 @@
 用法：
     python scripts/golden_todo_csv.py --to-csv build/golden_todo.json \
         --out build/golden_todo.csv
-    python scripts/golden_todo_csv.py --to-json build/golden_todo.csv \
-        --src build/golden_todo.json --out build/golden_todo.json
+    python scripts/golden_todo_csv.py --to-csv build/golden_todo.json \
+        --split 100 --out build/golden_batches      # 分批人工填（每批 100 行）
+    python scripts/golden_todo_csv.py --to-json build/golden_batches \
+        --src build/golden_todo.json --out build/golden_todo.json   # 目录一次合并
 
 设计口径：
 - 只回填 gold 三列（topic_gold/qtype_gold/difficulty_gold），其余字段
@@ -49,37 +51,82 @@ def _squash(text: str) -> str:
     return " ".join(str(text or "").split())
 
 
+def _rows(items: list) -> list[dict]:
+    rows = []
+    for it in items:
+        cur = it.get("current") or {}
+        rows.append({
+            "qid": it.get("qid", ""),
+            "q_norm_hash": it.get("q_norm_hash", ""),
+            "source_dir": it.get("source_dir", ""),
+            "current_topic": cur.get("topic") or "",
+            "current_qtype": cur.get("qtype") or "",
+            "current_difficulty": cur.get("difficulty") if cur.get("difficulty") is not None else "",
+            "q_text": _squash(it.get("q_text")),
+            "topic_gold": it.get("topic_gold") or "",
+            "qtype_gold": it.get("qtype_gold") or "",
+            "difficulty_gold": it.get("difficulty_gold") if it.get("difficulty_gold") is not None else "",
+        })
+    return rows
+
+
+def _write_sheet(rows: list[dict], out: Path) -> int:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", encoding="utf-8-sig", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=CSV_FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+    return len(rows)
+
+
 def to_csv(src: Path, out: Path) -> dict:
     data = json.loads(Path(src).read_text(encoding="utf-8"))
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list):
         raise ValueError(f"{src} 不是含 items 数组的 JSON 对象")
     out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("w", encoding="utf-8-sig", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=CSV_FIELDS)
-        w.writeheader()
-        for it in items:
-            cur = it.get("current") or {}
-            row = {
-                "qid": it.get("qid", ""),
-                "q_norm_hash": it.get("q_norm_hash", ""),
-                "source_dir": it.get("source_dir", ""),
-                "current_topic": cur.get("topic") or "",
-                "current_qtype": cur.get("qtype") or "",
-                "current_difficulty": cur.get("difficulty") if cur.get("difficulty") is not None else "",
-                "q_text": _squash(it.get("q_text")),
-                "topic_gold": it.get("topic_gold") or "",
-                "qtype_gold": it.get("qtype_gold") or "",
-                "difficulty_gold": it.get("difficulty_gold") if it.get("difficulty_gold") is not None else "",
-            }
-            w.writerow(row)
-    return {"ok": True, "rows": len(items), "out": str(out)}
+    return {"ok": True, "rows": _write_sheet(_rows(items), out), "out": str(out)}
+
+
+def to_csv_batches(src: Path, out_dir: Path, size: int) -> dict:
+    """把清单按原顺序切成 size 行一批的表格，落 out_dir（人工分批填用）。
+
+    顺序不动、哈希不重复，每批都是可直接回灌的独立表格；填完用
+    `--to-json <目录>` 一次合并，或逐批 `--allow-partial` 先落。
+    """
+    if size <= 0:
+        raise ValueError("--split 必须是正整数")
+    data = json.loads(Path(src).read_text(encoding="utf-8"))
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise ValueError(f"{src} 不是含 items 数组的 JSON 对象")
+    rows = _rows(items)
+    out_dir = Path(out_dir)
+    files = []
+    for i in range(0, len(rows), size):
+        chunk = rows[i:i + size]
+        name = f"{Path(src).stem}-{i // size + 1:02d}.csv"
+        path = out_dir / name
+        n = _write_sheet(chunk, path)
+        files.append({"file": name, "rows": n, "from": i + 1, "to": i + n})
+    return {"ok": True, "rows": len(rows), "batches": len(files),
+            "dir": str(out_dir), "files": files}
 
 
 def _read_csv(path: Path) -> list[dict]:
     with Path(path).open("r", encoding="utf-8-sig", newline="") as fh:
         return list(csv.DictReader(fh))
+
+
+def _sheet_files(path: Path) -> list[Path]:
+    """单个 CSV，或"分批目录"（`--split` 的产物）里按名字排序的 *.csv。"""
+    p = Path(path)
+    if p.is_dir():
+        files = sorted(p.glob("*.csv"))
+        if not files:
+            raise ValueError(f"{p} 目录下没有 *.csv")
+        return files
+    return [p]
 
 
 def to_json(csv_path: Path, src: Path, out: Path, *, allow_partial: bool = False) -> dict:
@@ -99,45 +146,50 @@ def to_json(csv_path: Path, src: Path, out: Path, *, allow_partial: bool = False
             raise ValueError("--src 中存在 q_norm_hash 为空的条目")
         by_hash[h] = it
 
-    rows = _read_csv(csv_path)
+    files = _sheet_files(csv_path)
+    multi = len(files) > 1 or Path(csv_path).is_dir()
     errs: list[str] = []
-    seen: dict[str, int] = {}
+    seen: dict[str, str] = {}
     filled = 0
-    for n, row in enumerate(rows, start=2):     # start=2：表头在 Excel 第 1 行
-        h = (row.get("q_norm_hash") or "").strip()
-        if not h:
-            errs.append(f"第 {n} 行：q_norm_hash 为空")
-            continue
-        if h in seen:
-            errs.append(f"第 {n} 行：q_norm_hash 与第 {seen[h]} 行重复")
-            continue
-        seen[h] = n
-        it = by_hash.get(h)
-        if it is None:
-            errs.append(f"第 {n} 行：q_norm_hash={h} 不在 --src 清单中（表格与清单不同版本？）")
-            continue
-        tg = (row.get("topic_gold") or "").strip()
-        qg = (row.get("qtype_gold") or "").strip()
-        dg_raw = str(row.get("difficulty_gold") or "").strip()
-        if not tg:
-            if not allow_partial:
-                errs.append(f"第 {n} 行：topic_gold 为空")
-            continue
-        if qg and qg not in QTYPES:
-            errs.append(f"第 {n} 行：qtype_gold={qg!r} 非法（允许 {'/'.join(QTYPES)} 或留空）")
-            continue
-        dg = None
-        if dg_raw:
-            if not dg_raw.isdigit() or not 1 <= int(dg_raw) <= 5:
-                errs.append(f"第 {n} 行：difficulty_gold={dg_raw!r} 非法（1-5 或留空）")
+    total = 0
+    for sheet in files:
+        for n, row in enumerate(_read_csv(sheet), start=2):   # start=2：表头在 Excel 第 1 行
+            total += 1
+            where = f"{sheet.name} 第 {n} 行" if multi else f"第 {n} 行"
+            h = (row.get("q_norm_hash") or "").strip()
+            if not h:
+                errs.append(f"{where}：q_norm_hash 为空")
                 continue
-            dg = int(dg_raw)
-        it["topic_gold"] = tg
-        if qg:
-            it["qtype_gold"] = qg
-        if dg is not None:
-            it["difficulty_gold"] = dg
-        filled += 1
+            if h in seen:
+                errs.append(f"{where}：q_norm_hash 与 {seen[h]} 重复")
+                continue
+            seen[h] = where
+            it = by_hash.get(h)
+            if it is None:
+                errs.append(f"{where}：q_norm_hash={h} 不在 --src 清单中（表格与清单不同版本？）")
+                continue
+            tg = (row.get("topic_gold") or "").strip()
+            qg = (row.get("qtype_gold") or "").strip()
+            dg_raw = str(row.get("difficulty_gold") or "").strip()
+            if not tg:
+                if not allow_partial:
+                    errs.append(f"{where}：topic_gold 为空")
+                continue
+            if qg and qg not in QTYPES:
+                errs.append(f"{where}：qtype_gold={qg!r} 非法（允许 {'/'.join(QTYPES)} 或留空）")
+                continue
+            dg = None
+            if dg_raw:
+                if not dg_raw.isdigit() or not 1 <= int(dg_raw) <= 5:
+                    errs.append(f"{where}：difficulty_gold={dg_raw!r} 非法（1-5 或留空）")
+                    continue
+                dg = int(dg_raw)
+            it["topic_gold"] = tg
+            if qg:
+                it["qtype_gold"] = qg
+            if dg is not None:
+                it["difficulty_gold"] = dg
+            filled += 1
 
     if errs:
         return {"ok": False, "rejected": len(errs), "errors": errs[:15],
@@ -152,7 +204,8 @@ def to_json(csv_path: Path, src: Path, out: Path, *, allow_partial: bool = False
     else:
         out.write_text(json.dumps({"items": items}, ensure_ascii=False, indent=1),
                        encoding="utf-8")
-    return {"ok": True, "rows": len(rows), "filled": filled, "out": str(out),
+    return {"ok": True, "rows": total, "filled": filled, "out": str(out),
+            "sheets": len(files),
             "next": f"python -m mianjing_kb.batch_label --golden-load {out}"}
 
 
@@ -160,16 +213,22 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="金标清单 JSON ⇄ CSV 双向转换")
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--to-csv", metavar="JSON", help="清单 JSON → 表格（utf-8-sig，Excel 直开）")
-    g.add_argument("--to-json", metavar="CSV", help="填好的表格 → 合回清单 JSON")
-    ap.add_argument("--out", required=True, help="输出路径")
+    g.add_argument("--to-json", metavar="CSV_OR_DIR",
+                   help="填好的表格 → 合回清单 JSON（可传 --split 产出的目录，一次合并）")
+    ap.add_argument("--out", required=True, help="输出路径（--split 时是输出目录）")
     ap.add_argument("--src", help="--to-json 的原始清单 JSON（gold 三列之外的字段以它为准）")
     ap.add_argument("--allow-partial", action="store_true",
                     help="--to-json 时允许部分行未填（默认整批拒绝）")
+    ap.add_argument("--split", type=int, metavar="N",
+                    help="--to-csv 时按原顺序切成每批 N 行，落到 --out 目录（人工分批填）")
     args = ap.parse_args(argv)
 
     try:
         if args.to_csv:
-            res = to_csv(Path(args.to_csv), Path(args.out))
+            if args.split:
+                res = to_csv_batches(Path(args.to_csv), Path(args.out), args.split)
+            else:
+                res = to_csv(Path(args.to_csv), Path(args.out))
         else:
             if not args.src:
                 ap.error("--to-json 需要 --src 原始清单 JSON")
