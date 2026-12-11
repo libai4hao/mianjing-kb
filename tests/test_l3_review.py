@@ -57,11 +57,26 @@ def test_collect_end_to_end(l3, tmp_path):
         encoding="utf-8",
     )
     rows, docs, blocks = l3.collect(tmp_path)
-    assert (docs, blocks) == (1, 1)
-    assert {r["档"] for r in rows} == {"A"}
-    assert [r["编号"] for r in rows] == ["3.1", "3.2", "3.3"]
+    # L3 修掉之后（2026-12-11）：`3.1/3.2/3.3` 带问号的层级子题已经是独立题，
+    # 不再堆在标题题答案里——检测器在这里应当报 0，而不是继续报"被吞"。
+    assert (docs, blocks) == (1, 0)
+    assert rows == []
+
+    # 仍然是"答案里的编号列举"（无问号收尾）的，检测器照旧抓得到
+    md2 = tmp_path / "fake-list.md"
+    md2.write_text(
+        "# 面经\n\n## 3、Redis\n\n"
+        "3.1 持久化机制\n\n"
+        "RDB 是全量快照。\n\n"
+        "3.2 主从同步\n\n"
+        "全量 + 增量。\n",
+        encoding="utf-8",
+    )
+    rows2, docs2, blocks2 = l3.collect(tmp_path)
+    assert (docs2, blocks2) == (2, 1)
+    assert [r["编号"] for r in rows2] == ["3.1", "3.2"]
 
     out = tmp_path / "out.csv"
     assert l3.main(["--root", str(tmp_path), "--out", str(out)]) == 0
     got = list(csv.DictReader(out.open(encoding="utf-8-sig")))
-    assert len(got) == 3 and got[0]["标题题干"] == "Redis"   # 标题里的 "3、" 被剥掉
+    assert len(got) == 2 and got[0]["标题题干"] == "Redis"   # 标题里的 "3、" 被剥掉

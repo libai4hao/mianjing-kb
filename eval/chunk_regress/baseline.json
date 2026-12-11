@@ -3,17 +3,17 @@
  "missing": 0,
  "structure_loss": 0,
  "total": {
-  "questions": 10480,
-  "empty_answers": 1525,
-  "weak_questions": 505,
+  "questions": 10522,
+  "empty_answers": 1567,
+  "weak_questions": 504,
   "probe": 38,
   "answer_head_dropped": 217,
   "a_bleed": 5,
-  "prod_questions": 9764,
-  "prod_empty_answers": 1451,
+  "prod_questions": 9794,
+  "prod_empty_answers": 1493,
   "prod_weak_questions": 824,
   "prod_probe": 20,
-  "prod_answer_head_dropped": 308,
+  "prod_answer_head_dropped": 310,
   "prod_a_bleed": 5
  },
  "per_doc": {
@@ -99,13 +99,13 @@
    }
   },
   "ba0bcd6afd3c0b77": {
-   "questions": 72,
+   "questions": 76,
    "empty_answers": 13,
    "weak_questions": 11,
    "probe": 3,
    "answer_head_dropped": 0,
    "a_bleed": 0,
-   "prod_questions": 59,
+   "prod_questions": 63,
    "prod_empty_answers": 1,
    "prod_weak_questions": 4,
    "prod_probe": 3,
@@ -118,8 +118,8 @@
     "code_fences": 0,
     "table_rows": 74,
     "max_answer_chars": 7252,
-    "long_answer_items": 14,
-    "no_qnum_ratio": 0.1528
+    "long_answer_items": 15,
+    "no_qnum_ratio": 0.1447
    },
    "meta": {
     "layer": null
@@ -234,17 +234,17 @@
    }
   },
   "541e8a8a2bcd0318": {
-   "questions": 1294,
-   "empty_answers": 259,
+   "questions": 1296,
+   "empty_answers": 261,
    "weak_questions": 83,
    "probe": 3,
    "answer_head_dropped": 11,
    "a_bleed": 0,
-   "prod_questions": 1100,
-   "prod_empty_answers": 234,
+   "prod_questions": 1095,
+   "prod_empty_answers": 236,
    "prod_weak_questions": 69,
    "prod_probe": 1,
-   "prod_answer_head_dropped": 21,
+   "prod_answer_head_dropped": 22,
    "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
@@ -252,9 +252,9 @@
    "features": {
     "code_fences": 4017,
     "table_rows": 764,
-    "max_answer_chars": 37514,
-    "long_answer_items": 268,
-    "no_qnum_ratio": 0.7759
+    "max_answer_chars": 35643,
+    "long_answer_items": 269,
+    "no_qnum_ratio": 0.7747
    },
    "meta": {
     "layer": null,
@@ -263,17 +263,17 @@
    }
   },
   "74976f50a5f7b858": {
-   "questions": 1294,
-   "empty_answers": 259,
+   "questions": 1296,
+   "empty_answers": 261,
    "weak_questions": 83,
    "probe": 3,
    "answer_head_dropped": 11,
    "a_bleed": 0,
-   "prod_questions": 1100,
-   "prod_empty_answers": 234,
+   "prod_questions": 1095,
+   "prod_empty_answers": 236,
    "prod_weak_questions": 69,
    "prod_probe": 1,
-   "prod_answer_head_dropped": 21,
+   "prod_answer_head_dropped": 22,
    "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
@@ -281,9 +281,9 @@
    "features": {
     "code_fences": 4017,
     "table_rows": 764,
-    "max_answer_chars": 37514,
-    "long_answer_items": 268,
-    "no_qnum_ratio": 0.7759
+    "max_answer_chars": 35643,
+    "long_answer_items": 269,
+    "no_qnum_ratio": 0.7747
    },
    "meta": {
     "layer": null,
@@ -292,14 +292,14 @@
    }
   },
   "ffb5d631ecbee8b6": {
-   "questions": 1146,
-   "empty_answers": 160,
+   "questions": 1180,
+   "empty_answers": 198,
    "weak_questions": 45,
    "probe": 1,
    "answer_head_dropped": 42,
    "a_bleed": 0,
-   "prod_questions": 1289,
-   "prod_empty_answers": 177,
+   "prod_questions": 1323,
+   "prod_empty_answers": 214,
    "prod_weak_questions": 125,
    "prod_probe": 0,
    "prod_answer_head_dropped": 48,
@@ -311,8 +311,8 @@
     "code_fences": 0,
     "table_rows": 36,
     "max_answer_chars": 8973,
-    "long_answer_items": 203,
-    "no_qnum_ratio": 0.4729
+    "long_answer_items": 202,
+    "no_qnum_ratio": 0.4542
    },
    "meta": {
     "layer": null
@@ -515,7 +515,7 @@
    "answer_head_dropped": 1,
    "a_bleed": 0,
    "prod_questions": 215,
-   "prod_empty_answers": 11,
+   "prod_empty_answers": 12,
    "prod_weak_questions": 1,
    "prod_probe": 1,
    "prod_answer_head_dropped": 1,
@@ -626,7 +626,7 @@
    "probe": 3,
    "answer_head_dropped": 3,
    "a_bleed": 1,
-   "prod_questions": 101,
+   "prod_questions": 103,
    "prod_empty_answers": 5,
    "prod_weak_questions": 7,
    "prod_probe": 3,
@@ -639,7 +639,7 @@
     "code_fences": 0,
     "table_rows": 3,
     "max_answer_chars": 30577,
-    "long_answer_items": 76,
+    "long_answer_items": 75,
     "no_qnum_ratio": 0.549
    },
    "meta": {
@@ -651,7 +651,7 @@
   "039de87cc92c0909": {
    "questions": 131,
    "empty_answers": 5,
-   "weak_questions": 13,
+   "weak_questions": 12,
    "probe": 3,
    "answer_head_dropped": 5,
    "a_bleed": 0,

@@ -1294,6 +1294,20 @@ def _match_question(line: str) -> Optional[Tuple[Optional[int], str, str]]:
     nested = _match_nested_number(line)
     if nested and (re.search(r'[?？]', nested[1]) or len(nested[1]) >= 4):
         return nested[0], nested[1], "题号"
+    # L3（2026-12-11）：两级层级子题（`3.1 用过哪些数据类型？…`）。RE_NESTED_NUM 只认
+    # ≥3 段，两级形态落到下面的 RE_DECIMAL 被当小数吞掉——`## 3、Redis` 后的
+    # `3.1…3.6` 于是整节并进父题答案（生产实测：十几个真问题只切出 1 题）。
+    # 收口取最保守的三条同时成立：点后 1~3 位 + 点后紧跟空白（`3.14`/`3.5万` 都不算）
+    # + 正文带问号收尾或标题语义；版本号（`JDK 1.8.0`）由 L5 的守卫排除。
+    hm2 = re.match(r'^\s*(?:#{1,6}\s+)?(\d{1,3})\.(\d{1,3})\s+(\S.*)$', line)
+    if hm2 and not _is_version_number(line, hm2.start(2)):
+        body = hm2.group(3).strip()
+        # 粘连行（`3.4 分页机制…! 面试官：分页和分段…？`）交给下面的面试官剥离分支，
+        # 否则真问题会带着"面试官："前缀成题。
+        glued_iv = re.search(r'(?:⾯试官|面试官|追问|继续问|接着问)\s*[：:]', body)
+        if (len(body) >= 4 and not _is_codeish(body) and not glued_iv
+                and (re.search(r'[?？]\s*$', body) or _is_question_heading(body))):
+            return int(hm2.group(1)), body, "题号"
     # `6.32位系统上有什么细微差别？`：6. 后接两位以上数字 + 量词，是题号而不是小数
     # （版本号/倍数的各位数不会是“32位”“10个”），不能被 RE_DECIMAL 吞掉。
     dm = RE_DEC_UNIT.match(line)

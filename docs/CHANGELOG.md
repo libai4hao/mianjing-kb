@@ -6,6 +6,25 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-11（L3：两级层级编号子题不再被整段吞掉）
+
+- **根因（比原判据更靠前一层）**：`3.1 用过哪些数据类型？` 这类**两级**层级题号，
+  `RE_NESTED_NUM` 只认 ≥3 段，于是落到 `RE_DECIMAL` 被当小数吞掉 → `_match_question` 返回 `q=None`
+  → 整行按"列举项"并进上一个标题题的答案。`implicit_list` 的 `last_qid == 0` 只是表象。
+- **修法**：`_match_question` 在 `nested` 判定之后、`RE_DEC_UNIT`/`RE_DECIMAL` 之前插两级层级识别
+  （`^\s*(?:#{1,6}\s+)?(\d{1,3})\.(\d{1,3})\s+(\S.*)$`），要求点后紧跟空白 + 正文 ≥4 字 + 非代码行 +
+  非 `_is_version_number` + **问号收尾或标题语义**（即"仅问号收尾成题"的保守方案 ③）。
+  body 含 `面试官：/追问：/接着问：` 时不接管，交回既有"面试官剥离"分支（否则题面会带前缀）。
+- **实测**：`l3_review` A 档（问号收尾被吞）**13 行 → 0**，B 档 157 行**一行未动**；
+  `2021最新面经-美团.md` 31 → **48** 题、`SpringMVC面试题 29道.md` 6 → **21** 题；
+  `chunk_regress` 题 10 480 → 10 522、空答案 1 529 → 1 567（新增题里 38 条来自纯题单类面经，
+  原文本来就没答案，属"数据如此"而非切错）。
+- **基线重建**：`eval/chunk_regress/baseline.json` 用 `--make --force` 重建，四条漂移
+  （`empty_answers` +42 / `prod_empty_answers` +42 / `prod_answer_head_dropped` 308→310 /
+  单篇 `ba0bcd6afd3c0b77` 59→63）在 `docs/64` §4.18 逐条解释；重建后 `--check` 与 `--fixtures` 均 PASS。
+- 用例数不变（`test_l3_review` 改为断言新语义 + 加一条"无问号列举仍可抓"样本）；
+  全量 **1560 用例 / 0 failed / 0 error / skipped 19**，`ruff` 干净。
+
 ## 2026-12-11（M12 死索引 + 分块建库；M22 危险写默认预览）
 
 - **删 `docs_fts`（M12）**：`search`/`demo_query` 从不查它，且只索引前 10 万字而 `doc_contents` 存 20 万字
