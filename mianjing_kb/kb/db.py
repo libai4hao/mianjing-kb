@@ -636,8 +636,19 @@ def _ensure_question_freq_n_docs(conn: sqlite3.Connection) -> None:
     )
 
 
-MIGRATIONS = [
-    ("001_init", _init_schema),
+def _ensure_label_facts_orphaned(conn: sqlite3.Connection) -> None:
+    """024：`label_facts.orphaned_at`——题干已不在 questions 的事实登记"何时失效"。
+
+    重切后部分打标事实的题干会消失（`docs/64 §4.20`：34 条，多为"答案片段被当题打标"
+    的文本）。`label_facts` 是 T43 溯源的事实源，物理删掉就查不到"这条标是怎么来的"，
+    所以改成标记：`orphaned_at` 非空即"当前无对应题干"，题干若因后续重切又出现，
+    由 `batch_label.mark_orphan_facts` 把标记清回 NULL。纯加列，不动任何行。
+    """
+    if not _column_exists(conn, "label_facts", "orphaned_at"):
+        conn.execute("ALTER TABLE label_facts ADD COLUMN orphaned_at TEXT")
+
+
+MIGRATIONS = [    ("001_init", _init_schema),
     ("002_parent_dir", _ensure_parent_dir),
     ("003_source_spans", _ensure_source_spans),
     ("004_questions", _ensure_questions),
@@ -660,6 +671,7 @@ MIGRATIONS = [
     ("021_llm_attempts", _ensure_llm_attempts),
     ("022_cd_qkey_index", _ensure_cd_qkey_index),
     ("023_question_freq_n_docs", _ensure_question_freq_n_docs),
+    ("024_label_facts_orphaned", _ensure_label_facts_orphaned),
 ]
 
 

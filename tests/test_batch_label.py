@@ -1622,3 +1622,41 @@ def test_run_batch_batch_failure_falls_back_to_single(mini_db, monkeypatch, tmp_
 def test_run_batch_batch_size_ignored_for_custom_label_fn(mini_db):
     out = bl.run_batch(CFG, mini_db, budget=100, batch_size=4, label_fn=_fake_label())
     assert out["batch_size"] == 1 and out["labeled"] == 3   # 自定义实现按题调用，不批量
+
+def test_mark_orphan_facts_marks_and_clears(mini_db):
+    """§4.20：题干消失的打标事实只标 orphaned_at（不删行），题干回归时清回 NULL。"""
+    _add_question(mini_db, 9001, "什么是 JVM？", "JVM")
+    _add_question(mini_db, 9002, "什么是 MySQL 索引？", "数据库")
+    for qid in (9001, 9002):
+        mini_db.execute(
+            "INSERT OR REPLACE INTO label_facts (q_norm_hash, topic, qtype, difficulty, tags, "
+            "normalizer_version, q_norm_sample, source, labeled_at, merged_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (f"hash{qid}", "JVM", "八股", 3, '["a"]', "v1", f"norm{qid}", "model", "t1", "t2"))
+    mini_db.execute("INSERT OR REPLACE INTO label_facts (q_norm_hash, topic, qtype, tags, "
+                    "normalizer_version, q_norm_sample, source, labeled_at, merged_at) "
+                    "VALUES ('gone', '数据库', '八股', '[]', 'v1', '题干已消失的题', 'model', "
+                    "'t3', 't4')")
+    mini_db.commit()
+
+    dry = bl.mark_orphan_facts(mini_db)                     # 默认只预览
+    assert dry["ok"] and dry["to_mark"] == 1 and dry["to_clear"] == 0
+    assert dry["by_topic"] == {"数据库": 1}
+    assert mini_db.execute("SELECT COUNT(*) FROM label_facts WHERE orphaned_at IS NOT NULL"
+                           ).fetchone()[0] == 0
+
+    out = bl.mark_orphan_facts(mini_db, apply=True)
+    assert out["marked"] == 1
+    row = mini_db.execute("SELECT orphaned_at FROM label_facts WHERE q_norm_hash='gone'").fetchone()
+    assert row[0]                                            # 有失效时间
+    assert mini_db.execute("SELECT COUNT(*) FROM label_facts").fetchone()[0] == 3   # 一行没删
+
+    # 题干因后续重切又出现 → 清回 NULL
+    _add_question(mini_db, 9003, "题干已消失的题")
+    mini_db.execute("UPDATE questions SET q_norm_hash='gone' WHERE qid=9003")
+    mini_db.commit()
+    out2 = bl.mark_orphan_facts(mini_db, apply=True)
+    assert out2["marked"] == 0 and out2["cleared"] == 1
+    assert mini_db.execute("SELECT orphaned_at FROM label_facts WHERE q_norm_hash='gone'"
+                           ).fetchone()[0] is None
+    assert mini_db.execute("SELECT COUNT(*) FROM label_facts").fetchone()[0] == 3

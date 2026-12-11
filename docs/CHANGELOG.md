@@ -6,6 +6,21 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-11（孤儿 label_facts 改标记不删 + 迁移 024 + `docs/29` 补现测口径）
+
+- **迁移 024 `label_facts_orphaned`**：`label_facts` 增 `orphaned_at TEXT`（幂等 ALTER，不动数据）；
+  `docs/33` 迁移区间同步改 `001–024`，否则 `doc_audit` 报 `migration_range_stale`。
+- **`batch_label.py` 新增 `mark_orphan_facts()`**：默认只预览（待标/待恢复/按 topic/样例），
+  `apply=True` 才写 `orphaned_at`；题干重新出现时把标记清回 NULL。CLI 加
+  `--mark-orphan-facts`（只读）与 `--mark-orphan-facts-apply`（写，进 `write_action`）。
+- **只读预览降级**：只读连接不跑迁移，用 `PRAGMA table_info` 探测 `orphaned_at`，缺列时退化为
+  "全部视为未标"，输出带 `schema_ready=false` 并提示改走 `--apply`。
+- **线上落地**：34 条孤儿事实已标 `orphaned_at`，`label_facts` 仍 11,092 行、`questions` 仍 21,436（零删除）；
+  `schema_version` 顶为 024。应用前热备份落在 `build/backups/`。
+- **`docs/29`**：页首新增「§0 2026-12-11 只读现测」，给出题数 21,436 / 不同 hash 12,162 /
+  canonical 10,472 / 检索库 226.3 MiB / `docs_fts` 已删等对照，历史 §1–§3 保持 11-19 史实不改。
+- 用例 `test_mark_orphan_facts_marks_and_clears`；全量 1,565 用例 0 failed。
+
 ## 2026-12-11（金标清单分批 + 修"清单本身有重复 hash"；检索库刷新落地）
 
 - **`golden_todo_csv.py` 支持 `--split N`**：按原顺序把清单切成每批 N 行的目录，人工分批填；

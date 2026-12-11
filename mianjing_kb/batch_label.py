@@ -1686,6 +1686,59 @@ def merge(conn, drop_orphans: bool = False, hash_consistency: str = "fill",
     return out
 
 
+def mark_orphan_facts(conn, *, apply: bool = False) -> dict:
+    """把"题干已不在 questions"的 label_facts 标 orphaned_at（不删数据）。
+
+    重切后题干消失的打标事实仍要留给 T43 溯源查「这条标怎么来的」，所以只登记失效时间：
+    - 默认只预览（列出待标数、按主题分布、样例），`apply=True` 才写；
+    - 反向也做：题干重新出现的行把 orphaned_at 清回 NULL（重切救回的情况不该永久标脏）；
+    - 已有 orphaned_at 的行不重复改时间戳（保留首次失效时间）。
+    """
+    # 只读分支不跑迁移：线上老库还没 024 时没有 orphaned_at 列，预览要能降级
+    has_col = "orphaned_at" in {r[1] for r in conn.execute("PRAGMA table_info(label_facts)")}
+    mark_filter = "COALESCE(f.orphaned_at, '') = ''" if has_col else "1"
+    miss = conn.execute(
+        "SELECT f.q_norm_hash, f.q_norm_sample, f.topic, f.merged_at "
+        "FROM label_facts f "
+        f"WHERE {mark_filter} "
+        "  AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.q_norm_hash=f.q_norm_hash) "
+        "ORDER BY f.merged_at").fetchall()
+    back = conn.execute(
+        "SELECT f.q_norm_hash, f.q_norm_sample, f.orphaned_at "
+        "FROM label_facts f "
+        "WHERE COALESCE(f.orphaned_at, '') <> '' "
+        "  AND EXISTS (SELECT 1 FROM questions q WHERE q.q_norm_hash=f.q_norm_hash)"
+    ).fetchall() if has_col else []
+    topics: dict[str, int] = {}
+    for r in miss:
+        topics[r["topic"] or ""] = topics.get(r["topic"] or "", 0) + 1
+    out = {"ok": True, "apply": apply,
+           "to_mark": len(miss), "to_clear": len(back),
+           "schema_ready": has_col,
+           "by_topic": topics,
+           "sample": [{"q_norm_hash": r["q_norm_hash"],
+                       "q_norm_sample": (r["q_norm_sample"] or "")[:60],
+                       "topic": r["topic"], "merged_at": r["merged_at"]}
+                      for r in miss[:10]],
+           "note": ("只标 orphaned_at，不删行（T43 溯源需要）；确认无误后加 --apply"
+                    if has_col else
+                    "本库还是 024 之前的 schema（只读预览无法建列）：先跑 "
+                    "--mark-orphan-facts-apply 让迁移 024 落地并一次写入")}
+    if not apply:
+        return out
+    now = datetime.now().strftime(NOW_FMT)
+    conn.executemany(
+        "UPDATE label_facts SET orphaned_at=? WHERE q_norm_hash=?",
+        [[now, r["q_norm_hash"]] for r in miss])
+    conn.executemany(
+        "UPDATE label_facts SET orphaned_at=NULL WHERE q_norm_hash=?",
+        [[r["q_norm_hash"]] for r in back])
+    conn.commit()
+    out["marked"] = len(miss)
+    out["cleared"] = len(back)
+    return out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="LLM 批量打标（staging + G6 门禁 + merge）")
     ap.add_argument("--check", action="store_true", help="health：配置/连通/待打标数/预算估算")
@@ -1750,6 +1803,11 @@ def main(argv=None) -> int:
     ap.add_argument("--manual-import", default="", metavar="PATH",
                     help="回灌人工填好的 CSV 模板 → labels_staging（逐行校验、坏行报行号）")
     ap.add_argument("--manual-dry-run", action="store_true", help="配合 --manual-import：只校验不写库")
+    # T43/§4.20：题干消失的打标事实只标 orphaned_at，不物理删（溯源要用）
+    ap.add_argument("--mark-orphan-facts", action="store_true",
+                    help="预览 label_facts 里题干已不在 questions 的行（只读）")
+    ap.add_argument("--mark-orphan-facts-apply", action="store_true",
+                    help="真写：把上述行标 orphaned_at；题干重新出现的行清回 NULL")
     args = ap.parse_args(argv)
     if args.limit < 0:
         ap.error("--limit 必须大于等于 0（0 表示不限制）")
@@ -1768,12 +1826,13 @@ def main(argv=None) -> int:
     write_action = bool(
         (args.manual_import and not args.manual_dry_run)
         or args.offline or args.golden_load or args.review
-        or args.review_resolve or args.merge
+        or args.review_resolve or args.merge or args.mark_orphan_facts_apply
     )
     read_action = bool(
         args.check or args.sample or args.eval or args.review_list
         or args.golden_sample or args.golden_export or args.manual_template
         or (args.manual_import and args.manual_dry_run) or args.dry_run
+        or args.mark_orphan_facts
     )
     needs_write = write_action or not read_action
 
@@ -1804,6 +1863,10 @@ def main(argv=None) -> int:
         except FileNotFoundError as ex:
             print(json.dumps({"ok": False, "err": str(ex)}, ensure_ascii=False, indent=1))
             return 2
+        if args.mark_orphan_facts or args.mark_orphan_facts_apply:
+            out = mark_orphan_facts(conn, apply=args.mark_orphan_facts_apply)
+            print(json.dumps(out, ensure_ascii=False, indent=1))
+            return 0 if out.get("ok") else 1
         if args.manual_template:
             out_path = Path(args.manual_out) if args.manual_out else (
                 Path(args.db).parent / "manual_label_template.csv")
