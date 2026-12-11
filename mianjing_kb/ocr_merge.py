@@ -65,6 +65,7 @@ def merge_set(report_path: Path) -> list[dict]:
             tp = paths.safe_join(OCR_TEXT, rel + ".txt", must_exist=True)
             md = _trusted_md_path(r.get("md"))
             pdf = paths.safe_join(config.CORPUS_ROOT, rel, must_exist=True)
+            pdf = paths.ensure_no_link(pdf, root=config.CORPUS_ROOT)   # M19：交接前重查
         except paths.UnsafePath:
             continue
         # 只合并具有完整页清单、源 PDF 指纹和输出 hash 的 OCR 产物。

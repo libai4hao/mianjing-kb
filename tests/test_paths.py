@@ -84,3 +84,34 @@ def test_stat_key_is_stable_across_repeated_stat(tmp_path):
     f = tmp_path / "a.txt"
     f.write_text("x", encoding="utf-8")
     assert paths.stat_key(f.stat()) == paths.stat_key(f.stat())
+
+
+# ---------------- M19：交接给外部进程/库之前的链接链复检 ----------------
+def test_ensure_no_link_accepts_plain_file(tmp_path):
+    root = tmp_path / "root"
+    (root / "sub").mkdir(parents=True)
+    f = root / "sub" / "a.txt"
+    f.write_text("x", encoding="utf-8")
+    assert paths.ensure_no_link(f, root=root) == f
+
+
+def test_ensure_no_link_accepts_missing_tail(tmp_path):
+    """输出路径可以还不存在：只查已存在的祖先。"""
+    root = tmp_path / "root"
+    (root / "sub").mkdir(parents=True)
+    assert paths.ensure_no_link(root / "sub" / "new.md", root=root)
+
+
+def test_ensure_no_link_rejects_link_component(tmp_path):
+    root = tmp_path / "root"
+    (root / "sub").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        (root / "sub" / "link").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("当前平台/权限不支持 symlink")
+    f = root / "sub" / "link" / "x.txt"
+    (outside / "x.txt").write_text("y", encoding="utf-8")
+    with pytest.raises(paths.UnsafePath):
+        paths.ensure_no_link(f, root=root)

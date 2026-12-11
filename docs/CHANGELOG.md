@@ -6,7 +6,21 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-11（M19：交接点补链接链复检；S4 实测判不改）
+
+- **`kb/paths.ensure_no_link(path, root=)`**：交接给外部进程/库之前复核路径链上没有
+  symlink/junction/reparse point；覆盖"预先埋好 junction 顶替"，**不覆盖**到真正打开之间的
+  TOCTOU 窗口（那需要 `CreateFileW + FILE_FLAG_OPEN_REPARSE_POINT`，见 `docs/63` #64）。
+- 接入 8 处：`convert_one`（读源件 + 写 `20-题库MD`）、`ocr_pages`（主循环 + dry-run 页数预算）、
+  `ocr_merge`、`reconvert`、`backfill_convert`、`chunk_regress`、`chunk_diag`。新增 3 条用例。
+- **S4 判不改**：按三类分流写了实现并全量验证——1,770 篇题数 85,221 不变、逐文档题干指纹
+  变动 0 篇，说明那些"上一题+下一题粘连"行早已被 `_hier_glued_bodies` 救回；裁剪命中 521 只是
+  分支被调用次数，不是丢题次数。实现已回退，结论记入 `docs/64 §4.22`。
+- T27/T43/T44 本轮只取证：聚类仍 F1 0.4878（paraphrase R=0，换口径需重建 canonical）；
+  `label_facts` 缺 provider/model（合并时丢了 staging 的溯源），需迁移 025；T44 等外部清单。
+
 ## 2026-12-11（孤儿 label_facts 改标记不删 + 迁移 024 + `docs/29` 补现测口径）
+
 
 - **迁移 024 `label_facts_orphaned`**：`label_facts` 增 `orphaned_at TEXT`（幂等 ALTER，不动数据）；
   `docs/33` 迁移区间同步改 `001–024`，否则 `doc_audit` 报 `migration_range_stale`。

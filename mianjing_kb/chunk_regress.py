@@ -163,6 +163,7 @@ def resolve_text(conn, corpus_root: Path, doc_hash: str) -> tuple[str, str, Path
     for base in (corpus_root / "20-题库MD", corpus_root):
         try:
             path = paths.safe_join(base, rel, must_exist=True)
+            paths.ensure_no_link(path, root=base)     # M19：读之前重查链接链
         except paths.UnsafePath:
             continue
         data = path.read_bytes()

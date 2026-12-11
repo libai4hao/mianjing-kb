@@ -323,6 +323,8 @@ def run_batch(rels: list[str], out_root: Path, log_path: Path, dpi: int,
         for rel in rels:
             try:
                 pdf = paths.safe_join(config.CORPUS_ROOT, rel, must_exist=True)
+                # M19：交给 pymupdf/子进程前，句柄不在我们手里，只能交接前重查链接链
+                pdf = paths.ensure_no_link(pdf, root=config.CORPUS_ROOT)
                 text_path_for(rel, out_root)
             except (paths.UnsafePath, OSError) as ex:
                 stats["fail"] += 1
@@ -432,6 +434,7 @@ def main(argv=None) -> int:
             for rel in rels:
                 try:
                     pdf = paths.safe_join(config.CORPUS_ROOT, rel, must_exist=True)
+                    pdf = paths.ensure_no_link(pdf, root=config.CORPUS_ROOT)
                 except (paths.UnsafePath, OSError):
                     missing.append(rel)
                     continue

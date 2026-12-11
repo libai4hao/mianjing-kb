@@ -114,6 +114,36 @@ def resolves_inside(root: Path, path: Path) -> bool:
         return False
 
 
+def ensure_no_link(path, *, root: Path | None = None) -> Path:
+    """交接给外部进程/库之前复核：路径自身与各级祖先都不是链接/reparse point。
+
+    `safe_join` 在解析时已经拦过一次越界，但解析到使用之间路径可能被换成 junction
+    （Windows 上 junction 不需要管理员权限即可建）。把这些路径交给
+    `pymupdf.open()` / PaddleOCR 子进程 / `shutil.copy*` 时，句柄不在我们手里，
+    没法像 `open_verified` 那样打开后 fstat 复核，只能在交接前重查一遍。
+
+    覆盖范围：**预先埋好 junction 顶替**（静态替换）这一层。
+    仍未覆盖：本检查到外部工具真正打开文件之间的 TOCTOU 窗口——Windows 没有可继承的
+    no-follow 句柄原语，需要 CreateFileW + FILE_FLAG_OPEN_REPARSE_POINT 并按句柄传递，
+    见 `docs/63` #64。所以这是"收窄"而不是"关闭"。
+    """
+    p = Path(path)
+    root_r = Path(root).resolve() if root is not None else None
+    if root is not None and not resolves_inside(root_r, p):
+        raise UnsafePath(f"路径越出根目录（疑似链接逃逸）: {p}")
+    # 存在的部分逐级查；不存在的输出路径从最近的已存在祖先查起（尾部由调用方保证）。
+    cur = p
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
+    while True:
+        if is_link(cur):
+            raise UnsafePath(f"路径链上有链接/reparse point（疑似被顶替）: {cur}")
+        if cur == cur.parent:
+            break
+        cur = cur.parent
+    return p
+
+
 def walk_files(root: Path, suffixes: tuple[str, ...]):
     """遍历 root 下的普通文件：剪掉 junction/软链目录，跳过逃逸文件。
 

@@ -52,7 +52,9 @@ def resolve_md(corpus, rel):
     for sub in CORPUS_SUBDIRS:
         base = (corpus / sub) if sub else corpus
         try:
-            return paths.safe_join(base, rel, must_exist=True)
+            p = paths.safe_join(base, rel, must_exist=True)
+            paths.ensure_no_link(p, root=base)        # M19：读之前重查链接链
+            return p
         except paths.UnsafePath:
             continue
     return None

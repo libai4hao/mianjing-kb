@@ -138,6 +138,7 @@ def convert_one_entry(rel: str, category: str, topic: str, dry_run: bool) -> dic
     out = {"rel": rel, "category": category, "topic": topic}
     try:
         src = paths.safe_join(config.CORPUS_ROOT, rel, must_exist=True)
+        src = paths.ensure_no_link(src, root=config.CORPUS_ROOT)   # M19：交接前重查
     except paths.UnsafePath as ex:
         out.update(ok=False, err=f"源路径不安全或不存在: {ex}")
         return out

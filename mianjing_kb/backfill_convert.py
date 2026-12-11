@@ -333,6 +333,7 @@ def merge_ocr() -> None:
         if not suffix:
             try:
                 src = paths.safe_join(CORPUS, src_rel, must_exist=True)
+                src = paths.ensure_no_link(src, root=CORPUS)   # M19：读之前重查链接链
             except paths.UnsafePath:
                 src = None
             if src is not None:

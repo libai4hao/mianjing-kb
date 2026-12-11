@@ -294,6 +294,8 @@ def main(argv=None) -> int:
 
     try:
         src = paths.safe_join(root, str(e.get("rel") or ""), must_exist=True)
+        # M19：src 交给 pymupdf / docx 库 / 子进程读，句柄不在我们手里，交接前重查链接链
+        src = paths.ensure_no_link(src, root=root)
     except paths.UnsafePath as ex:
         res.update(ok=False, err=f"不安全源路径: {ex}")
         _dump()
@@ -325,6 +327,13 @@ def main(argv=None) -> int:
         _dump()
         return 1
     out_dir = md_path.parent
+    try:
+        # M19：输出目录由转换器/pymupdf 自己建文件，写入前同样不能落在被顶替的链接下
+        paths.ensure_no_link(md_path, root=root)
+    except paths.UnsafePath as ex:
+        res.update(ok=False, err=f"不安全的输出路径: {ex}")
+        _dump()
+        return 1
     out_dir.mkdir(parents=True, exist_ok=True)
     try:
         images_dir = paths.safe_join(mdroot, out_rel.parent / "images")
