@@ -17,6 +17,10 @@ build/
 # fastembed 在本目录下载的 ONNX 权重（跑 llm_smoke / 检索时自动生成）
 fastembed_cache/
 
+# pytest 的临时目录：把 TEMP 指到仓库内跑测试时会在 cwd 落下（含本机路径，绝不能入库）
+pytest-of-*/
+.pytest_tmp/
+
 # SDD 过程台账（本地留挡，不入库）
 .superpowers/
 

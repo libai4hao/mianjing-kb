@@ -7,13 +7,14 @@
                      非回环地址一律按"内容离开本机"处理：需 LLM_ALLOW_CONTENT_UPLOAD=1 且上传前脱敏
     LLM_KEY          online 必填（用户级环境变量，绝不进 git；local 留空）
     LLM_ALLOW_CONTENT_UPLOAD=1  显式同意把已脱敏文本发送到非本地 endpoint；默认拒绝
-    LLM_MODEL        local: qwen3-4b | online: deepseek-flash
+    LLM_MODEL        local: qwen3.5:4b | online: deepseek-flash
     LLM_CONCURRENCY  local: 1 | online: 8
     LLM_PRICE        输入价,输出价（¥/百万 token；如 "1,4"）
     LLM_JSON_MODE    覆盖 provider 默认的 json_object 支持开关（1/0 true/false yes/no on/off）
     LLM_NUM_CTX      上下文窗口透传（正整数，如 8192；缺省不透传——docs/13 §5）
                      keep_alive 是服务端部署项（OLLAMA_KEEP_ALIVE），客户端不实现
     LLM_THINKING     思考模式 enabled|disabled（缺省不传；V4 系列结构化输出需 disabled）
+    LLM_THINK        Ollama 思考链 1/0（缺省 local=False；qwen3.5 不关会 42s/题、json_ok 0.75）
     LLM_RPM          全局请求/分钟上限（正整数；缺省不限。网关限流时设 5 等低值）
 
 降级策略（docs/15 §3.4）：429/5xx/超时/网络 → 指数退避重试 3 次；单题 3 次失败由
@@ -53,15 +54,16 @@ class ConfigError(Exception):
 DEFAULTS = {
     "local": {
         "base": "http://127.0.0.1:11434/v1",
-        "model": "qwen3-4b",      # ollama 实际模型名（连字符；docs/12 冒烟同款）
+        # ollama 实际模型名（连字符）。2026-12-12 换代 qwen3-4b → qwen3.5:4b：
+        # 50 题同库对照 qtype_acc 0.66 vs 0.70（差 2 题）、json_ok 均 1.00、
+        # T1 5.78→8.52s、答案 454→788 字。回滚只需 LLM_MODEL=qwen3-4b。
+        "model": "qwen3.5:4b",
         "concurrency": 1,
         "timeout": 300.0,          # 本地小模型慢
         "json_mode": False,        # ollama 不支持强制 json schema，靠提示词锁枚举
-        # 思考链开关（仅 Ollama）：None=不发该字段沿用模型默认。
-        # qwen3.5 默认开思考，num_predict 有限时思考链会把预算吃光、正文返回空串
-        # （2026-12-12 实测：content 空、thinking 1644 字、eval_count 顶满）。
-        # 由 LLM_THINK 环境变量覆盖，见 ollama_think()。
-        "think": None,
+        # 思考链开关（仅 Ollama）：qwen3.5 默认开思考，不关的话 T1 会从 8.5s 涨到 42s、
+        # json_ok 掉到 0.75（2026-12-12 实测）。默认关；LLM_THINK 可覆盖，见 ollama_think()。
+        "think": False,
     },
     "online": {
         "base": "https://api.deepseek.com/v1",
@@ -218,8 +220,9 @@ def resolve_config(env: dict | None = None) -> dict:
         # 网关 RPM 限流（七牛实测 5 次/分钟即触发 429）：>0 时按最小间隔 60/rpm 全局节流
         "rpm": _parse_positive_float("LLM_RPM", e["LLM_RPM"]) if e.get("LLM_RPM") else 0.0,
         # Ollama 专用思考链开关：None=不发字段（沿用模型默认），False/True=显式下发。
+        # 未设 LLM_THINK 时用 provider 默认（local 默认 False，因为默认模型是 qwen3.5）。
         # 与上面的 thinking（openai_compat 的 {"type": ...}）不是同一个字段，别混用。
-        "think": ollama_think(e),
+        "think": ollama_think(e) if e.get("LLM_THINK") else d.get("think"),
     }
     if cfg["thinking"] not in (None, "enabled", "disabled"):
         raise ConfigError(

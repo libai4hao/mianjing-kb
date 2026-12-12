@@ -15,6 +15,9 @@ def test_config_local_defaults():
     cfg = resolve_config(env={})
     assert cfg["provider"] == "local" and cfg["base"].endswith("/v1")
     assert cfg["concurrency"] == 1 and cfg["json_mode"] is False
+    # 2026-12-12 换代：local 默认 qwen3.5:4b，且默认关思考链（否则 42s/题）
+    assert cfg["model"] == "qwen3.5:4b"
+    assert cfg["think"] is False
 
 
 class _FakeRedirectingOpener:
@@ -404,20 +407,27 @@ def test_chat_retries_on_529_then_succeeds(monkeypatch):
 
 
 def test_chat_think_only_when_llm_think_set(monkeypatch):
-    """qwen3.5 走 Ollama 默认开思考会拖慢并压低结构化输出率：
-    只有显式设 LLM_THINK 才下发开关，且 /v1 兼容端点只认 reasoning_effort=none。"""
+    """local 默认模型已是 qwen3.5，默认就发 reasoning_effort=none（否则思考链把时延拉到 42s）；
+    显式 LLM_THINK=1 时不下发（交回模型默认）；线上端点一律不带 Ollama 专有字段。"""
     from mianjing_kb import llm_client as lc
     ok = (200, {"choices": [{"message": {"content": "好"}}], "usage": {}})
 
     fake, calls = _fake_post_factory([ok])
     monkeypatch.setattr(lc, "_post", fake)
     chat(resolve_config(env={"LLM_PROVIDER": "local"}), "s", "u", retries=1, sleep=0)
-    assert "think" not in calls[0] and "reasoning_effort" not in calls[0]
+    assert calls[0]["reasoning_effort"] == "none" and "think" not in calls[0]
 
     fake, calls = _fake_post_factory([ok])
     monkeypatch.setattr(lc, "_post", fake)
-    chat(resolve_config(env={"LLM_PROVIDER": "local", "LLM_THINK": "0"}), "s", "u", retries=1, sleep=0)
-    assert calls[0]["reasoning_effort"] == "none"
+    chat(resolve_config(env={"LLM_PROVIDER": "local", "LLM_THINK": "1"}), "s", "u", retries=1, sleep=0)
+    assert "reasoning_effort" not in calls[0] and "think" not in calls[0]
+
+    # 回滚到 qwen3-4b 时也可显式关掉该字段
+    fake, calls = _fake_post_factory([ok])
+    monkeypatch.setattr(lc, "_post", fake)
+    chat(resolve_config(env={"LLM_PROVIDER": "local", "LLM_MODEL": "qwen3-4b", "LLM_THINK": "1"}),
+         "s", "u", retries=1, sleep=0)
+    assert "reasoning_effort" not in calls[0]
 
     # 远程端点不带 Ollama 专有字段
     fake, calls = _fake_post_factory([ok])
