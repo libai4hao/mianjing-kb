@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """llm_smoke 抽样回归（候选 R6-8）：库里可用行少于 --n 时不得死循环。"""
+import json
 import sqlite3
 import threading
 
@@ -44,3 +45,38 @@ def test_sample_questions_caps_at_n(tmp_path):
     picked = ls.sample_questions(10, db_path=p)
     assert len(picked) == 10
     assert len({q["qid"] for q in picked}) == 10
+
+
+def _patch_urlopen(monkeypatch, seen):
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode("utf-8")
+
+    def fake_urlopen(req, timeout=None):
+        seen["body"] = json.loads(req.data)
+        return _Resp()
+
+    monkeypatch.setattr(ls.urllib.request, "urlopen", fake_urlopen)
+
+
+def test_chat_sends_think_only_when_configured(monkeypatch):
+    """qwen3.5 不认 /no_think：必须发 reasoning_effort=none（/v1 不认原生 think 字段）。"""
+    seen = {}
+    _patch_urlopen(monkeypatch, seen)
+    monkeypatch.delenv("LLM_THINK", raising=False)
+
+    ls.chat("qwen3-4b", "问")
+    assert "reasoning_effort" not in seen["body"] and "think" not in seen["body"]
+
+    ls.chat("qwen3.5:4b", "问", think=False)
+    assert seen["body"]["reasoning_effort"] == "none"
+
+    monkeypatch.setenv("LLM_THINK", "0")
+    ls.chat("qwen3.5:4b", "问")
+    assert seen["body"]["reasoning_effort"] == "none"

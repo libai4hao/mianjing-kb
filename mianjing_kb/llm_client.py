@@ -57,6 +57,11 @@ DEFAULTS = {
         "concurrency": 1,
         "timeout": 300.0,          # 本地小模型慢
         "json_mode": False,        # ollama 不支持强制 json schema，靠提示词锁枚举
+        # 思考链开关（仅 Ollama）：None=不发该字段沿用模型默认。
+        # qwen3.5 默认开思考，num_predict 有限时思考链会把预算吃光、正文返回空串
+        # （2026-12-12 实测：content 空、thinking 1644 字、eval_count 顶满）。
+        # 由 LLM_THINK 环境变量覆盖，见 ollama_think()。
+        "think": None,
     },
     "online": {
         "base": "https://api.deepseek.com/v1",
@@ -84,6 +89,19 @@ def _parse_bool(name: str, raw: str) -> bool:
     if v in ("0", "false", "no", "off"):
         return False
     raise ConfigError(f"{name} 只接受 1/0 true/false yes/no on/off，当前: {raw!r}")
+
+
+def ollama_think(env: dict | None = None) -> bool | None:
+    """读取 LLM_THINK（只管 Ollama）：True/False 显式开关思考链，未设返回 None。
+
+    为什么需要：qwen3.5 这类模型走 Ollama 默认开思考，prompt 里的 `/no_think`
+    对它无效（2026-12-12 实测），思考链会把时延抬到 40 s 量级、并挤掉结构化输出的预算。
+    关闭方式在 OpenAI 兼容端点上是 `reasoning_effort="none"`（原生 /api/chat 才认
+    `think`，而 /v1 会忽略它）。未设时不发任何字段，保持旧模型行为。
+    """
+    e = env if env is not None else os.environ
+    raw = e.get("LLM_THINK")
+    return _parse_bool("LLM_THINK", raw) if raw else None
 
 
 def _parse_positive_int(name: str, raw: str) -> int:
@@ -199,6 +217,9 @@ def resolve_config(env: dict | None = None) -> dict:
         "thinking": _as_str("LLM_THINKING", e.get("LLM_THINKING") or "").strip().lower() or None,
         # 网关 RPM 限流（七牛实测 5 次/分钟即触发 429）：>0 时按最小间隔 60/rpm 全局节流
         "rpm": _parse_positive_float("LLM_RPM", e["LLM_RPM"]) if e.get("LLM_RPM") else 0.0,
+        # Ollama 专用思考链开关：None=不发字段（沿用模型默认），False/True=显式下发。
+        # 与上面的 thinking（openai_compat 的 {"type": ...}）不是同一个字段，别混用。
+        "think": ollama_think(e),
     }
     if cfg["thinking"] not in (None, "enabled", "disabled"):
         raise ConfigError(
@@ -603,6 +624,12 @@ def chat(cfg: dict, system: str, user: str, *, json_mode: bool = False,
             payload["response_format"] = {"type": "json_object"}
         if cfg.get("thinking"):
             payload["thinking"] = {"type": cfg["thinking"]}
+        # Ollama 的思考链开关（LLM_THINK）：OpenAI 兼容端点（/v1/chat/completions）
+        # 不认原生 /api/chat 的 "think" 字段（2026-12-12 实测被忽略、思考照跑），
+        # 只认 reasoning_effort="none"。故这里发 reasoning_effort，且只对 Ollama 端点，
+        # 别把它发给线上 provider（DeepSeek 等对未知 values 可能 400）。
+        if cfg.get("think") is False and ollama_endpoint:
+            payload["reasoning_effort"] = "none"
         # R4：num_ctx 设置时透传（Ollama 上下文窗口）；keep_alive 是服务端部署项
         # （OLLAMA_KEEP_ALIVE），客户端不实现——docs/13:76
         # options 是 Ollama 原生字段，OpenAI 兼容端点遇未知键可能直接 400 → 只对 local 透传

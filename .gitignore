@@ -14,6 +14,9 @@ build/
 *.log
 *.json.tmp
 
+# fastembed 在本目录下载的 ONNX 权重（跑 llm_smoke / 检索时自动生成）
+fastembed_cache/
+
 # SDD 过程台账（本地留挡，不入库）
 .superpowers/
 

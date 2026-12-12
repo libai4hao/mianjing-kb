@@ -7,6 +7,7 @@
 用法：
     python -m mianjing_kb.llm_smoke --model qwen3:8b
     python -m mianjing_kb.llm_smoke --model glm4:9b --n 20
+    python -m mianjing_kb.llm_smoke --model qwen3.5:4b --think off   # qwen3.5 必须关思考
 输出：build/llm_smoke_<model>.json + 控制台 summary
 前提：ollama serve 已在 11434。
 """
@@ -40,14 +41,25 @@ def _strip_think(text: str) -> str:
     return strip_think(text)
 
 
-def chat(model: str, prompt: str, timeout: float = 300.0) -> tuple[str, float]:
+def chat(model: str, prompt: str, timeout: float = 300.0,
+         *, think: bool | None = None) -> tuple[str, float]:
     """OpenAI 兼容调用，返回 (回复文本, 延迟秒)。
 
     Qwen3 默认开思考链，会吃掉大量 token 且污染 JSON 抽取 → 统一追加 /no_think 关闭。
+    但 `/no_think` 只对 Qwen3 有效：qwen3.5 不认这个标记（2026-12-12 实测：思考链照跑，
+    T1 平均 42 s，结构化输出率掉到 0.75）。这类模型要发 `reasoning_effort="none"`
+    （本文件走 /v1 兼容端点，原生 `think` 字段在这里会被忽略）。缺省按 LLM_THINK 环境变量。
     """
-    body = json.dumps({"model": model,
-                       "messages": [{"role": "user", "content": prompt + "\n/no_think"}],
-                       "stream": False, "temperature": 0.2}).encode("utf-8")
+    t = think
+    if t is None:
+        from mianjing_kb.llm_client import ollama_think
+        t = ollama_think()
+    body_obj = {"model": model,
+                "messages": [{"role": "user", "content": prompt + "\n/no_think"}],
+                "stream": False, "temperature": 0.2}
+    if t is False:
+        body_obj["reasoning_effort"] = "none"
+    body = json.dumps(body_obj).encode("utf-8")
     req = urllib.request.Request(ENDPOINT, data=body,
                                  headers={"Content-Type": "application/json"})
     t0 = time.perf_counter()
@@ -96,7 +108,8 @@ def grounded(answer: str, contexts: list[dict]) -> bool:
     return False
 
 
-def run(model: str, n: int, seed: int, tasks: tuple[str, ...] = ("t1", "t2")) -> dict:
+def run(model: str, n: int, seed: int, tasks: tuple[str, ...] = ("t1", "t2"),
+        think: bool | None = None) -> dict:
     qs = sample_questions(n, seed)
     con = _con(OUT_DB)
     t1_rows, t2_rows = [], []
@@ -109,7 +122,7 @@ def run(model: str, n: int, seed: int, tasks: tuple[str, ...] = ("t1", "t2")) ->
             prompt = (f"根据以下参考资料回答面试题。若资料不足以回答，请明确说\"资料不足\"。\n\n"
                       f"题目：{q['q_text']}\n\n参考资料：\n{ctx_txt}")
             try:
-                ans, lat = chat(model, prompt)
+                ans, lat = chat(model, prompt, think=think)
                 t1_rows.append({"qid": q["qid"], "latency": round(lat, 2),
                                 "chars": len(ans), "grounded": grounded(ans, ctx["contexts"]),
                                 "answer": ans[:400]})
@@ -122,7 +135,7 @@ def run(model: str, n: int, seed: int, tasks: tuple[str, ...] = ("t1", "t2")) ->
                        '"difficulty": <1-5整数>, "tags": [<关键词>, ...]}\n\n'
                        f"题目：{q['q_text'][:300]}\n答案：{q['a_text'][:800]}")
             try:
-                out2, lat2 = chat(model, prompt2)
+                out2, lat2 = chat(model, prompt2, think=think)
                 m = re.search(r"\{.*\}", out2, re.S)
                 parsed = json.loads(m.group(0)) if m else None
                 ok = parsed is not None and parsed.get("qtype") in QTYPES
@@ -168,9 +181,13 @@ def main(argv=None) -> int:
     ap.add_argument("--n", type=int, default=20)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--tasks", default="t1,t2", help="t1/t2 或逗号组合，如 --tasks t2 只补测抽取")
+    ap.add_argument("--think", choices=("auto", "off", "on"), default="auto",
+                    help="Ollama 思考链开关：auto=按 LLM_THINK 环境变量；off/on=显式指定。"
+                         "qwen3.5 必须 off，否则正文返回空串")
     args = ap.parse_args(argv)
     tasks = tuple(t.strip() for t in args.tasks.split(",") if t.strip())
-    res = run(args.model, args.n, args.seed, tasks)
+    think = {"auto": None, "off": False, "on": True}[args.think]
+    res = run(args.model, args.n, args.seed, tasks, think=think)
     print(json.dumps(res["summary"], ensure_ascii=False, indent=1))
     print("detail:", res["out"])
     return 0

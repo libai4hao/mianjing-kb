@@ -403,6 +403,41 @@ def test_chat_retries_on_529_then_succeeds(monkeypatch):
     assert r["text"] == "好" and r["tokens"] == 3 and len(calls) == 3
 
 
+def test_chat_think_only_when_llm_think_set(monkeypatch):
+    """qwen3.5 走 Ollama 默认开思考会拖慢并压低结构化输出率：
+    只有显式设 LLM_THINK 才下发开关，且 /v1 兼容端点只认 reasoning_effort=none。"""
+    from mianjing_kb import llm_client as lc
+    ok = (200, {"choices": [{"message": {"content": "好"}}], "usage": {}})
+
+    fake, calls = _fake_post_factory([ok])
+    monkeypatch.setattr(lc, "_post", fake)
+    chat(resolve_config(env={"LLM_PROVIDER": "local"}), "s", "u", retries=1, sleep=0)
+    assert "think" not in calls[0] and "reasoning_effort" not in calls[0]
+
+    fake, calls = _fake_post_factory([ok])
+    monkeypatch.setattr(lc, "_post", fake)
+    chat(resolve_config(env={"LLM_PROVIDER": "local", "LLM_THINK": "0"}), "s", "u", retries=1, sleep=0)
+    assert calls[0]["reasoning_effort"] == "none"
+
+    # 远程端点不带 Ollama 专有字段
+    fake, calls = _fake_post_factory([ok])
+    monkeypatch.setattr(lc, "_post", fake)
+    chat(resolve_config(env={"LLM_PROVIDER": "online", "LLM_KEY": "k",
+                             "LLM_ALLOW_CONTENT_UPLOAD": "1", "LLM_THINK": "0"}),
+         "s", "u", retries=1, sleep=0)
+    assert "reasoning_effort" not in calls[0] and "think" not in calls[0]
+
+
+def test_ollama_think_env_parsing():
+    from mianjing_kb.llm_client import ConfigError, ollama_think
+    assert ollama_think({}) is None
+    assert ollama_think({"LLM_THINK": ""}) is None
+    assert ollama_think({"LLM_THINK": "off"}) is False
+    assert ollama_think({"LLM_THINK": "1"}) is True
+    with pytest.raises(ConfigError):
+        ollama_think({"LLM_THINK": "maybe"})
+
+
 def test_chat_returns_split_token_counts(monkeypatch):
     """F5/bug4：chat 返回 prompt/completion 拆分计数（tokens 保留合计，向后兼容）。"""
     from mianjing_kb import llm_client as lc
