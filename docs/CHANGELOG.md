@@ -19,6 +19,18 @@
 - **遗留**：在线问答（T1）延迟比 qwen3-4b 高约 47%，若体感不可接受，可用 `LLM_MODEL=qwen3-4b`
   单独把交互路径回退；批量打标按新默认走。详细数据见外部 review 目录（不入库）。
 
+## 2026-12-13（CI 修复：fixture 指纹跨平台漂移）
+
+- **根因**：`chunk_regress._digest` 对 fixture 原始字节算 sha256，仓库又没有 `.gitattributes`；
+  windows-latest 上 `core.autocrlf=true` checkout 出 CRLF（2,132 B），Linux/本地是 LF（2,094 B），
+  字节不同 → 4 篇 fixture 的 `md_hash` 全不符。自 2026-12-11 起 `test_fixtures_regression_passes`
+  在两个 Python 版本上持续红，与业务改动无关。
+- **修复**：新增 `.gitattributes`，`eval/chunk_regress/fixtures/*.md` 强制 `text eol=lf`；
+  新增用例 `test_fixture_bytes_are_line_ending_stable` 守住「fixture 里不得出现 CRLF」。
+  基线未重建（指纹语义没变，只是让字节在平台上稳定）。
+- **验证**：`core.autocrlf=true` 干净克隆 → 四篇 fixture 均 2,094 B / LF / `md_hash` 与基线一致；
+  推送后 CI（`cbe06ba`）linux-deps、test 3.11、test 3.12 全绿。
+
 ## 2026-12-11（M19：交接点补链接链复检；S4 实测判不改）
 
 - **`kb/paths.ensure_no_link(path, root=)`**：交接给外部进程/库之前复核路径链上没有
