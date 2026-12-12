@@ -30,6 +30,10 @@
   基线未重建（指纹语义没变，只是让字节在平台上稳定）。
 - **验证**：`core.autocrlf=true` 干净克隆 → 四篇 fixture 均 2,094 B / LF / `md_hash` 与基线一致；
   推送后 CI（`cbe06ba`）linux-deps、test 3.11、test 3.12 全绿。
+- **依赖锁按实装重生成**：本机 venv 从 App 自带 runtime（3.13）重建为系统 Python 3.11（`<PY_HOME>`）后，
+  `scripts/gen_requirements_lock.py --check` 报漂移，遂按新环境重生成 `requirements.lock.txt`
+  （47 个包，去掉 coloredlogs/humanfriendly/sympy 等旧环境残留，numpy/pytest/pymupdf 等更新到实装版本）。
+  同一环境 pytest 全绿、ruff 干净、privacy_scan 0 命中、doc_audit 通过、chunk_regress --fixtures 全 match。
 
 ## 2026-12-11（M19：交接点补链接链复检；S4 实测判不改）
 
