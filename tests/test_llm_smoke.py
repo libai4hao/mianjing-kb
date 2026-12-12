@@ -47,6 +47,23 @@ def test_sample_questions_caps_at_n(tmp_path):
     assert len({q["qid"] for q in picked}) == 10
 
 
+def test_t2_prompt_renders_without_touching_json_braces():
+    """模板里带 JSON 示例，只能用显式替换渲染（format 会 KeyError）。"""
+    out = ls._t2_prompt("basic", "题目X", "答案Y")
+    assert "题目X" in out and "答案Y" in out
+    assert '{"qtype":' in out          # JSON 示例原样保留
+    assert "{q}" not in out and "{a}" not in out
+
+
+def test_t2_prompt_versions_are_distinct():
+    """rubric 版要带五类判别口径，basic 版保持历史口径；未知名字直接拒绝。"""
+    assert "判别口径" in ls.T2_PROMPTS["rubric"]
+    assert "判定顺序" in ls.T2_PROMPTS["rubric"]
+    assert "判别口径" not in ls.T2_PROMPTS["basic"]
+    with pytest.raises(ValueError):
+        ls.run("m", 1, 1, tasks=("t2",), t2_prompt="nope")
+
+
 def _patch_urlopen(monkeypatch, seen):
     class _Resp:
         def __enter__(self):

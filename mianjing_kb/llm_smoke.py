@@ -34,6 +34,37 @@ ENDPOINT = "http://localhost:11434/v1/chat/completions"
 QTYPES = ["八股", "算法", "HR", "场景", "项目"]
 THINK_RE = re.compile(r"<think>.*?</think>", re.S)
 
+# T2 抽取用的两类 prompt：
+#   basic  —— 只列枚举值（2026-11-17 冒烟与 2026-12-12 首轮对照用的口径，保留以便复现）
+#   rubric —— 补五类判别口径 + 判定顺序，用于区分「模型分类能力」和「猜标签」
+T2_PROMPTS = {
+    "basic": (
+        "你是面试题标注器。阅读题目与答案，只输出 JSON，不要解释。\n"
+        '格式：{"qtype": <从 八股/算法/HR/场景/项目 中选恰好一个>, '
+        '"difficulty": <1-5整数>, "tags": [<关键词>, ...]}\n\n'
+        "题目：{q}\n答案：{a}"
+    ),
+    "rubric": (
+        "你是面试题标注器。阅读题目与答案，只输出 JSON，不要解释。\n"
+        '格式：{"qtype": <从 八股/算法/HR/场景/项目 中选恰好一个>, '
+        '"difficulty": <1-5整数>, "tags": [<关键词>, ...]}\n\n'
+        "五类的判别口径：\n"
+        "1. 算法：要求写代码、讲解题思路或分析复杂度的题（排序、动态规划、链表、二叉树等），"
+        "典型问法「如何实现/时间复杂度/手写」。\n"
+        "2. 项目：围绕简历里做过的具体项目或实习追问，答案依赖个人经历（架构选型、难点、"
+        "指标、职责边界），典型问法「你项目里/你负责的/你怎么设计」。\n"
+        "3. 场景：给出一个开放情境要求设计方案或做取舍，无唯一标准答案（如「如何设计秒杀」"
+        "「线上 CPU 飙高怎么排查」「如何保证缓存一致性」）。\n"
+        "4. 八股：考通用技术知识点本身，有相对标准的说法（如「TCP 三次握手为什么不是两次」"
+        "「JVM 内存分区」「Redis 持久化方式区别」）。\n"
+        "5. HR：动机、性格、职业规划、薪资、面试与 offer 流程、团队协作感受等非技术或软性问题"
+        "（含自我介绍、为什么离职、能否接受城市调整）。\n\n"
+        "判定顺序：先判是否要代码/复杂度（算法）→ 是否围绕「你做过的东西」追问（项目）→ "
+        "是否给情境要方案（场景）→ 是否考知识点（八股）→ 其余归 HR。\n\n"
+        "题目：{q}\n答案：{a}"
+    ),
+}
+
 
 def _strip_think(text: str) -> str:
     """线性剥离思考链（与 llm_client.strip_think 同口径，#45）。"""
@@ -108,8 +139,19 @@ def grounded(answer: str, contexts: list[dict]) -> bool:
     return False
 
 
+def _t2_prompt(version: str, q_text: str, a_text: str) -> str:
+    """渲染 T2 prompt。
+
+    不能用 str.format：模板里带 JSON 示例的花括号，format 会把它当占位符
+    （KeyError: '"qtype"'）。这里用显式替换，只认 {q}/{a} 两个占位符。
+    """
+    return T2_PROMPTS[version].replace("{q}", q_text).replace("{a}", a_text)
+
+
 def run(model: str, n: int, seed: int, tasks: tuple[str, ...] = ("t1", "t2"),
-        think: bool | None = None) -> dict:
+        think: bool | None = None, t2_prompt: str = "basic") -> dict:
+    if t2_prompt not in T2_PROMPTS:
+        raise ValueError(f"t2_prompt 只支持 {sorted(T2_PROMPTS)}，当前: {t2_prompt!r}")
     qs = sample_questions(n, seed)
     con = _con(OUT_DB)
     t1_rows, t2_rows = [], []
@@ -128,12 +170,9 @@ def run(model: str, n: int, seed: int, tasks: tuple[str, ...] = ("t1", "t2"),
                                 "answer": ans[:400]})
             except Exception as ex:  # noqa: BLE001
                 t1_rows.append({"qid": q["qid"], "err": f"{type(ex).__name__}: {ex}"[:120]})
-        # T2 结构化抽取
+        # T2 结构化抽取（prompt 版本可切换，见 T2_PROMPTS）
         if "t2" in tasks:
-            prompt2 = ("你是面试题标注器。阅读题目与答案，只输出 JSON，不要解释。\n"
-                       '格式：{"qtype": <从 八股/算法/HR/场景/项目 中选恰好一个>, '
-                       '"difficulty": <1-5整数>, "tags": [<关键词>, ...]}\n\n'
-                       f"题目：{q['q_text'][:300]}\n答案：{q['a_text'][:800]}")
+            prompt2 = _t2_prompt(t2_prompt, q["q_text"][:300], q["a_text"][:800])
             try:
                 out2, lat2 = chat(model, prompt2, think=think)
                 m = re.search(r"\{.*\}", out2, re.S)
@@ -159,6 +198,7 @@ def run(model: str, n: int, seed: int, tasks: tuple[str, ...] = ("t1", "t2"),
 
     summary = {
         "model": model, "n": len(qs), "at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+        "t2_prompt": t2_prompt,
         "t1_rag": {"err": sum(1 for r in t1_rows if "err" in r),
                    "latency_avg": _stat(t1_rows, "latency"),
                    "grounded_rate": _stat(t1_rows, "grounded"),
@@ -184,10 +224,13 @@ def main(argv=None) -> int:
     ap.add_argument("--think", choices=("auto", "off", "on"), default="auto",
                     help="Ollama 思考链开关：auto=按 LLM_THINK 环境变量；off/on=显式指定。"
                          "qwen3.5 必须 off，否则正文返回空串")
+    ap.add_argument("--t2-prompt", choices=tuple(T2_PROMPTS), default="basic",
+                    help="T2 抽取 prompt 版本：basic=只列枚举（历史口径）；"
+                         "rubric=附五类判别口径，用于区分模型分类能力")
     args = ap.parse_args(argv)
     tasks = tuple(t.strip() for t in args.tasks.split(",") if t.strip())
     think = {"auto": None, "off": False, "on": True}[args.think]
-    res = run(args.model, args.n, args.seed, tasks, think=think)
+    res = run(args.model, args.n, args.seed, tasks, think=think, t2_prompt=args.t2_prompt)
     print(json.dumps(res["summary"], ensure_ascii=False, indent=1))
     print("detail:", res["out"])
     return 0
