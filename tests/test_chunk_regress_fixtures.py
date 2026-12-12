@@ -39,6 +39,17 @@ def test_fixtures_regression_passes():
     assert cur["total"]["prod_questions"] > 0 and cur["structure_loss"] == 0
 
 
+def test_fixture_bytes_are_line_ending_stable():
+    """md_hash 按原始字节算：fixture 一旦被 git 转成 CRLF，基线跨平台就永远对不上。
+
+    2026-12-11 起 CI 一直红在 md_hash 不符，根因就是 windows-latest 上 checkout 出 CRLF。
+    守的是 .gitattributes 里 `eval/chunk_regress/fixtures/*.md -text` 这条规则。
+    """
+    for p in sorted(FIXTURES.glob("*.md")):
+        assert b"\r\n" not in p.read_bytes(), (
+            f"{p.name} 含 CRLF 换行：fixture 指纹会随平台漂移，检查 .gitattributes 是否生效")
+
+
 def test_fixtures_gate_detects_question_count_drift():
     """题数漂移必须判 FAIL：fixtures 基线的意义就是让 CI 拦住切题行为变化。"""
     base = json.loads(BASELINE.read_text(encoding="utf-8"))

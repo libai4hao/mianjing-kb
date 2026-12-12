@@ -1,0 +1,5 @@
+# fixture 回归基线是按「文件原始字节」算 sha256 的（mianjing_kb/chunk_regress.py::_digest）。
+# 一旦让 git 按平台做换行转换，同一次提交在 Windows（CRLF）和 Linux（LF）checkout 出来的字节不同，
+# 指纹必然对不上——CI 的 test_fixtures_regression_passes 从 2026-12-11 起就是这么红的。
+# 这里强制 LF：跨平台 checkout 字节一致，且仍按文本处理、diff 可读。
+eval/chunk_regress/fixtures/*.md text eol=lf
