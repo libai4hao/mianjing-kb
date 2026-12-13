@@ -1,10 +1,60 @@
 # 工程变更日志（CHANGELOG）
 
-> 状态：现行 · 最后更新：2026-12-13 · 适用版本：v2-R3
+> 状态：现行 · 最后更新：2026-12-14 · 适用版本：v2-R3
 >
 > 只记**工程变更**（代码、门禁、依赖、文档结构），不记数据快照——题数、库大小会随重建漂移，
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
+
+## 2026-12-14（代码审查 H1/H4 修复：切题 L3 收窄 / `llm_smoke` 外发收口）
+
+- **H1（台账 T49）`chunker` L3 两级层级题号收窄**：`1.5 倍扩容的原理` 这类"小数 + 量词"此前会被当成题号 1、
+  题干只剩「倍扩容的原理」（丢前缀 + 凭空造题；`hm2` 分支排在 `RE_DEC_UNIT`/`RE_DECIMAL` 小数闸之前）。
+  新增 `_DECIMAL_UNIT_HEAD`（`倍/万/亿/千/百/兆/毫秒/分钟/小时/公里/米/克/斤/吨/折`），命中即交回小数闸；
+  同时删掉永不命中的 `not _is_version_number(line, hm2.start(2))` 死守卫。单位表刻意**不收**
+  个/位/条/种/次/期/元/秒/线程/端口（既能计量又能起词），`3.1 线程安全怎么保证？`、`3.1 秒杀怎么设计？`
+  实测仍成题。**残留（有意不改）**：`3.14 什么是圆周率？` 这类"小数 + 疑问词"仍按 L3 当题号。
+- **H1 回归用例**：`tests/test_chunker_precision_rules.py` 新增 4 条（反例 + 文本不丢 + 正例/版本号护栏）；
+  `chunk_regress --fixtures` PASS（题 24 = 基线 24）。**生产基线未重建**（本机无语料根），需在语料机上
+  `chunk_regress --check` → 按 `docs/64` §4.18 逐项解释漂移 → `--make --force`。
+- **H4（台账 T50）`llm_smoke.chat` 外发收口**：原先用裸 `urllib.request.urlopen`——默认 opener 带
+  `ProxyHandler`，本机/注册表配了代理且 `no_proxy` 未含 localhost 时，题库原文（题干 + 答案 + top3 上下文）
+  会整包发给代理；且无脱敏、无响应体上限。现与 `llm_client` 同口径：回环端点走 `_OPENER_NOPROXY`、
+  发送前 `redact(prompt)`、响应体 `_read_capped`（32MB）。`probe_provider` 未同步（探针不带题库内容）。
+- **H4 行为变化**：冒烟输入发送前会脱敏（本机绝对路径/联系方式/姓名地址标签被遮罩），与修复前不再逐字节相同，
+  grounded 率等指标可能轻微变化，历史冒烟数据与新口径不完全可比。回归用例 3 条（裸 `urlopen`/`_OPENER` 抛错、
+  脱敏、封顶读），既有 think 用例的 patch 点由 `urlopen` 改为 opener。
+- **验证**：全量 `pytest tests` 1574 passed / 6 skipped / 6 xfailed；ruff 干净；`chunk_regress --fixtures` PASS；
+  `doc_audit` 通过；`privacy_scan` 0 命中。
+
+## 2026-12-14（代码审查 H2/H5/H6 修复：候选状态守卫 / `label_facts` 列保留 / 切换前清侧车）
+
+- **H2 `canonical.review_candidates` 加状态守卫**：UPDATE 补 `status!='merged'`。已 merged 的候选
+  （`--apply-candidates` 已把变体挂到目标簇、写好 `canonical_dependents` 并重算 witness/topic，
+  且没有任何路径会把它们迁回原簇）不再能被 `--approve/--reject` 直接改状态——原先会把台账改成
+  rejected 而事实保持误并后的值，永久不一致。未改写的行返回 `why`，顶层新增 `skipped`；
+  `pending/approved/rejected` 之间仍可自由改（approve 后未 apply 就反悔属正常复核）。
+  撤销已 merged 的候选仍走 `manifests` 回滚。
+- **H5 `migrate_norm --apply` 不再丢 `label_facts` 的后加列**：整表重写时 INSERT 列清单由硬编码
+  11 列改为按 `PRAGMA table_info(label_facts)` 的实际列与 `SELECT *` 读入的行取交集。迁移 024 的
+  `orphaned_at`（孤儿事实"何时失效"的唯一溯源）此前会被静默写成 NULL，且不报错、不进报告；
+  缺 `q_norm_hash` 列时改为直接抛错。
+- **H6 `refresh` 切换顺序改为"先清侧车再替换"**：原实现是 `os.replace(shadow, online)` 之后才
+  `_remove_sidecars(online)`——替换成功而侧车未清时被 kill/断电，旧 `-wal` 就挂在新主文件旁，
+  下一次打开会让 SQLite 拿旧 WAL 恢复新库，而 `quick_check`/行数比对都在替换之后，救不回这个窗口。
+  现顺序：快照 → `_checkpoint_online`（把旧库 WAL 已提交帧落回主文件，仅在旧库确有侧车时才读写
+  旧库）→ 删旧库侧车 → `os.replace`，与 `_restore` 同口径；替换后不再删侧车（此刻的侧车只可能
+  属于新库）。
+- **H6 契约调整**：旧口径"os.replace 已成功但 `-wal` 删不掉 → 报已切换 + `warnings`"作废（那正是
+  崩溃窗口本身）。新口径：侧车在切换前清，**清不掉或 WAL 正被占用（checkpoint 未完成）即 ABORT**，
+  线上 `面经库.db` 未动、影子保留可 `--swap-only` 重试。`test_sidecar_cleanup_failure_is_warning_not_abort`
+  随之改写为 `test_sidecar_cleanup_failure_aborts_before_swap`。
+- **回归用例**：H2 `test_reject_after_merge_is_refused`、H5 `test_apply_preserves_orphaned_at_and_later_columns`、
+  H6 `test_swap_clears_old_sidecars_before_replace`（调用顺序断言）——三条在回退到修复前源码的仓库副本上
+  均失败、修复后通过；另加护栏用例 `test_review_candidates_still_switches_unmerged_states`、
+  `test_swap_refuses_to_strip_sidecars_of_online_db_in_use`。
+- **验证**：全量 `pytest tests` 1567 passed / 6 skipped / 6 xfailed；ruff 干净；`doc_audit` 通过；
+  `privacy_scan` 0 命中。未改表结构、无新迁移，线上库无需处理。
 
 ## 2026-12-13（local 默认模型换代 qwen3.5:4b + 思考链默认关闭）
 
