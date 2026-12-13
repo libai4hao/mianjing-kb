@@ -69,6 +69,21 @@ _LOCAL = {"mianjing_kb", "kb"}
 _OPTIONAL = {"psutil", "fcntl"}
 
 
+def _declared_resolvable(*, include_dev: bool) -> set[str]:
+    """当前平台可解析的声明依赖（带环境标记且不成立的跳过）——评审 T75。"""
+    project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    specs = list(project["dependencies"])
+    if include_dev:
+        specs += list(project.get("optional-dependencies", {}).get("dev", []))
+    out: set[str] = set()
+    for s in specs:
+        req = Requirement(s)
+        if req.marker is not None and not req.marker.evaluate():
+            continue
+        out.add(re.sub(r"[-_.]+", "-", req.name).lower())
+    return out
+
+
 def _declared(*, include_dev: bool) -> set[str]:
     project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     specs = list(project["dependencies"])
@@ -120,13 +135,17 @@ def test_lock_covers_all_declared_dependencies():
         line = line.split("#", 1)[0].strip()
         if not line:
             continue
-        assert re.fullmatch(r"[A-Za-z0-9_.\-]+==[^\s;]+", line), f"lock 行不是精确钉版: {line}"
+        # 评审 T75：允许 `; marker` 后缀（平台专属包必须带，否则非 Windows 装不上）
+        assert re.fullmatch(r"[A-Za-z0-9_.\-]+==[^\s;]+(?:;\s*.+)?", line),             f"lock 行不是精确钉版: {line}"
         name, ver = line.split("==", 1)
+        ver = ver.split(";", 1)[0].strip()
         key = re.sub(r"[-_.]+", "-", name).lower()
         assert key not in pinned, f"lock 中重复: {name}"
         pinned[key] = ver
-    missing = sorted(_declared(include_dev=True) - set(pinned))
-    assert not missing, f"lock 未覆盖 pyproject 声明的依赖: {missing}"
+    # 评审 T75：只要求覆盖"当前平台可解析"的声明依赖——带环境标记且在本平台不成立的
+    # （非 Windows 上的 pywin32）生成时会被跳过，不该算缺。
+    missing = sorted(_declared_resolvable(include_dev=True) - set(pinned))
+    assert not missing, f"lock 未覆盖当前平台可解析的声明依赖: {missing}"
 
 
 def test_lock_versions_satisfy_declared_specifiers(tmp_path):
@@ -140,9 +159,31 @@ def test_lock_versions_satisfy_declared_specifiers(tmp_path):
         line = line.split("#", 1)[0].strip()
         if line and "==" in line:
             name, ver = line.split("==", 1)
-            locked[re.sub(r"[-_.]+", "-", name).lower()] = ver.strip()
+            locked[re.sub(r"[-_.]+", "-", name).lower()] = ver.split(";", 1)[0].strip()
     for spec in specs:
         req = Requirement(spec)
+        if req.marker is not None and not req.marker.evaluate():
+            continue                      # 评审 T75：本平台不成立的声明不在 lock 里
         key = re.sub(r"[-_.]+", "-", req.name).lower()
         assert key in locked, f"lock 缺 {req.name}"
         assert req.specifier.contains(locked[key]), f"{req.name}=={locked[key]} 不满足 {req.specifier}"
+
+
+# ---------- 评审 T75 回归 ----------
+
+def test_lock_lines_are_parsable_and_platform_packages_carry_markers():
+    """T75：每行都能当 Requirement 解析；平台专属包必须带环境标记。
+
+    修复前 lock 行是裸 `name==version`，`pip install -r requirements.lock.txt` 在 Linux 上会
+    去装 pywin32 / win32-setctime 并失败；而既有测试的正则还显式禁止 `;marker`。
+    """
+    text = (REPO / "requirements.lock.txt").read_text(encoding="utf-8")
+    lines = [ln.split("#", 1)[0].strip() for ln in text.splitlines()]
+    lines = [ln for ln in lines if ln]
+    for ln in lines:
+        req = Requirement(ln)                     # 语法必须合法
+        assert req.specifier, f"lock 行缺精确版本: {ln}"
+    for name in ("pywin32", "win32-setctime"):
+        hit = [ln for ln in lines if ln.lower().startswith(name + "==")]
+        assert hit, f"lock 缺 {name}"
+        assert all(";" in ln and "win32" in ln for ln in hit), f"{name} 缺平台标记: {hit}"

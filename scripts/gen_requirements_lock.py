@@ -39,11 +39,21 @@ def _direct_specs() -> list[str]:
     return specs
 
 
-def _closure() -> dict[str, str]:
+def _closure() -> dict[str, tuple[str, str | None]]:
+    """返回 {包名: (已装版本, 环境标记)}。
+
+    评审 T75：标记只在"所有引入路径都带同一个标记"时保留——包若在任一路径下被无条件需要，
+    就不能写成有条件，否则在别的平台上会漏装。标记文本按 packaging 归一（`sys_platform == "win32"`）。
+    """
     pinned: dict[str, str] = {}
-    queue = [canonicalize_name(Requirement(s).name) for s in _direct_specs()]
+    markers: dict[str, set[str | None]] = {}
+    queue: list[tuple[str, str | None]] = []
+    for s in _direct_specs():
+        req = Requirement(s)
+        queue.append((canonicalize_name(req.name), str(req.marker) if req.marker else None))
     while queue:
-        name = queue.pop()
+        name, marker = queue.pop()
+        markers.setdefault(name, set()).add(marker)
         if name in pinned:
             continue
         try:
@@ -55,14 +65,22 @@ def _closure() -> dict[str, str]:
             req = Requirement(raw)
             if req.marker is not None and not req.marker.evaluate():
                 continue                  # extra / 平台 / 版本条件不成立
-            queue.append(canonicalize_name(req.name))
-    return pinned
+            queue.append((canonicalize_name(req.name), str(req.marker) if req.marker else None))
+    out: dict[str, tuple[str, str | None]] = {}
+    for name, ver in pinned.items():
+        ms = markers.get(name, {None})
+        marker = next(iter(ms)) if (len(ms) == 1 and None not in ms) else None
+        out[name] = (ver, marker)
+    return out
 
 
-def render(pinned: dict[str, str]) -> str:
+def render(pinned: dict[str, tuple[str, str | None]]) -> str:
     lines = [HEADER]
     for name in sorted(pinned):
-        lines.append(f"{name}=={pinned[name]}\n")
+        ver, marker = pinned[name]
+        # 评审 T75：平台专属包必须带标记，否则 `pip install -r requirements.lock.txt`
+        # 在非 Windows 上会去装 pywin32 / win32-setctime 并失败。
+        lines.append(f"{name}=={ver}" + (f"; {marker}" if marker else "") + "\n")
     return "".join(lines)
 
 
