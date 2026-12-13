@@ -215,3 +215,31 @@ def test_missed_reads_structured_field_not_note_text(tmp_path, monkeypatch):
     assert D.cmd_diag(args) == 0
     rows = json.loads((tmp_path / "out" / "docs-t.json").read_text(encoding="utf-8"))
     assert rows[0]["missed"] == 7               # 修复前从 note 正则回捞 → 0
+
+
+# ---------- 评审 T79 / T80 回归（诊断项，不改切题判据） ----------
+
+def test_suspect_numbered_flags_t80_and_t79_shapes():
+    """T79/T80：两级编号陈述句（子编号残渣）与小数+疑问词（丢小数前缀）单列可疑项；
+    正常子题（`3.1 用过哪些数据类型？`）不报。"""
+    text = ("### 2.1 假成功件与 OCR 排程之间有断层" + chr(10)
+            + "3.14 什么是圆周率？" + chr(10)
+            + "3.1 用过哪些数据类型？" + chr(10))
+    got = D.suspect_numbered(text)
+    whys = [g["why"] for g in got]
+    assert any("T80" in w for w in whys)
+    assert any("T79" in w for w in whys)
+    assert not any("用过哪些数据类型" in g["text"] for g in got)
+
+
+def test_cmd_diag_reports_suspect_numbered(tmp_path, monkeypatch):
+    """T79/T80：cmd_diag 的 rows 与 summary 带上可疑项计数（供人工抽检）。"""
+    import json
+    corpus, args = _diag_env(tmp_path, monkeypatch, [("h1", "a.md")])
+    (corpus / "20-题库MD" / "a.md").write_text(
+        "### 2.1 假成功件与 OCR 排程之间有断层" + chr(10), encoding="utf-8")
+    assert D.cmd_diag(args) == 0
+    summary = json.loads((tmp_path / "out" / "summary-t.json").read_text(encoding="utf-8"))
+    rows = json.loads((tmp_path / "out" / "docs-t.json").read_text(encoding="utf-8"))
+    assert summary["suspect_numbered"] == 1
+    assert rows[0]["suspect_numbered"][0]["why"].startswith("T80")

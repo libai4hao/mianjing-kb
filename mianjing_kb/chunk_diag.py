@@ -34,6 +34,37 @@ from mianjing_kb.kb import db as kbdb, paths, textio
 RE_NUM = re.compile(r'^\s*(?:#{1,6}\s+)?(?:\d{1,3}\s*[.、．)）]|第\s*\d+\s*题|问题[一二三四五六七八九十\d]+)')
 RE_NARR = re.compile(r'(面试官|然后就|然后面试|接着(问|聊|说|又)|问我|问了|跟我说|和我说|聊了|又开始|继续问|'
                      r'最后问|首先问|先问|上来就|开场|自我介绍完|问了一下|又问)')
+# 评审 T79/T80：两级编号的可疑判别（只诊断，不改切题结果、不动 chunker 判据）。
+RE_TWO_LEVEL = re.compile(r'^\s*(?:#{1,6}\s+)?(\d{1,3})\.(\d{1,3})\s+(\S.*)$')
+RE_QWORD = re.compile(r'^(?:什么|如何|怎么|为什么|为何|哪些|哪几|哪个|哪种|请|简述|说说|介绍|解释|描述'
+                      r'|实现|编写|设计|给定|求)')
+
+
+def suspect_numbered(text: str) -> list[dict]:
+    """两级编号行的可疑形态，供人工抽检（评审 T79/T80）。
+
+    - T80：`### 2.1 陈述句` 这类不满足 L3 判据（需问号收尾或标题语义）的行落到通用编号规则，
+      题号取父编号、题干带子编号残渣（`2.1 假成功件…` → 题号 2、题干 `1 假成功件…`）。
+    - T79：`3.14 什么是圆周率？` 这类"小数 + 疑问词"仍按 L3 当题号，题干丢小数前缀；
+      这里把"点后 ≥2 位 + 正文以疑问词开头"单列为可疑（`3.10 什么是…` 这类真子题也会被列，
+      所以只是抽检线索，不是判据）。
+    """
+    out: list[dict] = []
+    for i, line in enumerate(text.splitlines(), 1):
+        m = RE_TWO_LEVEL.match(line)
+        if not m:
+            continue
+        res = C._match_question(line)
+        if not res or res[0] is None:
+            continue
+        _qno, body, _style = res
+        if body.startswith(m.group(2)):
+            out.append({"line": i, "text": line.strip()[:80],
+                        "why": "T80 两级编号陈述句：题号取父编号、题干带子编号残渣"})
+        elif len(m.group(2)) >= 2 and RE_QWORD.match(body):
+            out.append({"line": i, "text": line.strip()[:80],
+                        "why": "T79 小数+疑问词：题干丢小数前缀（可能是小数而非题号）"})
+    return out
 RE_LABEL = re.compile(r'^(?:答案|解析|参考答案|答|解|扩展|补充|注意|示例|代码|总结|目录|前言|简介|概述|'
                       r'参考|思路|分析|解答|译文|题目|问题|原文|翻译)[：:]?$')
 # 题干尾巴里的“答案标记”：只有这类尾巴是真答案被吞（T40），无标记的多为同题第二问或示例。
@@ -202,6 +233,8 @@ def cmd_diag(args):
                      "probe": len(v2["probe"]),
                      # 评审 T66：改读 chunk_v2 的结构化字段，不再从 note 文案正则回捞
                      "missed": int(v2.get("missed") or 0),
+                     # 评审 T79/T80：两级编号可疑形态（只诊断，不改切题结果）
+                     "suspect_numbered": suspect_numbered(text),
                      **f})
     tot = Counter()
     for r in rows:
@@ -212,6 +245,7 @@ def cmd_diag(args):
     n = len(all_items)
     summary = {
         "tag": args.tag, "docs": len(rows), "items": n, "unresolved": unresolved,
+        "suspect_numbered": sum(len(r.get("suspect_numbered") or []) for r in rows),
         "counts": dict(tot), "ratio": {k: round(v / n, 4) for k, v in tot.items()} if n else {},
         "conf": dict(Counter(i["conf"] for i in all_items)),
         "qtype": dict(Counter(i["qtype"] for i in all_items)),
