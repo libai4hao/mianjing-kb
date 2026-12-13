@@ -1327,3 +1327,38 @@ def test_extract_doc_audit_reports_silent_drops(tmp_env):
     assert audit["dropped_dup_qkey"] == 1, audit
     assert audit["dropped_short_norm"] == 1, audit
     assert len(audit["rows"]) == 1
+
+
+# ---------- 评审 T56 / T57 回归 ----------
+
+def test_count_lost_label_facts_excludes_marked_orphans():
+    """T56：已标 orphaned_at 的孤儿事实不计入"重切后真正丢失"（否则告警被噪声淹没）。"""
+    import sqlite3
+    conn = sqlite3.connect(":memory:")
+    conn.executescript("""
+        CREATE TABLE questions(q_norm_hash TEXT);
+        CREATE TABLE label_facts(q_norm_hash TEXT, orphaned_at TEXT);
+        INSERT INTO questions VALUES('keep');
+        INSERT INTO label_facts VALUES('keep', NULL);
+        INSERT INTO label_facts VALUES('lost', NULL);
+        INSERT INTO label_facts VALUES('marked', '2026-12-11T10:00:00');
+    """)
+    assert extract._count_lost_label_facts(conn) == 1      # 修复前为 2
+    conn.close()
+    old = sqlite3.connect(":memory:")                      # 旧库缺列 → 退化为旧口径
+    old.executescript("CREATE TABLE questions(q_norm_hash TEXT);"
+                      "CREATE TABLE label_facts(q_norm_hash TEXT);"
+                      "INSERT INTO label_facts VALUES('lost');")
+    assert extract._count_lost_label_facts(old) == 1
+    old.close()
+
+
+def test_extract_missing_db_does_not_create(tmp_path, capsys):
+    """T57：写模式 --db 指向不存在的库时必须退出 2 且不建空库。
+
+    修复前 create=True 会 mkdir + 跑全部迁移建出空库，再把整批题写进去、退出 0。
+    """
+    missing = tmp_path / "missing.sqlite"
+    assert extract.main(["--db", str(missing)]) == 2
+    assert not missing.exists()
+    assert "数据库不存在" in capsys.readouterr().err

@@ -320,3 +320,45 @@ def test_repo_baseline_matches_docs_list():
         assert v.get("md_hash"), f"{h} 缺 md_hash（内容绑定失效）"
         for k in cr.MONOTONIC_KEYS:
             assert k in v, f"{h} 缺计量项 {k}"
+
+
+# ---------- 评审 T65 回归 ----------
+
+def test_resolve_text_reads_file_once(tmp_path, monkeypatch):
+    """T65：指纹与正文必须来自同一份字节——不得为取正文再读一次文件。
+
+    修复前 `resolve_text` 先 `read_bytes()` 算指纹、再让 textio 读一次取正文；两次读之间
+    文件被改写时，"指纹一致"与"计量一致"会指向不同版本，基线绑定失去意义。
+    """
+    import sqlite3
+    from pathlib import Path
+
+    corpus = tmp_path / "corpus"
+    (corpus / "20-题库MD").mkdir(parents=True)
+    md = corpus / "20-题库MD" / "a.md"
+    body = "# 标题\n\n1. 什么是 JVM？\n\n虚拟机。\n"
+    md.write_bytes(body.encode("utf-8"))          # 写字节：避免 write_text 在 Windows 上转 CRLF
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE document_products(doc_hash TEXT, md_rel TEXT)")
+    conn.execute("INSERT INTO document_products VALUES('h1', 'a.md')")
+    conn.commit()
+
+    calls: list[str] = []
+    real_read = Path.read_bytes
+
+    def counting(self):
+        calls.append(str(self))
+        return real_read(self)
+
+    def forbid(_p):
+        raise AssertionError("resolve_text 不得为取正文再读一次文件（指纹与文本必须同源）")
+
+    monkeypatch.setattr(Path, "read_bytes", counting)
+    monkeypatch.setattr(cr.textio, "read_text_info", forbid)
+
+    text, digest, path = cr.resolve_text(conn, corpus, "h1")
+    conn.close()
+    assert calls == [str(md)]                     # 修复前为 2 次
+    assert digest == cr._digest(body.encode("utf-8"))
+    assert "JVM" in text and path == md

@@ -214,16 +214,19 @@ def build(out_db: Path | None = None) -> dict:
         if buf:
             _flush_q(buf)
         out.commit()
+        n_doc = out.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+        n_q = out.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
+        n_tags = out.execute("SELECT COUNT(*) FROM question_tags").fetchone()[0]
     except BaseException:
         out.rollback()
         raise
-    n_doc = out.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
-    n_q = out.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
-    n_tags = out.execute("SELECT COUNT(*) FROM question_tags").fetchone()[0]
+    finally:
+        # 评审 T63：异常路径也要关连接——否则影子库句柄被占，Windows 下 refresh 的
+        # _cleanup(shadow) 删不掉影子库，输出 leftover_locked 误导排查。
+        out.close()                 # 先关再量体积：WAL 未 checkpoint 时主文件会偏小
+        src.close()
     elapsed = round(time.perf_counter() - started, 1)
-    out.close()                     # 先关再量体积：WAL 未 checkpoint 时主文件会偏小
     size_mb = round(out_db.stat().st_size / 1e6, 1)
-    src.close()
     return {"documents": n_doc, "questions": n_q, "doc_contents": n_docs_content,
             "doc_contents_skipped_retired": n_retired_skipped,
             "question_tags": n_tags,

@@ -451,3 +451,64 @@ def test_entity_tiebreak_only_breaks_ties():
                                             ["ThreadLocal"])] == [1, 2]
     assert S.entity_tiebreak([(1, 0.01)], by_qid, []) == [(1, 0.01)]
 
+
+# ---------- 评审 T53 / T71 回归 ----------
+
+def test_rag_context_source_path_keeps_md_rel(mini_db):
+    """T53：documents 有行时 source=file_name，source_path 必须是 md_rel，不能都取 sources[0]。"""
+    mini_db.execute("INSERT INTO doc_contents(md_rel, doc_hash, mirror_hash, content) "
+                    "VALUES('题库/MySQL/MySQL面试题.md','h1','r'||'0'*15,'x')")
+    mini_db.commit()
+    ctxs = rag_contexts(mini_db, "主从复制", 3)["contexts"]
+    ctx = next(c for c in ctxs if "主从复制" in c["question"])
+    assert ctx["source"] == "MySQL面试题.pdf"
+    assert ctx["source_path"] == "题库/MySQL/MySQL面试题.md"     # 修复前等于 source
+
+
+def test_kw_survives_sqlite_vec_load_failure(tmp_path, monkeypatch):
+    """T71：sqlite_vec 可 import 但 load() 抛 OperationalError 时，kw 模式仍必须可用。"""
+    import sqlite_vec
+
+    def boom(_con):
+        raise sqlite3.OperationalError("no such module: vec0")
+
+    monkeypatch.setattr(sqlite_vec, "load", boom)
+    db = tmp_path / "kw.db"
+    con = sqlite3.connect(str(db))
+    con.row_factory = sqlite3.Row
+    con.executescript("""
+CREATE TABLE documents(doc_hash TEXT PRIMARY KEY, file_name TEXT);
+CREATE TABLE doc_contents(doc_id INTEGER PRIMARY KEY, md_rel TEXT, doc_hash TEXT, mirror_hash TEXT, content TEXT);
+CREATE TABLE questions(qid INTEGER PRIMARY KEY, doc_hash TEXT, q_text TEXT, a_text TEXT,
+                       qtype TEXT, topic TEXT, category TEXT, difficulty INTEGER,
+                       tags_json TEXT, position TEXT, quality TEXT, q_key TEXT);
+CREATE TABLE question_tags(qid INTEGER, tag TEXT, tag_norm TEXT);
+CREATE VIRTUAL TABLE questions_fts USING fts5(q_text, a_text, tokenize='trigram');
+INSERT INTO documents VALUES('h1', 'MySQL面试题.pdf');
+INSERT INTO questions(qid, doc_hash, q_text, a_text, qtype, topic, difficulty, q_key)
+VALUES (1, 'h1', 'MySQL的主从复制原理是什么？', 'binlog 传输到从库回放。', '八股', 'MySQL', 4, 'h1:q1');
+INSERT INTO questions_fts(rowid, q_text, a_text) VALUES (1, 'MySQL的主从复制原理是什么？', 'binlog 传输到从库回放。');
+""")
+    con.commit()
+    con.close()
+
+    con = S._con(db)
+    try:
+        assert [h["qid"] for h in keyword_search(con, "主从复制", 5)] == [1]
+    finally:
+        con.close()
+
+
+def test_vector_search_unavailable_when_extension_not_loaded(monkeypatch):
+    """T71：扩展没 load 成功时 vector_search 必须统一转 VectorUnavailable，hybrid 才能降级。"""
+    from mianjing_kb import embed_questions as E
+
+    monkeypatch.setattr(E, "embed_texts", lambda texts: [[0.0] * E.DIM for _ in texts])
+    con = sqlite3.connect(":memory:")          # 从未 load 过 sqlite_vec 扩展
+    con.row_factory = sqlite3.Row
+    try:
+        with pytest.raises(S.VectorUnavailable):
+            S.vector_search(con, "任意", 5)
+    finally:
+        con.close()
+

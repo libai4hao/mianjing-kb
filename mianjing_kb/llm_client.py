@@ -523,7 +523,15 @@ def _post(cfg: dict, payload: dict) -> tuple[int, dict]:
     opener = _OPENER_NOPROXY if is_local_endpoint(cfg["base"]) else _OPENER
     try:
         with opener.open(req, timeout=cfg["timeout"]) as resp:
-            return resp.status, json.loads(_read_capped(resp).decode("utf-8", "replace") or "{}")
+            raw = _read_capped(resp).decode("utf-8", "replace")
+            try:
+                return resp.status, json.loads(raw or "{}")
+            except ValueError as ex:
+                # 评审 T54：200 + 非 JSON 体（网关/代理返回 HTML）——JSONDecodeError ⊂ ValueError，
+                # 原先不在下面两个 except 里，会穿透 chat() 的重试循环；该次调用既无 usage 也无
+                # attempts，--budget 记 0 元、unaccounted_attempts 不增。归一为网络错误走既有重试链。
+                return 0, {"error": scrub_secret(
+                    f"响应体不是 JSON（{type(ex).__name__}）", cfg)}
     except urllib.error.HTTPError as e:
         if 300 <= e.code < 400:
             loc = (e.headers.get("Location", "") if e.headers else "") or "未知地址"

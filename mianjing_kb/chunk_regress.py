@@ -171,7 +171,9 @@ def resolve_text(conn, corpus_root: Path, doc_hash: str) -> tuple[str, str, Path
         # utf-8-sig → gb18030 → utf-8 replace）。旧实现用 utf-8 + errors="ignore"，
         # 非 UTF-8（gb18030）件会被静默丢字节，双口径对比就把"解码差异"误判成
         # "切题差异"，structure_loss 判定随之不可靠。
-        text, _enc = textio.read_text_info(path)
+        # 评审 T65：解码直接吃刚读到的 data（textio.decode_bytes），不再为取正文重读一次文件——
+        # 指纹与被测文本因此同源；`extract.text_of()` 的那次读属台账记录的已知窗口。
+        text, _enc = textio.decode_bytes(data)
         return text, _digest(data), path
     return None
 
@@ -234,7 +236,7 @@ def run_fixtures(md_dir: Path) -> dict:
         except OSError:
             per[h] = {"missing": True}
             continue
-        text, _enc = textio.read_text_info(p)
+        text, _enc = textio.decode_bytes(data)
         prod = extract.text_of(p)
         per[h] = {**measure_chain(text, prod if prod is not None else ""),
                   "md_hash": _digest(data), "features": features(text)}

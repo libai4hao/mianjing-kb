@@ -1660,3 +1660,35 @@ def test_mark_orphan_facts_marks_and_clears(mini_db):
     assert mini_db.execute("SELECT orphaned_at FROM label_facts WHERE q_norm_hash='gone'"
                            ).fetchone()[0] is None
     assert mini_db.execute("SELECT COUNT(*) FROM label_facts").fetchone()[0] == 3
+
+
+# ---------- 评审 T67 / T70 回归 ----------
+
+def test_trace_never_ahead_of_staging(mini_db, monkeypatch, tmp_path):
+    """T67：staging 提交失败时，trace 里不得留下"看起来标过"的行。
+
+    resume 的跳过判据只有 staging；修复前 trace 逐行先落盘，中断后这些题会被重新提交并
+    重新计费，而 label_trace.jsonl 里已有一份"看起来标过"的记录，两份数据源不一致。
+    """
+    monkeypatch.setattr(bl, "label_one", _fake_label())
+
+    def boom(_conn, _rows):
+        raise RuntimeError("模拟 staging 写失败")
+
+    monkeypatch.setattr(bl, "write_staging", boom)
+    with pytest.raises(RuntimeError):
+        bl.run_batch(CFG, mini_db, failed_path=tmp_path / "f.jsonl")
+    trace = tmp_path / "label_trace.jsonl"
+    assert not trace.exists() or not trace.read_text(encoding="utf-8").strip()
+
+
+def test_golden_load_rejects_out_of_vocab_topic_gold(mini_db, tmp_path):
+    """T70：topic_gold 写成词表外变体（java基础）会让 G6b 整批判错并阻断 merge，
+    而判定权威正是那份写错的金标——必须整批拒绝。"""
+    _stage(mini_db, 1, "JVM")
+    todo = {"items": [{"qid": 1, "q_norm_hash": "hash1", "topic_gold": "java基础"}]}
+    p = tmp_path / "bad.json"
+    p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
+    out = bl.golden_load(mini_db, p)
+    assert not out["ok"] and any("topic_gold" in e or "词表" in e for e in out["errors"])
+    assert mini_db.execute("SELECT COUNT(*) FROM golden_labels").fetchone()[0] == 0

@@ -924,3 +924,36 @@ def test_post_response_byte_cap(monkeypatch):
            "allow_content_upload": True}
     st, resp = lc._post(cfg, {})
     assert st == 0 and "error" in resp
+
+
+def test_post_non_json_body_is_retryable_error(monkeypatch):
+    """评审 T54：200 + 非 JSON 体（网关/代理返回 HTML）必须归一为 (0, error) 走重试链。
+
+    修复前 `json.loads` 的 JSONDecodeError（⊂ ValueError）不在两个 except 里 → 穿透 chat()
+    的重试循环；该次调用既无 usage 也无 attempts，--budget 记 0 元、unaccounted_attempts 不增。
+    """
+    import io
+
+    from mianjing_kb import llm_client as lc
+
+    class FakeResp:
+        status = 200
+
+        def __init__(self, data):
+            self._buf = io.BytesIO(data)
+
+        def read(self, n=-1):
+            return self._buf.read(n)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(lc._OPENER_NOPROXY, "open",
+                        lambda *a, **k: FakeResp(b"<html>502 Bad Gateway</html>"))
+    cfg = {"base": "http://localhost:11434/v1", "key": "", "timeout": 5,
+           "allow_content_upload": True}
+    st, resp = lc._post(cfg, {})
+    assert st == 0 and "error" in resp

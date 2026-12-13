@@ -29,7 +29,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from mianjing_kb import chunker as C
-from mianjing_kb.kb import db as kbdb, paths
+from mianjing_kb.kb import db as kbdb, paths, textio
 
 RE_NUM = re.compile(r'^\s*(?:#{1,6}\s+)?(?:\d{1,3}\s*[.、．)）]|第\s*\d+\s*题|问题[一二三四五六七八九十\d]+)')
 RE_NARR = re.compile(r'(面试官|然后就|然后面试|接着(问|聊|说|又)|问我|问了|跟我说|和我说|聊了|又开始|继续问|'
@@ -179,11 +179,15 @@ def cmd_diag(args):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     rows, all_items = [], []
+    unresolved = 0
     for dh, rel in docs:
         p = resolve_md(corpus, rel)
         if p is None:
+            # 评审 T55：缺件/越界/链接逃逸此前静默 continue，docs 分母悄悄变小
+            unresolved += 1
             continue
-        text = p.read_text(encoding="utf-8", errors="ignore")
+        # 评审 T55：与生产/门禁同一解码顺序（kb/textio），BOM/gb18030 件不再误判
+        text = textio.read_text(p)
         v2 = C.chunk_v2(text)
         pk = set(prod.get(dh, []))
         new_keys = {norm_key(it["q"]) for it in v2["items"]}
@@ -191,12 +195,13 @@ def cmd_diag(args):
         for it in its:
             it["doc"] = rel
         all_items += its
-        m = re.search(r"疑似漏题 (\d+) 处", v2["note"])
         rows.append({"doc": rel, "prod_n": len(pk), "items": len(v2["items"]),
                      "new_only": sum(1 for it in its if it["new_only"]),
                      "lost": sum(1 for k in pk if k not in new_keys),
                      "chars": len(text), "coverage": v2["coverage"],
-                     "probe": len(v2["probe"]), "missed": int(m.group(1)) if m else 0,
+                     "probe": len(v2["probe"]),
+                     # 评审 T66：改读 chunk_v2 的结构化字段，不再从 note 文案正则回捞
+                     "missed": int(v2.get("missed") or 0),
                      **f})
     tot = Counter()
     for r in rows:
@@ -206,7 +211,7 @@ def cmd_diag(args):
             tot[k] += r.get(k, 0)
     n = len(all_items)
     summary = {
-        "tag": args.tag, "docs": len(rows), "items": n,
+        "tag": args.tag, "docs": len(rows), "items": n, "unresolved": unresolved,
         "counts": dict(tot), "ratio": {k: round(v / n, 4) for k, v in tot.items()} if n else {},
         "conf": dict(Counter(i["conf"] for i in all_items)),
         "qtype": dict(Counter(i["qtype"] for i in all_items)),
@@ -221,8 +226,8 @@ def cmd_diag(args):
     (out / f"docs-{args.tag}.json").write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
     (out / f"items-{args.tag}.jsonl").write_text(
         "\n".join(json.dumps(i, ensure_ascii=False) for i in all_items), encoding="utf-8")
-    print(json.dumps({k: summary[k] for k in ("tag", "docs", "items", "cov_lt50", "cov_lt80",
-                                              "zero_items")}, ensure_ascii=False))
+    print(json.dumps({k: summary[k] for k in ("tag", "docs", "items", "unresolved", "cov_lt50",
+                                              "cov_lt80", "zero_items")}, ensure_ascii=False))
     return 0
 
 
@@ -257,7 +262,7 @@ def iter_docs(args):
         p = resolve_md(corpus, rel)
         if p is None:
             continue
-        yield dh, rel, p.read_text(encoding="utf-8", errors="ignore"), prod.get(dh, [])
+        yield dh, rel, textio.read_text(p), prod.get(dh, [])
 
 
 def out_file(out, default_name):

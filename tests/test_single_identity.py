@@ -275,3 +275,24 @@ def test_ambiguous_stem_with_two_product_claims_stays_orphan(env):
     assert mapping.by_doc == {}
     assert mapping.report["conflicts"][0]["rule"] == "unresolved_kept_orphan"
     assert len(mapping.orphans) == 1
+
+
+# ---------- 评审 T61 回归 ----------
+
+def test_product_claims_does_not_swallow_transient_errors():
+    """T61：只有"表未建"才按无证据处理；database is locked 等瞬时故障必须上抛。
+
+    修复前裸 except Exception → 一次瞬时错误就让全部歧义 md 一次性变孤儿。
+    """
+    class _Locked:
+        def execute(self, *_a, **_k):
+            raise sqlite3.OperationalError("database is locked")
+
+    with pytest.raises(sqlite3.OperationalError):
+        mdmap._product_claims(_Locked(), "a.md", ["h1"])
+
+    con = sqlite3.connect(":memory:")          # 表未建：仍按无证据处理
+    try:
+        assert mdmap._product_claims(con, "a.md", ["h1"]) == []
+    finally:
+        con.close()

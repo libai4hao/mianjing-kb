@@ -69,7 +69,13 @@ def run_with_timeout(argv, timeout: float, cwd: str | os.PathLike | None = None,
         except subprocess.TimeoutExpired:                  # 杀不掉（极端情况）
             proc.kill()
             out, err = "", ""
-    return proc.returncode, out or "", err or "", timed_out
+            # 评审 T77：kill 后不 wait 会留僵尸/句柄泄漏，returncode 也可能是 None
+            # （调用方按 `code != 0` 判失败时语义就错了）。
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+    return (proc.returncode if proc.returncode is not None else -1), out or "", err or "", timed_out
 
 
 def kill_pid(pid: int) -> bool:

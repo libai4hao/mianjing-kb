@@ -646,26 +646,30 @@ def run_gates(shadow: Path) -> list[dict]:
     out_conn = sqlite3.connect(_ro_uri(shadow), uri=True)
     out_conn.row_factory = sqlite3.Row
     try:
-        import sqlite_vec
-        out_conn.enable_load_extension(True)
-        sqlite_vec.load(out_conn)
-        out_conn.enable_load_extension(False)
-    except ImportError:
-        pass
-    skip_entries = load_skip_entries()
-    skip = {rel: x["reason"] for rel, x in skip_entries.items()}
-    gates = [
-        g1_coverage(kb_conn, out_conn, skip, skip_entries),
-        g2_chain(out_conn, Path(config.QUESTION_MD_DIR), Path(config.BUILD_DIR) / "ocr_text", skip),
-        g3_topic(out_conn),
-        g4_index(out_conn),
-        g5_disk(kb_conn, Path(config.CORPUS_ROOT), Path(config.BUILD_DIR)),
-        g8_single_identity(out_conn),
-        g9_golden_queries(shadow),
-    ]
-    kb_conn.close()
-    out_conn.close()
-    return gates
+        try:
+            import sqlite_vec
+            out_conn.enable_load_extension(True)
+            sqlite_vec.load(out_conn)
+            out_conn.enable_load_extension(False)
+        except ImportError:
+            pass
+        skip_entries = load_skip_entries()
+        skip = {rel: x["reason"] for rel, x in skip_entries.items()}
+        gates = [
+            g1_coverage(kb_conn, out_conn, skip, skip_entries),
+            g2_chain(out_conn, Path(config.QUESTION_MD_DIR), Path(config.BUILD_DIR) / "ocr_text", skip),
+            g3_topic(out_conn),
+            g4_index(out_conn),
+            g5_disk(kb_conn, Path(config.CORPUS_ROOT), Path(config.BUILD_DIR)),
+            g8_single_identity(out_conn),
+            g9_golden_queries(shadow),
+        ]
+        return gates
+    finally:
+        # 评审 T63：门禁函数抛异常时连接随 traceback 帧存活，Windows 下 refresh 的
+        # _cleanup(shadow) 因句柄占用删不掉影子库，输出 leftover_locked 误导排查。
+        kb_conn.close()
+        out_conn.close()
 
 
 def check_gates(gates: list[dict]) -> list[str]:

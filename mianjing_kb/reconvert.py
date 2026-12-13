@@ -53,6 +53,13 @@ def _load_convert_one():
     if spec is None or spec.loader is None:
         raise ModuleNotFoundError("convert_one", name="convert_one")
     module = importlib.util.module_from_spec(spec)
+    # 评审 T78：语料侧 fallback 会完整执行语料树里的 Python，而此时进程已持有 kb 写锁与数据库
+    # 连接；#13 的注释只把"目录抢占导入"收窄成"精确单文件"，没有消除代码执行本身。
+    # 仓内版本是主路，缺依赖时报错更安全；要走 fallback 必须显式授权。
+    if os.environ.get("KB_ALLOW_CORPUS_CONVERTER") != "1":
+        raise RuntimeError(
+            "仓内 mianjing_kb.kb.convert_one 不可用；语料侧 fallback 会执行语料树内的 Python，"
+            "需显式设置 KB_ALLOW_CORPUS_CONVERTER=1 才放行")
     spec.loader.exec_module(module)
     return module
 
@@ -140,7 +147,15 @@ def convert_one_entry(rel: str, category: str, topic: str, dry_run: bool) -> dic
         src = paths.safe_join(config.CORPUS_ROOT, rel, must_exist=True)
         src = paths.ensure_no_link(src, root=config.CORPUS_ROOT)   # M19：交接前重查
     except paths.UnsafePath as ex:
-        out.update(ok=False, err=f"源路径不安全或不存在: {ex}")
+        # 评审 T62：统计侧按字面量「源件不存在（已删/隔离）」判跳过（:275-276），而这里产出的是
+        # 「源路径不安全或不存在: …」——两者永不相等，skip_n 恒 0、源件缺失被算成 failed、退出码 1。
+        try:
+            probe = paths.safe_join(config.CORPUS_ROOT, rel, must_exist=False)
+            missing = not probe.exists()
+        except paths.UnsafePath:
+            missing = False                      # 路径本身越界/非法，不是"源件没了"
+        out.update(ok=False, err=("源件不存在（已删/隔离）" if missing
+                                  else f"源路径不安全或不存在: {ex}"))
         return out
     cv = _require_convert_one()
     doc_hash = sha16(src)

@@ -45,7 +45,7 @@ from pathlib import Path
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mianjing_kb.kb import config, events, hashing, labelspec, status  # noqa: E402
+from mianjing_kb.kb import atomic, config, events, hashing, labelspec, status  # noqa: E402
 from mianjing_kb.kb.vocab import topic_vocab  # noqa: E402
 
 NOW_FMT = "%Y-%m-%dT%H:%M:%S"
@@ -1034,8 +1034,10 @@ def write_report(build_dir: Path, gates: list[dict], elapsed: float,
         "db_identity": identity or {},
     }
     js = build_dir / "verify_report.json"
-    js.write_text(json.dumps({"summary": summary, "gates_detail": gates},
-                             ensure_ascii=False, indent=1), encoding="utf-8")
+    # 评审 T73：报告必须原子写——写到一半被杀/磁盘满会留下截断 JSON，status 与消费方读到直接
+    # JSONDecodeError，门禁结论变成"读不出来"而不是"上次是什么"。仓库已有 kb/atomic.py。
+    atomic.atomic_write_text(js, json.dumps({"summary": summary, "gates_detail": gates},
+                                            ensure_ascii=False, indent=1), encoding="utf-8")
 
     lines = [f"# 核账门禁报告（{summary['at']}）", "",
              f"- 结论：**{summary['verdict']}**（强制硬门 FAIL/SKIP {len(hard_fail)} 道，耗时 {summary['elapsed_sec']}s）",
@@ -1056,7 +1058,7 @@ def write_report(build_dir: Path, gates: list[dict], elapsed: float,
             lines.append(f"  - …共 {n} 项，全量见 verify_report.json")
         lines.append("")
     md = build_dir / "verify_report.md"
-    md.write_text("\n".join(lines), encoding="utf-8")
+    atomic.atomic_write_text(md, "\n".join(lines), encoding="utf-8")
     return js, md
 
 
@@ -1114,32 +1116,35 @@ def main(argv=None) -> int:
         return 1 if bad else 0
     out_conn = sqlite3.connect(_ro_uri(args.out_db), uri=True)
     out_conn.row_factory = sqlite3.Row
-    try:  # vec_questions 是 vec0 虚表，校验它需要 sqlite_vec 扩展（可用则加载，G4 自行降级 WARN）
-        import sqlite_vec
-        out_conn.enable_load_extension(True)
-        sqlite_vec.load(out_conn)
-        out_conn.enable_load_extension(False)
-    except ImportError:
-        pass
-    skip_entries = load_skip_entries()
-    skip = {rel: x["reason"] for rel, x in skip_entries.items()}
-    build_dir = Path(config.BUILD_DIR)
+    try:
+        try:  # vec_questions 是 vec0 虚表，校验它需要 sqlite_vec 扩展（可用则加载，G4 自行降级 WARN）
+            import sqlite_vec
+            out_conn.enable_load_extension(True)
+            sqlite_vec.load(out_conn)
+            out_conn.enable_load_extension(False)
+        except ImportError:
+            pass
+        skip_entries = load_skip_entries()
+        skip = {rel: x["reason"] for rel, x in skip_entries.items()}
+        build_dir = Path(config.BUILD_DIR)
 
-    gates = [
-        g1_coverage(kb_conn, out_conn, skip, skip_entries),
-        g2_chain(out_conn, Path(config.QUESTION_MD_DIR), build_dir / "ocr_text", skip),
-        g3_topic(out_conn),
-        g4_index(out_conn),
-        g5_disk(kb_conn, Path(config.CORPUS_ROOT), build_dir),
-        g6_label(kb_conn),
-        g6b_golden(kb_conn),
-        g8_single_identity(out_conn),
-    ]
-    if args.docs:
-        repo_root = Path(__file__).resolve().parents[1]
-        gates.insert(-1, g7_docs(repo_root, _collect_tests(repo_root)))
-    kb_conn.close()
-    out_conn.close()
+        gates = [
+            g1_coverage(kb_conn, out_conn, skip, skip_entries),
+            g2_chain(out_conn, Path(config.QUESTION_MD_DIR), build_dir / "ocr_text", skip),
+            g3_topic(out_conn),
+            g4_index(out_conn),
+            g5_disk(kb_conn, Path(config.CORPUS_ROOT), build_dir),
+            g6_label(kb_conn),
+            g6b_golden(kb_conn),
+            g8_single_identity(out_conn),
+        ]
+        if args.docs:
+            repo_root = Path(__file__).resolve().parents[1]
+            gates.insert(-1, g7_docs(repo_root, _collect_tests(repo_root)))
+    finally:
+        # 评审 T63：门禁函数抛异常时连接随 traceback 帧存活（Windows 下还会占住库文件句柄）。
+        kb_conn.close()
+        out_conn.close()
 
     identity = {"kb": _db_identity(args.kb_db), "out": _db_identity(args.out_db)}
     js, md = write_report(build_dir, gates, time.perf_counter() - started, identity)

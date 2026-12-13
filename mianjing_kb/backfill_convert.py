@@ -35,7 +35,7 @@ from pathlib import Path, PurePosixPath
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "mianjing_kb"))
-from mianjing_kb.kb import config, db as kbdb, paths, status  # noqa: E402
+from mianjing_kb.kb import config, db as kbdb, paths, status, textmetrics, wlock  # noqa: E402
 
 BUILD = Path(config.BUILD_DIR)
 LEDGER = Path(config.DB_PATH)
@@ -324,6 +324,23 @@ def merge_ocr() -> None:
         rel = txt.relative_to(ocr_root).as_posix()
         src_rel = rel[:-4] if rel.endswith(".txt") else rel   # 去掉 ".pdf.txt" 里的 .txt
         stem = Path(src_rel).stem
+        # 评审 T59：落 md 前必须过非空/CJK/完整性校验（与 ocr_merge / convert_one 同口径）——
+        # 空 OCR 文本被写成 md 后，下一轮 build_plan 判 has_md=True 永久跳过，缺口被静默固化成
+        # "已覆盖"，G1/G2 再也看不到；转换主路有 CJK 门禁，这条旁路原先没有。
+        body = txt.read_text(encoding="utf-8", errors="replace")
+        if not body.strip() or textmetrics.cjk_ratio(body) < 0.05:
+            skipped += 1
+            continue
+        try:
+            src_pdf = paths.safe_join(CORPUS, src_rel, must_exist=True)
+            src_pdf = paths.ensure_no_link(src_pdf, root=CORPUS)
+        except paths.UnsafePath:
+            src_pdf = None                      # 源件已删/越界：无法核完整性，按原口径继续
+        if src_pdf is not None:
+            from mianjing_kb.ocr_pages import is_complete_text
+            if not is_complete_text(src_rel, src_pdf, ocr_root):
+                skipped += 1
+                continue
         if src_rel in rel_to_md and Path(rel_to_md[src_rel]).exists():
             skipped += 1
             continue
@@ -360,7 +377,7 @@ def merge_ocr() -> None:
             target = paths.safe_join(MD_ROOT, Path("题库") / "综合" / f"{safe_stem}.md")
         from mianjing_kb.kb.atomic import atomic_write_text
         target.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(target, txt.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+        atomic_write_text(target, body, encoding="utf-8")
         made += 1
         print(f"[merge] {src_rel[:70]} -> {target.relative_to(MD_ROOT).as_posix()}")
     print(json.dumps({"new_md": made, "skipped": skipped}, ensure_ascii=False))
@@ -380,14 +397,26 @@ def main(argv=None) -> int:
         ap.error("--limit 必须大于等于 0（0 表示不限制）")
     if args.plan:
         build_plan()
-    if args.convert:
-        convert(args.limit, args.only_pdf)
-    if args.rehash:
-        rehash_existing()
     if args.ocr_list:
         write_ocr_list()
-    if args.merge_ocr:
-        merge_ocr()
+    # 评审 T58：--convert/--rehash/--merge-ocr 会写 20-题库MD 派生树与 CONVERT_LOG 断点文件，
+    # 必须与 reconvert / ocr_merge / intake 同口径持 kb 写锁（只读 --plan/--ocr-list 留锁外）；
+    # 否则与持锁的 reconvert 抢同一目录、断点文件互相覆盖丢进度。
+    if args.convert or args.rehash or args.merge_ocr:
+        try:
+            with wlock.write_lock("kb", tool="backfill_convert",
+                                  build_dir=Path(config.DB_PATH).parent):
+                if args.convert:
+                    convert(args.limit, args.only_pdf)
+                if args.rehash:
+                    rehash_existing()
+                if args.merge_ocr:
+                    merge_ocr()
+        except wlock.LockHeld as ex:
+            print(json.dumps({"verdict": "ABORT", "why": str(ex),
+                              "note": "另一个写库工具在跑；等它结束再重试"},
+                             ensure_ascii=False, indent=2), file=sys.stderr)
+            return 2
     if not any(vars(args).values()):
         ap.print_help()
     return 0

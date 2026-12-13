@@ -80,10 +80,12 @@ def _con(db_path: Path):
     try:  # vec0 虚表需要扩展；文件库无向量表时跳过
         import sqlite_vec
         con.enable_load_extension(True)
-        sqlite_vec.load(con)
-        con.enable_load_extension(False)
-    except ImportError:
-        pass
+        try:
+            sqlite_vec.load(con)
+        finally:
+            con.enable_load_extension(False)
+    except Exception:  # noqa: BLE001 —— 评审 T71：缺包 / DLL 缺失 / 无 enable_load_extension
+        pass            # 都只影响向量通道；kw 与 hybrid 的关键词降级必须照常可用（模块 docstring 承诺）
     return con
 
 
@@ -220,6 +222,14 @@ def vector_search(con, query: str, limit: int = 10, topic: str | None = None,
         vec = embed_texts([query])[0]
     except Exception as ex:  # noqa: BLE001 —— 模型下载/ONNX/推理失败统一视为可降级
         raise VectorUnavailable(f"向量模型不可用：{type(ex).__name__}: {ex}") from ex
+    # 评审 T71：扩展可 import 但 `load()` 失败时（`_con()` 已降级），vec0 虚表不可用，
+    # 必须统一转 VectorUnavailable——否则 hybrid 降级不了，连 kw 通道也会被 `_con()` 抛错连累。
+    # 探针放在模型之后：既有"模型不可用"的诊断文案与用例保持不变。
+    try:
+        con.execute("SELECT vec_version()").fetchone()
+    except Exception as ex:  # noqa: BLE001
+        raise VectorUnavailable(
+            f"sqlite_vec 扩展未加载，向量通道不可用：{type(ex).__name__}: {ex}") from ex
     meta = vec_metadata_ready(con)
     # 标量字段可下推；多选/标签只能在 KNN 后过滤。旧表没有 metadata 时，
     # topic/qtype/difficulty 也是后过滤，必须一起纳入过采样判断。
@@ -483,7 +493,9 @@ def _context_of(row: dict, a_max: int) -> dict:
         "question": (row.get("q_text") or "")[:300],
         "answer": (row.get("a_text") or "")[:a_max],
         "source": sources[0] if sources else None,
-        "source_path": sources[0] if sources else None,
+        # 评审 T53：`_SELECT` 特意区分 source=COALESCE(d.file_name, md_rel) 与 source_path=md_rel，
+        # 原实现两个字段都取 sources[0]，RAG 消费方拿到的 source_path 是源文件名、定位不到原文 md。
+        "source_path": row.get("source_path") or (sources[0] if sources else None),
         "sources": sources,
         "topic": row.get("topic"), "qtype": row.get("qtype"),
         "difficulty": row.get("difficulty"), "tags": row.get("tags_json"),

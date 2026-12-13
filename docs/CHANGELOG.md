@@ -6,6 +6,33 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-14（评审台账第二批落地：T51–T78 共 27 条）
+
+- **门禁口径**：T51 `--md-dir` 改 upsert（`ON CONFLICT … WHERE gate_results.doc_hash IS NULL`），
+  不再覆盖同 `md_path` 的 `--audit` 行（跳过并告警）；T52 `--strict` 增加 rows 为空 /
+  `skipped_no_registry` / `identity_mismatch` 判据，消除 fail-open。
+- **检索/评测**：T53 `rag_contexts` 的 `source_path` 改取行级 `md_rel`；T71 `_con()` 加载扩展失败
+  只影响向量通道（kw 不再被连累）、`vector_search` 用 `vec_version()` 探针统一转 `VectorUnavailable`；
+  T72 `eval_retrieval --mode vec` 向量不可用返回 2（无法评估）而不是抛栈。
+- **LLM/打标**：T54 `_post` 200 + 非 JSON 体归一为可重试错误（原先穿透重试、预算记 0 元）；
+  T67 trace 改为"staging 提交后再落盘"（resume 只看 staging，trace 领先会重复计费）；
+  T68 `difficulty` 拒 bool/浮点；T69 `taxonomy.load` 只在"表未建"时回退 YAML；T70 金标回灌增加
+  `topic_gold` 封闭词表校验（"不覆盖既有金标"与既有用例冲突，判不改）。
+- **切题/诊断**：T55 `chunk_diag` 改走 `kb/textio` 并统计 `unresolved`；T64 `lines[i-1]` 加 `i>0` 边界；
+  T65 `chunk_regress` 用 `textio.decode_bytes` 让指纹与正文同源；T66 `chunk_v2` 透出结构化
+  `missed`/`missed_chars`。
+- **数据/接入**：T56 `label_facts_lost` 排除已标 `orphaned_at` 的孤儿事实；T57 extract/canonical
+  写模式缺库即 ABORT（不再建空库报"成功"）；T61 `_product_claims` 只捕"表未建"（旧件抑制子项判不改）。
+- **转换/配置**：T58 `backfill_convert` 写动作持 kb 写锁；T59 `merge_ocr` 落 md 前过非空/CJK/完整性校验；
+  T62 `reconvert` 源件缺失改用统计侧字面量（`skipped_src_gone` 不再恒 0）；T76 `safe_join` 拒绝相对根
+  （未设环境变量时不再把脏产物写进 cwd）；T77 `proc` 二次超时补 `wait` 且 `returncode` 归一；
+  T78 语料侧 fallback 需 `KB_ALLOW_CORPUS_CONVERTER=1`。
+- **连接与报告**：T63 refresh / verify_ledger / build_db 异常路径 `finally` 关连接；T73 `verify_report`
+  json/md 改原子写；T74 回滚不再把刚恢复成 pending 的候选改成 rolled_back。
+- **验证**：全量 `pytest tests` 1598 passed / 6 skipped / 6 xfailed；ruff 干净；
+  `chunk_regress --fixtures` PASS（题 24 = 基线 24）；`doc_audit` / `privacy_scan` 通过。
+  新增 25 条回归用例；T58/T59/T62/T63/T73/T74/T77 未加专用用例（已在台账记为质量缺口）。
+
 ## 2026-12-14（代码审查 H1/H4 修复：切题 L3 收窄 / `llm_smoke` 外发收口）
 
 - **H1（台账 T49）`chunker` L3 两级层级题号收窄**：`1.5 倍扩容的原理` 这类"小数 + 量词"此前会被当成题号 1、

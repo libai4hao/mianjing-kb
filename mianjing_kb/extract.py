@@ -643,6 +643,21 @@ def _docs_with_answer_provenance(conn, doc_hashes: list[str]) -> set[str]:
     return out
 
 
+def _count_lost_label_facts(conn) -> int:
+    """打标已无对应题的条数（"重切后真正丢失"）。
+
+    评审 T56：迁移 024 的 `orphaned_at` 是"孤儿事实何时失效"的标记（线上已有 34 条人工标过），
+    不排除的话每次全量都把它们计入"真正丢失"，新产生的真丢失被噪声淹没、JSON 字段失去告警意义。
+    缺列（旧库未迁移）时退化为旧口径。
+    """
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(label_facts)").fetchall()}
+    sql = ("SELECT COUNT(*) FROM label_facts WHERE q_norm_hash NOT IN "
+           "(SELECT q_norm_hash FROM questions)")
+    if "orphaned_at" in cols:
+        sql += " AND (orphaned_at IS NULL OR orphaned_at='')"
+    return conn.execute(sql).fetchone()[0]
+
+
 def _run(args, wanted: set[str] | None = None) -> int:
     doc_list_report = {
         "doc_list_no_match": False,
@@ -657,6 +672,15 @@ def _run(args, wanted: set[str] | None = None) -> int:
         if not wanted:
             return _empty_doc_list_result(args)
     read_only = bool(args.dry_run or args.plan or args.stats)
+    # 评审 T57：`--db` 写错时 create=True 会 mkdir + 跑全部迁移建出空库，随后把整批题写进去并
+    # 退出 0。**写模式**下库必须已存在（由 intake 建），不存在就快速失败；只读模式保持原行为
+    # （FileNotFoundError，既有 test_stats_does_not_create_missing_db 钉住）。已存在时仍走
+    # create=True 以便跑迁移。
+    if not read_only and not Path(args.db).exists():
+        print(json.dumps({"verdict": "ABORT", "why": f"数据库不存在：{args.db}",
+                          "note": "extract 不建空库；先用 kb intake 建库，或检查 --db 路径"},
+                         ensure_ascii=False, indent=1), file=sys.stderr)
+        return 2
     conn = db.connect(args.db, create=not read_only, readonly=read_only)
     if args.stats:
         n = conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
@@ -837,8 +861,9 @@ def _run(args, wanted: set[str] | None = None) -> int:
                 state_losses.append(ex.details)
                 purge_skipped = "state-loss"
                 print(f"[warn] 孤儿清理已拒绝：{ex}", file=sys.stderr)
-        n_lost = conn.execute("SELECT COUNT(*) FROM label_facts WHERE q_norm_hash NOT IN "
-                              "(SELECT q_norm_hash FROM questions)").fetchone()[0]
+        # 评审 T56：迁移 024 的 orphaned_at 是"孤儿事实何时失效"的标记（线上已有 34 条），
+        # 不排除的话每次全量都把它们计入"重切后真正丢失"，新产生的真丢失被噪声淹没。
+        n_lost = _count_lost_label_facts(conn)
         if n_lost:
             print(f"[warn] label_facts 有 {n_lost} 条打标已无对应题（重切后真正丢失），"
                   f"详见 docs/项目审核报告/修复方案-2026-11-19.md F1", file=sys.stderr)

@@ -1678,7 +1678,9 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
             else:
                 j = next_nonblank
             nxt = lines[j].strip() if j < n else ""
-            prev_open = bool(lines[i - 1].strip() and not lines[i - 1].strip().endswith(
+            # 评审 T64：i==0 时 `lines[i - 1]` 会回绕到文档末行；加边界保护。
+            # 当前无实际后果（list_active 在第一题之前恒为 False），属潜伏索引错位。
+            prev_open = bool(i > 0 and lines[i - 1].strip() and not lines[i - 1].strip().endswith(
                 ("。", "！", "？", "；", ".", "!", "?", ";", "）", ")")))
             nxt_is_list = bool(nxt and RE_LIST_ITEM.match(nxt) and not nxt.startswith("#"))
             nxt_is_q = bool(nxt and (_is_qline(nxt) or _is_question_heading(nxt)))
@@ -2858,6 +2860,9 @@ def chunk_v2(md_text: str) -> Dict:
     if unrec:
         note += f"; 编号行未成题 {len(unrec)} 行 {unrec_chars} 字"
     return {"items": items, "probe": probe, "coverage": coverage, "note": note,
+            # 评审 T66：疑似漏题给结构化字段——chunk_diag 原先从 note 文案里正则回捞，
+            # 文案一改指标就静默变 0。note 文案保持原样不动。
+            "missed": len(missed_iv), "missed_chars": missed,
             "leftovers": res["leftovers"], "dropped_qnos": res.get("dropped_qnos", []),
             "answer_head_dropped": len(head_drops),
             "deduct_suspect": suspect,

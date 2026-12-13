@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sqlite3
 from pathlib import Path
 
 from mianjing_kb.kb import status
@@ -71,7 +72,11 @@ def _product_claims(conn, rel: str, hashes: list[str]) -> list[str]:
         rows = conn.execute(
             f"SELECT DISTINCT doc_hash FROM document_products "
             f"WHERE md_rel=? AND doc_hash IN ({q})", [rel, *hashes]).fetchall()
-    except Exception:  # noqa: BLE001 —— 老库没有 document_products 表：按无证据处理
+    except sqlite3.OperationalError as ex:
+        # 评审 T61：只有"表未建"才按无证据处理；database is locked / IO 错误等瞬时故障若也
+        # 降级成"无证据"，全部歧义 md 会一次性变孤儿（docs/64 §4.3 记录过 84 条的量级）。
+        if "no such table" not in str(ex):
+            raise
         return []
     return [r[0] for r in rows]
 

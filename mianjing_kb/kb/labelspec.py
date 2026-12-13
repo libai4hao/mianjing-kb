@@ -199,10 +199,15 @@ def validate_label(obj: dict, vocab: tuple[str, ...] = (), q_text: str = "", *,
     out["qtype"] = qt
 
     lo, hi = difficulty_range()
+    raw_diff = obj.get("difficulty")
+    # 评审 T68：bool 是 int 的子类（int(True)==1）、浮点会被静默截断（3.9→3）——两种都是
+    # "看起来合规"的错标签，不会进 pending。数字字符串仍放行（手动 CSV 回灌口径）。
+    if isinstance(raw_diff, (bool, float)):
+        raise ValueError(f"difficulty 非法: {raw_diff!r}（允许 {lo}-{hi} 整数）")
     try:
-        diff = int(obj.get("difficulty"))
+        diff = int(raw_diff)
     except (TypeError, ValueError):
-        raise ValueError(f"difficulty 非法: {obj.get('difficulty')!r}（允许 {lo}-{hi} 整数）")
+        raise ValueError(f"difficulty 非法: {raw_diff!r}（允许 {lo}-{hi} 整数）")
     if not lo <= diff <= hi:
         raise ValueError(f"difficulty 越界: {diff}（允许 {lo}-{hi}）")
     out["difficulty"] = diff

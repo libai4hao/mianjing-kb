@@ -646,6 +646,14 @@ def apply_candidates(conn, meta: dict[str, tuple[str, str]] | None = None) -> di
 def _run(args) -> int:
     readonly = args.dry_run or args.stats or args.candidates
     src = None
+    # 评审 T57：`--db` 写错时 create=True 会 mkdir + 跑全部迁移建出空库，随后全量重建输出
+    # 0 题、退出码 0——"路径写错"伪装成"重建完成"。**写模式**下库必须已存在；只读模式保持原
+    # 行为（既有 test_stats_missing_db_does_not_create 钉住）。已存在时仍走 create=True 以便跑迁移。
+    if not readonly and not Path(args.db).exists():
+        print(json.dumps({"verdict": "ABORT", "why": f"数据库不存在：{args.db}",
+                          "note": "canonical 不建空库；先确认 --db 路径"},
+                         ensure_ascii=False, indent=1), file=sys.stderr)
+        return 2
     if args.incremental and args.dry_run:
         # 增量 dry-run 需要写内存库才能算吸附；绝不在原库上开 SAVEPOINT/写锁。
         src = db.connect(args.db, create=False, readonly=True)

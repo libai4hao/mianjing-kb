@@ -39,6 +39,12 @@ def test_fallback_loads_exact_file_not_syspath(tmp_path, monkeypatch):
         return real_import(name, *a, **k)
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
+    # 评审 T78：语料侧 fallback 会完整执行语料树里的 Python（此时进程已持 kb 写锁与数据库连接），
+    # 必须显式授权才放行；仓内版是主路，缺依赖时报错更安全。
+    monkeypatch.delenv("KB_ALLOW_CORPUS_CONVERTER", raising=False)
+    with pytest.raises(RuntimeError, match="KB_ALLOW_CORPUS_CONVERTER"):
+        rc._load_convert_one()
+    monkeypatch.setenv("KB_ALLOW_CORPUS_CONVERTER", "1")
     mod = rc._load_convert_one()
     assert getattr(mod, "MARK", None) == "corpus-fallback"
     assert str(tools) not in sys.path          # 语料 tools 未被塞进 sys.path

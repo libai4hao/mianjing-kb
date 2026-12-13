@@ -158,3 +158,25 @@ def test_prompt_budget_reports_omissions(conn, capsys):
     small = taxonomy.prompt_stats(tax, max_groups=2, max_tags=3)
     assert small["tags_included"] <= 3 and small["tags_dropped"] > 0
     assert small["groups_included"] == 1        # 第一组就把 3 个预算用完
+
+
+def test_load_does_not_swallow_transient_db_errors():
+    """评审 T69：只有"表未建"才回退 YAML；database is locked 等瞬时故障必须上抛。
+
+    修复前裸 `except Exception` → 一次瞬时错误就让整批 prompt 的二级标签与同义词归一
+    静默退回 YAML 快照，与库内 `taxonomy --disable/--add` 的配置分叉，落库标签无法复现。
+    """
+    import sqlite3
+
+    class _Locked:
+        def execute(self, *_a, **_k):
+            raise sqlite3.OperationalError("database is locked")
+
+    with pytest.raises(sqlite3.OperationalError):
+        taxonomy.load(_Locked())
+
+    con = sqlite3.connect(":memory:")           # 表未建：仍应回退 YAML
+    try:
+        assert taxonomy.load(con)["source"] == "yaml"
+    finally:
+        con.close()

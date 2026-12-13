@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -94,7 +95,12 @@ def load(conn=None) -> dict:
         rows = conn.execute(
             "SELECT level1, level2, synonyms FROM label_taxonomy "
             "WHERE enabled=1 ORDER BY level1, sort, level2").fetchall()
-    except Exception:  # noqa: BLE001 —— 表未建（旧库未迁移）走 YAML
+    except sqlite3.OperationalError as ex:
+        # 评审 T69：只有"表未建"才回退 YAML。原实现裸 except Exception——database is locked /
+        # IO 错误等瞬时故障也会让整批 prompt 的二级标签与同义词归一静默换成 YAML 快照，
+        # 与库内 taxonomy --disable/--add 的配置分叉，落库标签无法复现且无告警。
+        if "no such table" not in str(ex):
+            raise
         return _yaml_snapshot()
     if not rows:
         return _yaml_snapshot()

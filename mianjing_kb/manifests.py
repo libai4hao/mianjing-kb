@@ -175,6 +175,7 @@ def _rollback_candidates(conn, data: dict) -> tuple[int, int, list[dict]]:
                       for c in (data.get("candidates") or [])]
     removed = restored = 0
     skipped: list[dict] = []
+    restored_keys: list[str] = []          # 评审 T74：本轮按前态恢复过的 q_key
     now = datetime.now().strftime(NOW_FMT)
     for c in data.get("candidates") or []:
         qkey = c.get("q_key")
@@ -201,8 +202,11 @@ def _rollback_candidates(conn, data: dict) -> tuple[int, int, list[dict]]:
                 (prior.get("canonical_id"), prior.get("similarity"), prior.get("status", "pending"),
                  prior.get("created_at"), prior.get("updated_at"), qkey))
             restored += 1
+            restored_keys.append(qkey)
     # 兼容旧逻辑：added_variants 对应的候选若仍 pending 且没有前态记录，至少标 rolled_back
-    qkeys = [x for x in (data.get("added_variants") or []) if x]
+    # 评审 T74：上一步刚按前态恢复成 pending 的候选必须排除——注释写的是"没有前态记录才标"，
+    # 但这条 SQL 区分不了，会把刚恢复的人工合并队列凭空少一条。
+    qkeys = [x for x in (data.get("added_variants") or []) if x and x not in restored_keys]
     if qkeys:
         conn.execute("UPDATE merge_candidates SET status='rolled_back', updated_at=? "
                      "WHERE q_key IN (SELECT value FROM json_each(?)) AND status='pending'",

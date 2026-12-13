@@ -98,3 +98,12 @@ def test_validate_rejects_bad_qtype_and_difficulty():
 def test_dump_multi_roundtrip():
     assert ls.dump_multi(["后端", "前端"]) == json.dumps(["后端", "前端"], ensure_ascii=False)
     assert ls.dump_multi([]) is None and ls.dump_multi(None) is None
+
+
+def test_validate_rejects_bool_and_float_difficulty():
+    """评审 T68：bool 是 int 的子类（int(True)==1）、浮点会被静默截断（3.9→3）——
+    两种都是"看起来合规"的错标签，不会进 pending。数字字符串仍放行（手动 CSV 回灌口径）。"""
+    for bad in (True, False, 3.9, 1.0):
+        with pytest.raises(ValueError, match="difficulty"):
+            ls.validate_label({"topic": "JVM", "qtype": "八股", "difficulty": bad})
+    assert ls.validate_label({"topic": "JVM", "qtype": "八股", "difficulty": "3"})["difficulty"] == 3

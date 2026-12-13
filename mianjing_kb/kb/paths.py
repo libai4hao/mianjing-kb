@@ -36,7 +36,13 @@ def _check_rel(rel: str | Path) -> Path:
 
 def safe_join(root: Path, rel: str | Path, *, must_exist: bool = False) -> Path:
     """把 rel 安全地拼到 root 下；符号链接解析后仍须位于 root 内。"""
-    root = Path(root).resolve()
+    root_p = Path(root)
+    # 评审 T76：未设 KB_CORPUS_ROOT 时 config 保留占位默认（相对路径），resolve 会把它落到 cwd
+    # 并通过 containment 检查——不碰库的写盘入口（如 ocr_pages.save_text）于是把脏产物写进仓库。
+    # 根必须是绝对路径（显式设置的环境变量已在 config._validated_env 校验过）。
+    if not root_p.is_absolute():
+        raise UnsafePath(f"根路径不是绝对路径（疑似未设环境变量）：{root_p}")
+    root = root_p.resolve()
     rel_p = _check_rel(rel)
     candidate = root / rel_p
     try:

@@ -188,6 +188,17 @@ def evaluate_golden(db: Path, queries: list[dict], k: int = 10, mode: str = "kw"
     }
 
 
+def _vec_unavailable(ex: Exception) -> int:
+    """评审 T72：`--mode vec` 向量通道不可用按"无法评估"返回 2，不抛栈。
+
+    退出码语义保持 1=不达标 / 2=无法评估；非 vec 模式不吞异常（kw/hybrid 自身有降级链）。
+    """
+    print(json.dumps({"error": f"向量通道不可用，无法评估：{ex}",
+                      "hint": "改用 --mode kw/hybrid，或先跑 python -m mianjing_kb.embed_questions"},
+                     ensure_ascii=False))
+    return 2
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="检索评测（demo hit@k / Golden Query 分级指标）")
     ap.add_argument("--queries", default=str(REPO / "eval" / "demo_queries.yaml"))
@@ -205,7 +216,12 @@ def main(argv=None) -> int:
                          ensure_ascii=False))
         return 2
     if args.golden:
-        res = evaluate_golden(db, load_queries(Path(args.golden)), max(args.k, 10), args.mode)
+        try:
+            res = evaluate_golden(db, load_queries(Path(args.golden)), max(args.k, 10), args.mode)
+        except S.VectorUnavailable as ex:
+            if args.mode != "vec":
+                raise
+            return _vec_unavailable(ex)
         if args.report:
             out = Path(args.report)
             out.parent.mkdir(parents=True, exist_ok=True)
@@ -220,7 +236,12 @@ def main(argv=None) -> int:
             return 2
         return 0 if score >= args.min_recall else 1
 
-    res = evaluate(db, load_queries(Path(args.queries)), args.k, args.mode)
+    try:
+        res = evaluate(db, load_queries(Path(args.queries)), args.k, args.mode)
+    except S.VectorUnavailable as ex:
+        if args.mode != "vec":
+            raise
+        return _vec_unavailable(ex)
     print(json.dumps(res, ensure_ascii=False, indent=1))
     return 0 if res["hit_at_k"] >= args.min_recall else 1
 

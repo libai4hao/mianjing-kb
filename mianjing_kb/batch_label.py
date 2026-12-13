@@ -689,6 +689,21 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
 
     with ExitStack() as logs, ThreadPoolExecutor(max_workers=max_workers) as pool:
         failed_fh = trace_fh = None
+        trace_pending: list[str] = []
+
+        def _flush_trace():
+            """staging 提交之后才把缓冲的 trace 行落盘（评审 T67）。"""
+            nonlocal trace_fh
+            if dry_run or not trace_pending:
+                trace_pending.clear()
+                return
+            if trace_fh is None:
+                trace_fh = logs.enter_context(trace_path.open("a", encoding="utf-8"))
+            for line in trace_pending:
+                trace_fh.write(line + "\n")
+            trace_fh.flush()
+            trace_pending.clear()
+
         submit_available(pool)
         while pending:
             finished, _ = wait(tuple(pending), return_when=FIRST_COMPLETED)
@@ -738,17 +753,15 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
                     raw, _ = redact(raw)
                     for iss in issues:
                         issue_counts[iss] = issue_counts.get(iss, 0) + 1
-                    if not dry_run and trace_fh is None:
-                        trace_fh = logs.enter_context(trace_path.open("a", encoding="utf-8"))
-                    if trace_fh is not None:
-                        trace_fh.write(json.dumps({
-                            "qid": row["qid"], "model": row.get("model"),
-                            "review_state": row.get("review_state"),
-                            "issues": issues, "raw_response": raw,
-                            "run_id": run_id, "at": row.get("labeled_at"),
-                            "batch_size": row.get("_batch_size"),
-                        }, ensure_ascii=False) + "\n")
-                        trace_fh.flush()
+                    # 评审 T67：trace 行先进缓冲，等 staging 提交后再落盘——resume 的跳过判据只有
+                    # staging，trace 领先会让"看起来标过"的题被重新提交并重新计费。
+                    trace_pending.append(json.dumps({
+                        "qid": row["qid"], "model": row.get("model"),
+                        "review_state": row.get("review_state"),
+                        "issues": issues, "raw_response": raw,
+                        "run_id": run_id, "at": row.get("labeled_at"),
+                        "batch_size": row.get("_batch_size"),
+                    }, ensure_ascii=False))
                     done.append(row)
                     if not dry_run:
                         clear_attempt(conn, row["qid"], "label")
@@ -766,13 +779,16 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
                         tokens_total += add_in + add_out
                     if not dry_run and len(done) % 20 == 0:
                         write_staging(conn, done[-20:])
+                        _flush_trace()
                     cost = (in_total * cfg["price"][0] + out_total * cfg["price"][1]) / 1e6
                     if budget and cost > budget:
                         budget_exceeded = True
             # 即使预算已触发，也继续收割 pending；但不再补充新任务。
             submit_available(pool)
-    if done and not dry_run:
-        write_staging(conn, done)
+        # 评审 T67：收尾同样"先 staging 后 trace"，保证 trace 永不领先于 staging
+        if done and not dry_run:
+            write_staging(conn, done)
+            _flush_trace()
     # M15：dry-run 不写任何 sidecar（含 failed CSV）；只回预览，失败明细仍在内存里可查。
     failed_csv, failed_qids = ((write_failed_csv(failed_path) if failed else (None, 0))
                                if not dry_run else (None, 0))
@@ -1084,6 +1100,15 @@ def golden_load(conn, path, annotator: str = "human") -> dict:
             h = None
         if not isinstance(tg, str) or not tg.strip():
             errs.append(f"items[{i}]: topic_gold 为空或非字符串")
+        else:
+            # 评审 T70：topic_gold 是 G6b 的判定权威——写成 `java基础` / `Java 基础` / 带尾空格的
+            # 变体时，review_targets 按字面比较会让整批判错并阻断 merge，而判定权威正是那份写错的
+            # 金标，人工无从发现。必须落在封闭词表内（先过别名归一）；词表不可用则 fail-closed。
+            vocab = topic_vocab()
+            if not vocab:
+                errs.append("封闭词表不可用（topic_rules.yaml 缺失/损坏）：金标回灌 fail-closed")
+            elif topic_aliases().get(tg.strip(), tg.strip()) not in vocab:
+                errs.append(f"items[{i}]: topic_gold 非法 {tg!r}（不在封闭词表内）")
         qg = it.get("qtype_gold")
         qg = qg.strip() if isinstance(qg, str) else ("" if qg is None else None)
         if qg is None:
@@ -1112,6 +1137,9 @@ def golden_load(conn, path, annotator: str = "human") -> dict:
         return {"ok": False, "errors": errs[:10], "rejected": len(errs),
                 "note": "非法项整批拒绝（全部通过才写入）——修正后重跑"}
     now = datetime.now().strftime(NOW_FMT)
+    # 评审 T70（部分落地）：保留 INSERT OR REPLACE——既有用例 test_golden_load_validates_and_inserts
+    # 钉住"重复载入 REPLACE 幂等"，改成"已存在则跳过"会与该口径冲突；"不覆盖既有金标/留历史"
+    # 需另拍板（历史表要新迁移）。本轮只落 topic_gold 封闭词表校验。
     conn.executemany(
         "INSERT OR REPLACE INTO golden_labels "
         "(q_norm_hash, q_text, topic_gold, qtype_gold, difficulty_gold, annotator, created_at) "

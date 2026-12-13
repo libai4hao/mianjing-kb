@@ -222,3 +222,14 @@ def test_two_level_hierarchical_number_still_works():
 def test_version_number_line_still_not_a_question():
     """删掉死守卫后版本号行为不变（`hm2` 要求数字在行首，版本号行本来就进不来）。"""
     assert chunker._match_question("JDK 1.8.0 有什么新特性？") is None
+
+
+def test_blank_line_state_has_doc_start_guard():
+    """T64：块级状态判定的 `lines[i-1]` 必须有 `i > 0` 边界保护。
+
+    实测该分支当前**无行为差异**（`list_active` 在首题之前不影响切题结果，试了 11 组
+    首行空行 + 末行列表项的构造，修复前后 items 完全一致），属潜伏索引错位；
+    因此用源码不变量钉住边界保护，而不是行为用例。
+    """
+    import inspect
+    assert "i > 0 and lines[i - 1]" in inspect.getsource(chunker.chunk)   # v1 组装器，chunk_v2 内部调用它

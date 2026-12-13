@@ -376,3 +376,103 @@ def test_md_dir_ledger_still_cleans_same_dir(tmp_path):
                         (stale,)).fetchone()[0]
     conn.close()
     assert left == 0
+
+
+# ---------- 评审 T51 / T52 回归 ----------
+
+def test_md_dir_ledger_does_not_clobber_audit_row(tmp_path, capsys):
+    """T51：--md-dir 不得覆盖同 md_path 的 --audit 行（doc_hash/md_hash 归 --audit 所有）。
+
+    修复前用 INSERT OR REPLACE（md_path 是主键），audit 行被整行换成 doc_hash=NULL、
+    md_hash 丢失，而 audit 清理循环只认 doc_hash IS NOT NULL → 无法自愈。
+    """
+    from mianjing_kb import gate
+    from mianjing_kb.kb import db as kbdb
+    conn = kbdb.connect(tmp_path / "kb.sqlite")
+    md_dir = tmp_path / "md"
+    md_dir.mkdir()
+    write(md_dir / "a.md", "中文内容" * 60)
+    md_path = str(md_dir / "a.md")
+    conn.execute(
+        "INSERT INTO gate_results (md_path, doc_hash, md_hash, visible_chars, cjk_chars, "
+        "cjk_ratio, garbled_ratio, valid_ratio, verdict, checked_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (md_path, "h1", "m" * 16, 10, 10, 1.0, 0.0, 1.0, "pass", "now"))
+    conn.commit()
+
+    gate._write_md_dir_ledger(conn, md_dir)
+    row = conn.execute("SELECT doc_hash, md_hash, verdict FROM gate_results WHERE md_path=?",
+                       (md_path,)).fetchone()
+    conn.close()
+    assert row["doc_hash"] == "h1"            # 修复前被写成 None
+    assert row["md_hash"] == "m" * 16         # 修复前整行替换后丢失
+    assert row["verdict"] == "pass"
+    assert "跳过覆盖" in capsys.readouterr().err
+
+
+def test_md_dir_ledger_still_updates_its_own_rows(tmp_path):
+    """T51 护栏：doc_hash IS NULL 的行仍归 --md-dir，重复扫描必须正常更新而不是跳过。"""
+    from mianjing_kb import gate
+    from mianjing_kb.kb import db as kbdb
+    conn = kbdb.connect(tmp_path / "kb.sqlite")
+    md_dir = tmp_path / "md"
+    md_dir.mkdir()
+    write(md_dir / "a.md", "中文内容" * 60)
+    md_path = str(md_dir / "a.md")
+    conn.execute("INSERT INTO gate_results (md_path, doc_hash, verdict, checked_at) "
+                 "VALUES (?, NULL, 'fail', 'old')", (md_path,))
+    conn.commit()
+
+    gate._write_md_dir_ledger(conn, md_dir)
+    row = conn.execute("SELECT doc_hash, verdict, checked_at FROM gate_results WHERE md_path=?",
+                       (md_path,)).fetchone()
+    conn.close()
+    assert row["doc_hash"] is None
+    assert row["verdict"] != "fail"           # 旧结论被本次扫描刷新
+    assert row["checked_at"] != "old"
+
+
+def _audit_env(tmp_path, monkeypatch, registry, convert_log):
+    """--audit 用的最小环境：registry/convert_log + 空的语料根与题库根。"""
+    from mianjing_kb import gate
+    build, corpus, md_root = tmp_path / "build", tmp_path / "corpus", tmp_path / "md"
+    for d in (build, corpus, md_root):
+        d.mkdir()
+    monkeypatch.setattr(gate.config, "BUILD_DIR", build)
+    monkeypatch.setattr(gate.config, "CORPUS_ROOT", corpus)
+    monkeypatch.setattr(gate.config, "QUESTION_MD_DIR", md_root)
+    (build / "registry.json").write_text(json.dumps(registry, ensure_ascii=False), encoding="utf-8")
+    (build / "convert_log.json").write_text(json.dumps(convert_log, ensure_ascii=False),
+                                            encoding="utf-8")
+    return gate, md_root
+
+
+_HEALTHY = ("# JVM 内存模型\n\n堆、方法区、虚拟机栈、本地方法栈、程序计数器。"
+            "垃圾回收器：Serial、Parallel、CMS、G1、ZGC。G1 把堆划分为 Region，"
+            "按停顿时间目标挑选回收收益最高的 Region，称为优先列表。") * 12
+
+
+def test_strict_fails_when_nothing_was_examined(tmp_path, monkeypatch):
+    """T52：registry 全缺 → rows 为空 → --strict 必须返回 1（旧判据 fail-open 返回 0）。"""
+    gate, _md_root = _audit_env(tmp_path, monkeypatch, [], [{"rel": "src\\foo.pdf", "ok": True}])
+    assert gate.main(["--audit", "--strict", "--no-db", "--out", str(tmp_path / "r.json")]) == 1
+
+
+def test_strict_fails_when_registry_rows_skipped(tmp_path, monkeypatch):
+    """T52：convert_log 有件但 registry 缺行 → skipped_no_registry>0 → --strict 返回 1。"""
+    gate, md_root = _audit_env(
+        tmp_path, monkeypatch,
+        [{"rel": "src\\foo.pdf", "title": "foo.pdf", "category": "题库", "topic": "Java"}],
+        [{"rel": "src\\foo.pdf", "ok": True}, {"rel": "src\\missing.pdf", "ok": True}])
+    write(md_root / "题库" / "Java" / "foo.md", _HEALTHY)
+    assert gate.main(["--audit", "--strict", "--no-db", "--out", str(tmp_path / "r.json")]) == 1
+
+
+def test_strict_passes_when_everything_is_examined(tmp_path, monkeypatch):
+    """T52 护栏：全部被检查、无缺行无对账纠正时 --strict 仍返回 0。"""
+    gate, md_root = _audit_env(
+        tmp_path, monkeypatch,
+        [{"rel": "src\\foo.pdf", "title": "foo.pdf", "category": "题库", "topic": "Java"}],
+        [{"rel": "src\\foo.pdf", "ok": True}])
+    write(md_root / "题库" / "Java" / "foo.md", _HEALTHY)
+    assert gate.main(["--audit", "--strict", "--no-db", "--out", str(tmp_path / "r.json")]) == 0

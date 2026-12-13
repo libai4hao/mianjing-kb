@@ -146,3 +146,72 @@ def test_open_ro_without_strict_env_is_unchanged(tmp_path, monkeypatch):
     conn = D.open_ro(_make_db(tmp_path))
     assert conn.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 0
     conn.close()
+
+
+# ---------- 评审 T55 / T66 回归 ----------
+
+def _ro(db):
+    con = sqlite3.connect(str(db))
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def _diag_env(tmp_path, monkeypatch, products):
+    """最小 cmd_diag 环境：questions/document_products 两表 + 语料根。"""
+    import types
+    corpus = tmp_path / "corpus"
+    (corpus / "20-题库MD").mkdir(parents=True)
+    db = tmp_path / "kb.db"
+    con = sqlite3.connect(str(db))
+    con.executescript("CREATE TABLE questions(doc_hash TEXT, q_text TEXT);"
+                      "CREATE TABLE document_products(doc_hash TEXT, md_rel TEXT);")
+    for dh, rel in products:
+        con.execute("INSERT INTO document_products VALUES(?,?)", (dh, rel))
+    con.commit()
+    con.close()
+    monkeypatch.setattr(D, "open_ro", lambda _kb: _ro(db))
+    args = types.SimpleNamespace(kb=str(db), corpus=str(corpus), out=str(tmp_path / "out"),
+                                 tag="t", docs=None)
+    return corpus, args
+
+
+def test_cmd_diag_decodes_via_textio_and_counts_unresolved(tmp_path, monkeypatch):
+    """T55：BOM/gb18030 件按生产口径解码；解析不到的文档计入 unresolved。
+
+    修复前两处 `read_text(encoding="utf-8", errors="ignore")`：BOM 件首行留 U+FEFF
+    （题号识别错位）、gb18030 件非 ASCII 字节被静默丢弃；缺件静默 continue，分母变小。
+    """
+    import json
+    corpus, args = _diag_env(tmp_path, monkeypatch,
+                             [("h1", "bom.md"), ("h2", "gb.md"), ("h3", "missing.md")])
+    (corpus / "20-题库MD" / "bom.md").write_bytes(
+        b"\xef\xbb\xbf" + "1. 什么是 JVM？\n\n虚拟机。\n".encode("utf-8"))
+    (corpus / "20-题库MD" / "gb.md").write_bytes(
+        "1. 什么是 GC？\n\n垃圾回收。\n".encode("gb18030"))
+    gb_len = len("1. 什么是 GC？\n\n垃圾回收。\n")
+
+    assert D.cmd_diag(args) == 0
+    summary = json.loads((tmp_path / "out" / "summary-t.json").read_text(encoding="utf-8"))
+    assert summary["docs"] == 2 and summary["unresolved"] == 1
+    rows = json.loads((tmp_path / "out" / "docs-t.json").read_text(encoding="utf-8"))
+    by_doc = {r["doc"]: r for r in rows}
+    assert by_doc["bom.md"]["items"] >= 1      # 修复前 BOM 留在正文 → 首题识别错位
+    assert by_doc["gb.md"]["chars"] == gb_len   # 修复前非 ASCII 被静默丢弃（只剩约 10 字符）
+
+
+def test_missed_reads_structured_field_not_note_text(tmp_path, monkeypatch):
+    """T66：missed 指标读 chunk_v2 的结构化字段，改 note 文案不再让它静默变 0。"""
+    import json
+    corpus, args = _diag_env(tmp_path, monkeypatch, [("h1", "a.md")])
+    (corpus / "20-题库MD" / "a.md").write_text("1. 什么是 JVM？\n\n虚拟机。\n", encoding="utf-8")
+
+    def fake_chunk_v2(_text):
+        return {"items": [], "probe": [], "coverage": 1.0,
+                "note": "文案已改（不再含漏题字样）",
+                "missed": 7, "missed_chars": 3,
+                "leftovers": [], "dropped_qnos": []}
+
+    monkeypatch.setattr(D.C, "chunk_v2", fake_chunk_v2)
+    assert D.cmd_diag(args) == 0
+    rows = json.loads((tmp_path / "out" / "docs-t.json").read_text(encoding="utf-8"))
+    assert rows[0]["missed"] == 7               # 修复前从 note 正则回捞 → 0

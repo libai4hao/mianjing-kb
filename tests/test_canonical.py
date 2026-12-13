@@ -651,3 +651,17 @@ def test_write_all_keeps_candidates_on_surviving_old_cluster(mini_db):
                  [], {"O": "M"})
     row = mini_db.execute("SELECT canonical_id FROM merge_candidates WHERE q_key='k1'").fetchone()
     assert row[0] == "O"                               # 旧实现被改写成 M
+
+
+# ---------- 评审 T57 回归 ----------
+
+def test_write_mode_missing_db_does_not_create(tmp_path, capsys):
+    """T57：写模式 --db 指向不存在的库时必须退出 2 且不建空库。
+
+    修复前 create=True 会建空库并跑完迁移，全量重建输出 0 题、退出码 0——
+    "路径写错"伪装成"重建完成"。
+    """
+    missing = tmp_path / "missing-write.sqlite"
+    assert cn.main(["--db", str(missing)]) == 2
+    assert not missing.exists()
+    assert "数据库不存在" in capsys.readouterr().err

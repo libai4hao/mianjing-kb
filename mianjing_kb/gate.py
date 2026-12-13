@@ -652,15 +652,30 @@ def _write_audit_ledger(conn, rows: list[dict]) -> None:
 def _write_md_dir_ledger(conn, md_dir: Path) -> None:
     now = datetime.now().strftime(NOW_FMT)
     current = set()
+    kept_audit: list[str] = []
     for p in sorted(md_dir.rglob("*.md")):
         r = gate_file_ledger(p)
         current.add(path_key(r["md_path"]))
-        conn.execute(
-            "INSERT OR REPLACE INTO gate_results "
+        # 评审 T51：`md_path` 是主键，原来的 INSERT OR REPLACE 会把同路径的 --audit 行整行换掉
+        # （doc_hash/md_hash 归 NULL，而 audit 清理循环只认 doc_hash IS NOT NULL → 无法自愈，
+        # `extract --require-gate` 随之退化成 ungated/stale_pass）。只有 doc_hash IS NULL 的行归
+        # --md-dir 所有；audit 行跳过并告警。
+        cur = conn.execute(
+            "INSERT INTO gate_results "
             "(md_path, doc_hash, visible_chars, cjk_chars, cjk_ratio, garbled_ratio, "
-            "valid_ratio, verdict, checked_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            "valid_ratio, verdict, checked_at) VALUES (?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(md_path) DO UPDATE SET visible_chars=excluded.visible_chars, "
+            "cjk_chars=excluded.cjk_chars, cjk_ratio=excluded.cjk_ratio, "
+            "garbled_ratio=excluded.garbled_ratio, valid_ratio=excluded.valid_ratio, "
+            "verdict=excluded.verdict, checked_at=excluded.checked_at "
+            "WHERE gate_results.doc_hash IS NULL",
             (r["md_path"], None, r["visible_chars"], r["cjk_chars"], r["cjk_ratio"],
              r["garbled_ratio"], r["valid_ratio"], r["verdict"], now))
+        if cur.rowcount == 0:
+            kept_audit.append(r["md_path"])
+    if kept_audit:
+        print(f"[warn] md-dir 台账：{len(kept_audit)} 行已有 --audit 结论（doc_hash 归 --audit 所有），"
+              f"跳过覆盖：{kept_audit[0]}", file=sys.stderr)
     prefix = str(md_dir) + os.sep
     # R6-14：目录名里的 `_`/`%` 必须先转义——否则清理 a_b 的旧台账会顺手删掉 aXb 的行
     like = (prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")) + "%"
@@ -686,7 +701,8 @@ def main(argv=None) -> int:
                     help="哨兵回归集：13 单件 + 2 重复对判定不退化校验（读生产语料，不写报告）")
     ap.add_argument("--top", type=int, default=15, help="打印最差的 N 个")
     ap.add_argument("--strict", action="store_true",
-                    help="严格退出码：真覆盖>0 或异常率>--max-abnormal 时返回 1")
+                    help="严格退出码：真覆盖>0、异常率>--max-abnormal、rows 为空、"
+                         "registry 缺行或身份对账纠正时返回 1（评审 T52）")
     ap.add_argument("--max-abnormal", type=float, default=0.10,
                     help="--strict 下的异常率上限（默认 0.10）")
     args = ap.parse_args(argv)
@@ -749,9 +765,15 @@ def main(argv=None) -> int:
     if args.strict:
         abnormal = report["summary"].get("abnormal_rate", 0.0)
         real = report["summary"].get("real_collisions", 0)
-        if real > 0 or abnormal > args.max_abnormal:
-            print(f"[strict] 失败：real_collisions={real} abnormal_rate={abnormal:.4f} "
-                  f"（上限 {args.max_abnormal:.2f}）", file=sys.stderr)
+        skipped_reg = report["summary"].get("skipped_no_registry", 0)
+        mismatch = report["summary"].get("identity_mismatch", 0)
+        # 评审 T52：rows 为空 / registry 缺行 / 身份对账纠正 时，异常率与真覆盖都是 0，
+        # 旧判据会 fail-open 返回 0——"什么都没检查"不能算门禁通过（哨兵通道本就有 checked==0 防护）。
+        if (not report["rows"] or skipped_reg or mismatch
+                or real > 0 or abnormal > args.max_abnormal):
+            print(f"[strict] 失败：rows={len(report['rows'])} skipped_no_registry={skipped_reg} "
+                  f"identity_mismatch={mismatch} real_collisions={real} "
+                  f"abnormal_rate={abnormal:.4f}（上限 {args.max_abnormal:.2f}）", file=sys.stderr)
             return 1
     return 0
 

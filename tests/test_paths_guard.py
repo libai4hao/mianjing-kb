@@ -73,3 +73,16 @@ def test_mdmap_ignores_md_reached_through_link(tmp_path, monkeypatch):
     finally:
         _drop_dir_link(link)
         conn.close()
+
+
+# ---------- 评审 T76 回归 ----------
+
+def test_safe_join_rejects_relative_root():
+    """T76：未设 KB_CORPUS_ROOT 时 config 保留占位默认（相对路径），resolve 会落到 cwd 并通过
+    containment 检查——写盘入口于是把脏产物写进仓库。根必须是绝对路径。"""
+    from mianjing_kb.kb import paths
+
+    with pytest.raises(paths.UnsafePath):
+        paths.safe_join("<CORPUS_ROOT>", "a.md")
+    with pytest.raises(paths.UnsafePath):
+        paths.safe_join("relative/root", "a.md")
