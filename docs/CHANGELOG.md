@@ -6,6 +6,19 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-14（评审台账第三批：补回归用例 + T60 部分落地）
+
+- **补专用回归用例 8 条**：T58（写动作持锁时拒跑）、T59（merge_ocr 跳过空/低 CJK 文本）、
+  T62（源件缺失用统计侧字面量 + 越界护栏）、T63（构建异常也要关连接）、T73（verify_report 走原子写）、
+  T74（回滚保留已恢复的 pending 候选）、T77（proc 二次超时补 wait 且返回确定退出码）；
+  新建 `tests/test_reconvert.py` / `tests/test_proc.py` / `tests/test_manifests.py`。
+  全部在回退到 b9082ae 源码的副本上验证失败。
+- **T60 部分落地**：`privacy_scan` 的 `secret` 规则补齐 GitHub PAT / Slack / Google API key / 私钥块；
+  豁免行计数进 `stats` 与 `--json`（`allow_lines`）。豁免**范围**是否收窄到 tests/ 与 docs/ 待拍板
+  （会改 README 口径并与既有 `test_allow_marker_skips_line` 冲突）。
+- **验证**：全量 `pytest tests` 1609 passed / 6 skipped / 6 xfailed；ruff 干净；
+  `privacy_scan` 363 个文件 0 命中（豁免行 42）。
+
 ## 2026-12-14（评审台账第二批落地：T51–T78 共 27 条）
 
 - **门禁口径**：T51 `--md-dir` 改 upsert（`ON CONFLICT … WHERE gate_results.doc_hash IS NULL`），

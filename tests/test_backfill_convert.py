@@ -86,3 +86,50 @@ def test_merge_ocr_skips_existing_metachar_stem_md(benv, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert (orig / "疑难[高频].md").read_text(encoding="utf-8") == "正式题库原文，不得被覆盖"
     assert '"new_md": 0' in out
+
+
+# ---------- 评审 T58 / T59 回归 ----------
+
+def test_write_actions_refuse_when_kb_lock_held(tmp_path, monkeypatch, capsys):
+    """T58：--convert/--rehash/--merge-ocr 必须持 kb 写锁；别人持锁时拒跑。
+
+    修复前全链路不持锁，与持锁的 reconvert 抢同一 MD_ROOT 与 CONVERT_LOG 断点文件。
+    """
+    from mianjing_kb import backfill_convert as bc
+    from mianjing_kb.kb import wlock
+
+    build = tmp_path / "build"
+    build.mkdir()
+    monkeypatch.setattr(bc.config, "BUILD_DIR", build)
+    monkeypatch.setattr(bc.config, "DB_PATH", build / "kb.sqlite")
+    called = []
+    monkeypatch.setattr(bc, "convert", lambda *a, **k: called.append("convert"))
+
+    with wlock.write_lock("kb", tool="intake", build_dir=build):
+        assert bc.main(["--convert"]) == 2
+    assert called == []                      # 修复前直接开跑
+    assert "ABORT" in capsys.readouterr().err
+
+
+def test_merge_ocr_skips_empty_and_low_cjk_text(tmp_path, monkeypatch):
+    """T59：空/低 CJK 的 OCR 文本不得落 md。
+
+    修复前只看文件名存在就落盘：空文本写成 md 后，下一轮 build_plan 判 has_md=True
+    永久跳过，缺口被静默固化成"已覆盖"，G1/G2 再也看不到。
+    """
+    from mianjing_kb import backfill_convert as bc
+
+    build = tmp_path / "build"
+    ocr_root = build / "ocr_text"
+    ocr_root.mkdir(parents=True)
+    (ocr_root / "a.pdf.txt").write_text("", encoding="utf-8")                    # 空
+    (ocr_root / "b.pdf.txt").write_text("==== page 1 ====", encoding="utf-8")   # 低 CJK
+    md_root = tmp_path / "20-题库MD"
+    md_root.mkdir()
+    monkeypatch.setattr(bc, "BUILD", build)
+    monkeypatch.setattr(bc, "MD_ROOT", md_root)
+    monkeypatch.setattr(bc, "CORPUS", tmp_path / "corpus")
+    monkeypatch.setattr(bc, "PLAN_FILE", build / "backfill_plan.json")
+
+    bc.merge_ocr()
+    assert list(md_root.rglob("*.md")) == []   # 修复前会落出两份 md

@@ -143,3 +143,28 @@ def test_staged_text_survives_invalid_utf8_blob(monkeypatch):
     text = ps._staged_text("x.py")
     assert text and "sk-" in text and "\ufffd" in text
     assert [h["rule"] for h in ps.scan(["x.py"], staged=True)] == ["secret"]
+
+
+# ---------- 评审 T60 回归（部分落地） ----------
+
+def test_new_secret_shapes_are_flagged(tmp_path, monkeypatch):
+    """T60：GitHub PAT / Slack / Google API key / 私钥块原先漏检，补齐后必须命中。"""
+    lines = [
+        'GH = "ghp_' + "a" * 30 + '"',        # privacy-scan: allow 合成测试数据
+        'SLACK = "xoxb-1234567890-abcdef"',   # privacy-scan: allow 合成测试数据
+        'GKEY = "AIza' + "b" * 35 + '"',      # privacy-scan: allow 合成测试数据
+        "-----BEGIN RSA PRIVATE KEY-----",    # privacy-scan: allow 合成测试数据
+    ]
+    hits = _hits(tmp_path, monkeypatch, "f.py", chr(10).join(lines))
+    assert [h["rule"] for h in hits] == ["secret"] * 4
+
+
+def test_allow_lines_are_counted(tmp_path, monkeypatch):
+    """T60：豁免行计数进 stats（--json / CI 可断言），不再"无审计痕迹"。"""
+    p = tmp_path / "g.py"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text('phone = "13812345678"  # privacy-scan: allow 合成' + chr(10), encoding="utf-8")
+    monkeypatch.setattr(ps, "REPO", tmp_path)
+    stats: dict = {}
+    assert ps.scan(["g.py"], stats=stats) == []
+    assert stats.get("allow_lines") == 1

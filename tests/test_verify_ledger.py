@@ -843,3 +843,26 @@ def test_g6_fails_when_vocab_unavailable(mini_env, monkeypatch):
     g = vl.g6_label(kb)
     assert g["state"] == "FAIL"
     assert any(f.get("kind") == "vocab_unavailable" for f in g["fails"])
+
+
+# ---------- 评审 T73 回归 ----------
+
+def test_write_report_uses_atomic_write(tmp_path, monkeypatch):
+    """T73：verify_report.json/.md 必须走原子写——写到一半被杀会留下截断 JSON，
+    status 与消费方读到直接 JSONDecodeError，门禁结论变成"读不出来"。"""
+    from mianjing_kb import verify_ledger as vl
+
+    calls = []
+    real = vl.atomic.atomic_write_text
+
+    def spy(path, text, encoding="utf-8"):
+        calls.append(str(path))
+        return real(path, text, encoding)
+
+    monkeypatch.setattr(vl.atomic, "atomic_write_text", spy)
+    gates = [{"id": "G1", "name": "源-库全覆盖", "level": "硬", "state": "PASS",
+              "fails": [], "detail": {}, "sql": ""}]
+    js, md = vl.write_report(tmp_path, gates, 0.1)
+    assert len(calls) == 2                              # 修复前为 0（直接 write_text）
+    assert any(c.endswith("verify_report.json") for c in calls)
+    assert js.exists() and md.exists()

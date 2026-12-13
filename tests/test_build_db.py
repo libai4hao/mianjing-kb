@@ -387,3 +387,26 @@ def test_build_skips_retired_owned_orphan_md(tmp_path, monkeypatch):
     assert "题库/superseded.md" not in rels          # 退役源产物：排除
     assert "题库/independent.md" in rels             # 真孤儿：保留
     assert info["doc_contents_skipped_retired"] == 1
+
+
+# ---------- 评审 T63 回归 ----------
+
+def test_build_closes_connections_on_exception(tmp_path, monkeypatch):
+    """T63：构建中途异常也要关 out/src 连接——否则影子库句柄被占，Windows 下
+    refresh 的 _cleanup(shadow) 删不掉影子库，输出 leftover_locked 误导排查。"""
+    from mianjing_kb import build_db as bdb
+    from mianjing_kb.kb import config, db as kbdb
+
+    kb = tmp_path / "kb.sqlite"
+    conn = kbdb.connect(kb)
+    conn.execute("DROP TABLE source_documents")        # 让构建中途抛异常
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(config, "DB_PATH", kb)
+    monkeypatch.setattr(config, "CORPUS_ROOT", tmp_path / "corpus")
+    (tmp_path / "corpus" / "20-题库MD").mkdir(parents=True)
+    out_db = tmp_path / "out.db"
+
+    with pytest.raises(Exception):
+        bdb.build(out_db=out_db)
+    out_db.unlink()                                     # 修复前句柄未关，Windows 下删除失败

@@ -58,8 +58,13 @@ RULES = [
     # 必须带 share 段才命中：源码里的转义路径（"...\\tools\\..."）、LaTeX（\\min\\right）
     # 都是"双反斜杠+段"形态，靠 share 段把它们与真 UNC 区分开；主机名限 ASCII 防 CJK 相对路径误报。
     ("unc_path", re.compile(r"(?<![A-Za-z0-9_.])\\\\[A-Za-z0-9][A-Za-z0-9_.-]*\\[A-Za-z0-9$]")),
-    ("secret", re.compile(r"(?:sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|api[_-]?key\s*[=:]\s*"
-                          r"[\"'][^\"'\s]{12,}[\"'])", re.IGNORECASE)),
+    ("secret", re.compile(
+        r"(?:sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}"
+        # 评审 T60：补齐常见凭据形态（GitHub PAT / Slack / Google API key / 私钥块）——
+        # 原规则只认 sk-/AKIA/api_key，真实泄漏会漏检。
+        r"|ghp_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[baprs]-[\w-]{10,}"
+        r"|AIza[0-9A-Za-z_-]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+        r"|api[_-]?key\s*[=:]\s*[\"'][^\"'\s]{12,}[\"'])", re.IGNORECASE)),
 ]
 BLOCKED_FILES = {"meta/skip_log.json"}
 # 自身含有规则字面量（正则与说明里必然出现本机路径样式），扫描时跳过自己，避免自我误报
@@ -162,6 +167,11 @@ def scan(files: list[str], *, staged: bool = False, stats: dict | None = None) -
                 continue
         for lineno, line in enumerate(text.splitlines(), 1):
             if "privacy-scan: allow" in line:      # 合成测试数据可显式豁免（逐行标注，不整文件放行）
+                # 评审 T60：豁免行计数进 stats，供 --json / CI 断言（"加一行注释就让门禁变绿"
+                # 至少要留下可审计的计数）。豁免**范围**是否收窄到 tests/ 与 docs/ 仍待拍板
+                # （会改 README 口径，并与既有 test_allow_marker_skips_line 冲突）。
+                if stats is not None:
+                    stats["allow_lines"] = stats.get("allow_lines", 0) + 1
                 continue
             for rule, rx in RULES:
                 m = rx.search(line)
@@ -189,10 +199,12 @@ def main(argv=None) -> int:
     hits = scan(files, staged=args.staged, stats=(stats := {}))
     skipped = stats.get("skipped") or []
     if args.json:
-        print(json.dumps({"scanned": len(files), "hits": hits, "skipped": skipped},
+        print(json.dumps({"scanned": len(files), "hits": hits, "skipped": skipped,
+                          "allow_lines": stats.get("allow_lines", 0)},
                          ensure_ascii=False, indent=1))
     else:
-        print(f"[scan] {len(files)} 个文件（跳过 {len(skipped)}），命中 {len(hits)} 处")
+        print(f"[scan] {len(files)} 个文件（跳过 {len(skipped)}），命中 {len(hits)} 处，"
+              f"豁免行 {stats.get('allow_lines', 0)}")
         for s in skipped:
             print(f"  [skip] {s['file']}  {s['why']}")
         for h in hits:
