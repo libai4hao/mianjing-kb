@@ -1298,14 +1298,20 @@ def _match_question(line: str) -> Optional[Tuple[Optional[int], str, str]]:
     # ≥3 段，两级形态落到下面的 RE_DECIMAL 被当小数吞掉——`## 3、Redis` 后的
     # `3.1…3.6` 于是整节并进父题答案（生产实测：十几个真问题只切出 1 题）。
     # 收口取最保守的三条同时成立：点后 1~3 位 + 点后紧跟空白（`3.14`/`3.5万` 都不算）
-    # + 正文带问号收尾或标题语义；版本号（`JDK 1.8.0`）由 L5 的守卫排除。
+    # + 正文带问号收尾或标题语义。
+    # 评审 T49（H1，2026-12-14）收窄：小数 + 量词/单位（`1.5 倍扩容的原理`）是数量不是题号——
+    # 原实现会返回题号 1、题干只剩「倍扩容的原理」（丢前缀 + 凭空造题）。命中 `_DECIMAL_UNIT_HEAD`
+    # 即交回下面的 RE_DEC_UNIT / RE_DECIMAL，恢复 L3 之前的"小数不成题"。同时删掉
+    # `not _is_version_number(line, hm2.start(2))`：它在本分支永远为 False（`hm2` 要求数字在行首，
+    # 数字前只可能是空白/`#`/上一段数字，而 `_VERSION_CTX` 要求版本关键字紧贴数字），留着只会误导。
     hm2 = re.match(r'^\s*(?:#{1,6}\s+)?(\d{1,3})\.(\d{1,3})\s+(\S.*)$', line)
-    if hm2 and not _is_version_number(line, hm2.start(2)):
+    if hm2:
         body = hm2.group(3).strip()
         # 粘连行（`3.4 分页机制…! 面试官：分页和分段…？`）交给下面的面试官剥离分支，
         # 否则真问题会带着"面试官："前缀成题。
         glued_iv = re.search(r'(?:⾯试官|面试官|追问|继续问|接着问)\s*[：:]', body)
         if (len(body) >= 4 and not _is_codeish(body) and not glued_iv
+                and not _DECIMAL_UNIT_HEAD.match(body)
                 and (re.search(r'[?？]\s*$', body) or _is_question_heading(body))):
             return int(hm2.group(1)), body, "题号"
     # `6.32位系统上有什么细微差别？`：6. 后接两位以上数字 + 量词，是题号而不是小数
@@ -1358,6 +1364,14 @@ _VERSION_CTX = re.compile(
 def _is_version_number(text: str, start: int) -> bool:
     """`text[start:]` 起头的三段数字是不是版本号（L5）。"""
     return bool(_VERSION_CTX.search(text[max(0, start - 12):start]))
+
+
+# 评审 T49（H1，2026-12-14）：L3 两级层级题号的"小数 + 量词"排除表。
+# `N.M` 后面紧跟量词/单位时，`N.M` 是数量而不是题号（`1.5 倍扩容的原理` / `1.5 万级并发…`）。
+# 单位表刻意只收"几乎不会作为题干首词"的量词；个/位/条/种/次/期/元/秒/线程/端口 这类既能计量
+# 又能起词的字不收，否则会误伤 L3 修回来的真题（`3.1 线程安全怎么保证？`、`3.1 秒杀怎么设计？`）。
+# 残留（有意不改）：`3.14 什么是圆周率？` 这类"小数 + 疑问词"仍按 L3 当题号——属本轮收窄范围之外。
+_DECIMAL_UNIT_HEAD = re.compile(r'^(?:倍|万|亿|千|百|兆|毫秒|分钟|小时|公里|米|克|斤|吨|折)')
 # #83：单行行内题号候选上限——超过即整行不做行内拆分（病态密度行按整行处理，
 # 避免每个匹配 O(L) 前后缀切片的二次方复制；正常文档一行不会有上百个题号）。
 INLINE_MATCH_CAP = 64

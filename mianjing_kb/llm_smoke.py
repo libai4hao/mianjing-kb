@@ -26,6 +26,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "mianjing_kb"))
+from mianjing_kb import llm_client  # noqa: E402
 from mianjing_kb.kb import config  # noqa: E402
 from mianjing_kb.search import rag_contexts, _con  # noqa: E402
 
@@ -80,13 +81,20 @@ def chat(model: str, prompt: str, timeout: float = 300.0,
     但 `/no_think` 只对 Qwen3 有效：qwen3.5 不认这个标记（2026-12-12 实测：思考链照跑，
     T1 平均 42 s，结构化输出率掉到 0.75）。这类模型要发 `reasoning_effort="none"`
     （本文件走 /v1 兼容端点，原生 `think` 字段在这里会被忽略）。缺省按 LLM_THINK 环境变量。
+
+    评审 T50（H4，2026-12-14）：原先用裸 `urllib.request.urlopen`——默认 opener 带
+    ProxyHandler，本机/注册表配了代理且 `no_proxy` 未含 localhost 时，题库原文（题干 + 答案 +
+    top3 上下文）会整包发给代理；且无脱敏、无响应体上限。现与 `llm_client` 同口径：回环端点走
+    `_OPENER_NOPROXY`、发送前 `redact`、响应体 `_read_capped`。
+    注意：脱敏会遮罩本机路径/联系方式/姓名地址标签，冒烟输入与修复前不再逐字节相同
+    （grounded 率等指标可能有轻微变化）。
     """
     t = think
     if t is None:
-        from mianjing_kb.llm_client import ollama_think
-        t = ollama_think()
+        t = llm_client.ollama_think()
+    safe_prompt, _ = llm_client.redact(prompt)
     body_obj = {"model": model,
-                "messages": [{"role": "user", "content": prompt + "\n/no_think"}],
+                "messages": [{"role": "user", "content": safe_prompt + "\n/no_think"}],
                 "stream": False, "temperature": 0.2}
     if t is False:
         body_obj["reasoning_effort"] = "none"
@@ -94,8 +102,8 @@ def chat(model: str, prompt: str, timeout: float = 300.0,
     req = urllib.request.Request(ENDPOINT, data=body,
                                  headers={"Content-Type": "application/json"})
     t0 = time.perf_counter()
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    with llm_client._OPENER_NOPROXY.open(req, timeout=timeout) as resp:
+        data = json.loads(llm_client._read_capped(resp).decode("utf-8"))
     latency = time.perf_counter() - t0
     text = data["choices"][0]["message"]["content"]
     return _strip_think(text), latency

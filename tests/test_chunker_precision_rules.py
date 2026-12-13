@@ -189,3 +189,36 @@ def test_label_heading_before_independent_question_is_not_promoted():
         "指查询一个不存在的数据。\n"
     )
     assert _stems(md) == ["什么是缓存穿透？"]
+
+
+# ---- L3 两级层级题号收窄：小数 + 量词不成题（评审 T49 / H1） ----
+
+def test_decimal_with_unit_is_not_a_question_number():
+    """`1.5 倍扩容的原理` 修复前会被当成题号 1、题干只剩「倍扩容的原理」（丢前缀 + 凭空造题）。"""
+    for line in ("1.5 倍扩容的原理", "2.5 倍扩容的原理", "1.5 万级并发怎么优化？",
+                 "3.14 倍频是什么意思？"):
+        assert chunker._match_question(line) is None, line
+
+
+def test_decimal_line_stays_in_answer_without_losing_text():
+    md = (
+        "1. 什么是缓存穿透？\n\n"
+        "布隆过滤器。\n\n"
+        "2.5 倍扩容的原理\n\n"
+        "哈希槽迁移。\n"
+    )
+    items = _items(md)
+    assert len(items) == 1                       # 修复前会多切出第 2 题「倍扩容的原理」
+    assert "2.5 倍扩容的原理" in items[0][1]      # 文本不丢，仍留在答案里
+
+
+def test_two_level_hierarchical_number_still_works():
+    """收窄不得误伤 L3 修回来的真题：量词表只收"不会当题干首词"的单位。"""
+    assert chunker._match_question("3.1 用过哪些数据类型？") == (3, "用过哪些数据类型？", "题号")
+    assert chunker._match_question("3.1 线程安全怎么保证？") == (3, "线程安全怎么保证？", "题号")
+    assert chunker._match_question("3.1 秒杀怎么设计？") == (3, "秒杀怎么设计？", "题号")
+
+
+def test_version_number_line_still_not_a_question():
+    """删掉死守卫后版本号行为不变（`hm2` 要求数字在行首，版本号行本来就进不来）。"""
+    assert chunker._match_question("JDK 1.8.0 有什么新特性？") is None
