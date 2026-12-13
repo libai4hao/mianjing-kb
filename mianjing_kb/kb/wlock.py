@@ -38,7 +38,12 @@ class LockHeld(RuntimeError):
 
 
 def lock_dir(build_dir: Path | str | None = None) -> Path:
-    d = Path(build_dir or config.BUILD_DIR) / LOCK_DIR_NAME
+    root = Path(build_dir or config.BUILD_DIR)
+    # 评审 T88：锁目录必须来自绝对路径——未设环境变量时 config 留着相对占位，
+    # mkdir 会在 cwd 建出占位目录（Windows 撞非法字符报晦涩错误）。与 T76 同口径 fail-fast。
+    if not root.is_absolute():
+        raise ValueError(f"锁目录必须来自绝对路径（疑似未设环境变量）：{root}")
+    d = root / LOCK_DIR_NAME
     d.mkdir(parents=True, exist_ok=True)
     return d
 

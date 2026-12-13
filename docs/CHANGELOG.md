@@ -6,6 +6,26 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-14（评审第八批：T81–T89 修复复核修正）
+
+- **T81（部分）**`backfill_convert.merge_ocr`：跳过原因分 6 桶入 JSON（`has_md/empty/lowcjk/
+  no_sidecar/incomplete/ambiguous`）；"已有 md"检查提到读正文/哈希之前；`CORPUS`/`MD_ROOT`
+  不是绝对路径时 `ABORT` 并退出 2（原实现会把错配置降级成"源件缺失"）。缺侧车仍 fail-closed，口径待拍板。
+- **T82** `kb.labelspec`：整值浮点放行（`3.0`→`3`），非整值/`nan`/`inf`/`bool` 仍拒。
+  **口径变更**：T68 的"浮点一律拒"收窄为"非整值拒"，原用例已改写。
+- **T83** `batch_label._propagate_by_hash`：fill 模式 `label_facts.topic` 只补空/"其他"，
+  `overwrite=True` 才覆盖（原实现与 docstring 相反，会污染跨重切存活的事实源）。
+- **T84** `probe_provider`：200 + 非 JSON 归一为 `(0, {"error"})`；错误体 `_read_capped` 封顶；
+  新增 `_scrub_hard`（`scrub_secret` + 本次 key）；`parse_json_loose` 忽略未成对 `}`
+  （该函数是 `llm_client`/`chat_json` 的唯一实现，连带修到打标解析）。
+- **T86** `pick_targets`：跳过明细有界（`SKIPPED_JSONL_MAX=2000`），计数完整
+  （`skipped_code`、`skipped_code_rows_truncated`），`label_skipped_code.jsonl` 只落样本。
+- **T87** `gate.main`：`gate_report.json` 改原子写（`merge_ocr`/`status` 的消费方不再读到半截 JSON）。
+- **T88（窄）** `wlock.lock_dir` 拒非绝对 build_dir；锁名统一仍待做。
+- **T89** `chunk_diag.iter_docs`：`unresolved` 计数进 `stats`，recall / regress-diff / ablate 三处输出。
+- **验证**：`ruff` 全绿；`pytest --ignore=tests/integration` 全绿；`doc_audit`、`privacy_scan` 通过。
+  用例新增/改写 11 条，见台账《本批落地》。
+
 ## 2026-12-14（修复复核：T51–T78 复核 + 新登记 T81–T90）
 
 - **复核结论**：`06ee5e9..59eb678` 这批 25 条已修项改法与被修缺陷一一对应；`ruff` 全绿、

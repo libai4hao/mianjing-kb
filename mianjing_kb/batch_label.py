@@ -120,6 +120,7 @@ _FALLBACK_TOKENS = (700, 200)
 
 
 MAX_LLM_ATTEMPTS = 3        # 失败题重试上限（0 = 不限，兼容旧行为）
+SKIPPED_JSONL_MAX = 2000    # 评审 T86：单轮 label_skipped_code.jsonl 写入上限（防无界膨胀）
 
 
 def record_attempt(conn, qid: int, phase: str, err: str = "") -> None:
@@ -193,6 +194,7 @@ def pick_targets(conn, limit: int = 0, qids: list[int] | None = None,
         sql += " LIMIT ?"
     cursor = conn.execute(sql, (limit,)) if limit and not skip_code else conn.execute(sql)
     rows, skipped = [], []
+    skipped_n = 0            # 评审 T86：跳过行只留样本，计数照旧完整（内存/落盘有界，统计不缩水）
     while True:
         batch = cursor.fetchmany(500)
         if not batch:
@@ -209,16 +211,23 @@ def pick_targets(conn, limit: int = 0, qids: list[int] | None = None,
                 hold_reason = code_reason or ";".join(sorted(manual_review_flags(flags)))
                 if is_code_fragment(q_text) or hold_reason:
                     if stats is not None:
-                        skipped.append({"qid": row["qid"], "q_text": q_text,
-                                        "hold_reason": hold_reason or "legacy_code_fragment"})
+                        skipped_n += 1
+                        # 评审 T86：明细只留前 SKIPPED_JSONL_MAX 条（其余只计数）——原实现把整表
+                        # 跳过行堆在内存里，再全量追加进 label_skipped_code.jsonl。
+                        if len(skipped) < SKIPPED_JSONL_MAX:
+                            skipped.append({"qid": row["qid"], "q_text": q_text,
+                                            "hold_reason": hold_reason or "legacy_code_fragment"})
                     continue
             if not limit or len(rows) < limit:
                 rows.append(row)
+        # 扫到候选不足才会走完整表：`--skip-code` 下不能把 LIMIT 下推给 SQL（跳过行不算候选），
+        # 评审 T86 保留这个语义（统计要完整），把风险收敛到"跳过明细有界"。
         if limit and len(rows) >= limit and (not skip_code or stats is None):
             break
     if skip_code and stats is not None:
-        stats["skipped_code"] = len(skipped)
+        stats["skipped_code"] = skipped_n
         stats["skipped_code_rows"] = skipped
+        stats["skipped_code_rows_truncated"] = max(0, skipped_n - len(skipped))
     return rows
 
 
@@ -612,6 +621,8 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
     if not dry_run:
         failed_path.parent.mkdir(parents=True, exist_ok=True)
     if skipped_rows and not dry_run:
+        # 评审 T86：明细在上游（pick_targets）已按 SKIPPED_JSONL_MAX 截断，这里直接写样本；
+        # 完整计数走 stats["skipped_code"]（原实现全量追加，jsonl 会随轮次无界膨胀）。
         with skipped_path.open("a", encoding="utf-8") as fh:
             for r in skipped_rows:
                 preview, _ = redact(r["q_text"] or "")
@@ -1545,8 +1556,14 @@ def _propagate_by_hash(conn, hashes, *, overwrite: bool = False) -> dict:
         if changed_this_hash:
             # label_facts 是"跨重切存活"的打标事实源，必须跟着 topic/tags 一起走，
             # 否则重修/重切后挂回来的还是传播前的旧标签（docs/51 §5）。
-            fields = ["topic=?"]
-            vals: list = [top]
+            # 评审 T83：topic 与 questions 同口径——fill 模式只补空/"其他"，不覆盖已有且不同的值
+            # （docstring 承诺"不动已有且不同的 topic"，原实现无条件写 top）。
+            if overwrite:
+                fields = ["topic=?"]
+                vals: list = [top]
+            else:
+                fields = ["topic=CASE WHEN topic IS NULL OR topic='' OR topic=? THEN ? ELSE topic END"]
+                vals = [OTHER_TOPIC, top]
             if src is not None:
                 if src_tags:
                     fields.append("tags=COALESCE(tags, ?)")

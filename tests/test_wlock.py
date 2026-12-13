@@ -92,3 +92,14 @@ def test_wait_then_timeout_raises(tmp_path):
             with wlock.write_lock("kb", tool="b", build_dir=tmp_path, wait_sec=0.2):
                 pass
         assert time.monotonic() - started >= 0.15
+
+
+def test_lock_dir_rejects_relative_build_dir(tmp_path):
+    """T88：锁目录必须来自绝对路径。
+
+    修复前 `Path(build_dir or config.BUILD_DIR) / "locks"` 直接 mkdir：未设环境变量时
+    config.BUILD_DIR 是相对占位，会在 cwd 建出占位目录（Windows 还会撞非法字符报晦涩错误）。
+    """
+    with pytest.raises(ValueError, match="绝对路径"):
+        wlock.lock_dir("21-面经数据库/build")
+    assert wlock.lock_dir(tmp_path / "build").is_absolute()

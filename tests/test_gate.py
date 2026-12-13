@@ -476,3 +476,28 @@ def test_strict_passes_when_everything_is_examined(tmp_path, monkeypatch):
         [{"rel": "src\\foo.pdf", "ok": True}])
     write(md_root / "题库" / "Java" / "foo.md", _HEALTHY)
     assert gate.main(["--audit", "--strict", "--no-db", "--out", str(tmp_path / "r.json")]) == 0
+
+
+def test_gate_report_written_atomically(tmp_path, monkeypatch):
+    """T87：gate_report.json 必须原子写（T73 同类未覆盖）。
+
+    消费者 merge_ocr（按 gate_report 判"已有结论"）与 status 都会读它；半截 JSON 会让
+    补录把 md 当"没有结论"重做，或让 status 抛 JSONDecodeError。
+    """
+    from mianjing_kb import gate
+
+    calls = []
+    real = gate.atomic.atomic_write_text
+
+    def spy(path, text, encoding="utf-8"):
+        calls.append(str(path))
+        return real(path, text, encoding)
+
+    monkeypatch.setattr(gate.atomic, "atomic_write_text", spy)
+    md = tmp_path / "md"
+    md.mkdir()
+    write(md / "a.md", "# 标题\n\n" + "中文正文内容" * 120 + "\n")
+    out = tmp_path / "gate_report.json"
+    assert main(["--md-dir", str(md), "--out", str(out), "--no-db"]) == 0
+    assert str(out) in calls                       # 修复前直接 write_text，calls 为空
+    assert json.loads(out.read_text(encoding="utf-8"))["rows"]

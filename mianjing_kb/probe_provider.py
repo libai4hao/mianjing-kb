@@ -100,6 +100,11 @@ def parse_json_loose(text: str) -> dict | None:
                 start = i
             depth += 1
         elif ch == "}":
+            # 评审 T84：前导多余 `}` 会让 depth 变负且回不来，整段扫描失效（后续 `{` 只能把 depth
+            # 归零、永远开不了新捕获）。未成对出现的 `}` 直接忽略。注意本实现是 llm_client 引用的
+            # 唯一一份（`llm_client.py:47`），修这里等于同时修 `chat_json` 的宽松解析。
+            if depth == 0:
+                continue
             depth -= 1
             if depth == 0 and start >= 0:
                 try:
@@ -130,6 +135,15 @@ def scrub(text: str, key: str) -> str:
     return str(text or "")
 
 
+def _scrub_hard(text: str, key: str) -> str:
+    """评审 T84：先走 llm_client 的通用脱敏（`sk-…`/`Bearer …` 等），再抹掉本次探针的 key。
+
+    探针打的是任意 provider，错误体形态不可控；只做 `str.replace(key)` 比正式链路弱一档。
+    """
+    from mianjing_kb import llm_client
+    return scrub(llm_client.scrub_secret(str(text or "")), key)
+
+
 # ---------------- 网络层（单测里被 monkeypatch 掉） ----------------
 def post(url: str, payload: dict | None, key: str, timeout: float = 30.0) -> tuple[int, dict]:
     # 复用 llm_client 的加固出口：禁自动跟随 3xx（重定向=换出口，key 会被带过去）、
@@ -143,17 +157,26 @@ def post(url: str, payload: dict | None, key: str, timeout: float = 30.0) -> tup
     try:
         with llm_client._OPENER.open(req, timeout=timeout) as resp:
             body = llm_client._read_capped(resp).decode("utf-8", "replace")
-            return getattr(resp, "status", None) or resp.getcode(), json.loads(body or "{}")
+            try:
+                return getattr(resp, "status", None) or resp.getcode(), json.loads(body or "{}")
+            except ValueError as ex:
+                # 评审 T84：200 + 非 JSON（网关/代理返回 HTML）——ValueError 不在下面两个 except 里，
+                # 原先会穿透成 traceback（与 T54 在 llm_client._post 修的是同一类）。
+                return 0, {"error": _scrub_hard(f"响应体不是 JSON（{type(ex).__name__}）", key)}
     except urllib.error.HTTPError as e:
-        # 错误体先脱敏再解析，避免 key/cookie 这类回显被原样打印到终端
-        body = scrub(e.read().decode("utf-8", "replace"), key)
+        # 错误体先封顶读取再双重脱敏，避免 key / cookie 回显与超长 body 直接进终端
+        try:
+            body = llm_client._read_capped(e).decode("utf-8", "replace")
+        except OSError as ex:
+            return e.code, {"error": _scrub_hard(f"错误体读取失败：{ex}", key)}
+        body = _scrub_hard(body, key)
         try:
             parsed = json.loads(body)
         except json.JSONDecodeError:
             parsed = {"raw": body}
         return e.code, parsed
     except (urllib.error.URLError, TimeoutError, OSError) as e:
-        return 0, {"error": scrub(f"{type(e).__name__}: {e}", key)}
+        return 0, {"error": _scrub_hard(f"{type(e).__name__}: {e}", key)}
 
 
 def _content(resp: dict) -> str:

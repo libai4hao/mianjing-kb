@@ -59,14 +59,14 @@ def _args(tmp_path):
 def test_regress_diff_nonzero_on_lost_question(tmp_path, monkeypatch, capsys):
     """基线有而当前没有的题 = 丢题，必须退出码 1（否则脚本/CI 拿不到失败信号）。"""
     monkeypatch.setattr(D, "load_baseline_chunker", lambda a: _LosesQuestion)
-    monkeypatch.setattr(D, "iter_docs", lambda a: [("h1", "a.md", MD, [])])
+    monkeypatch.setattr(D, "iter_docs", lambda a, stats=None: [("h1", "a.md", MD, [])])
     assert D.cmd_regress_diff(_args(tmp_path)) == 1
     assert '"lost": 1' in capsys.readouterr().out
 
 
 def test_regress_diff_zero_when_identical(tmp_path, monkeypatch):
     monkeypatch.setattr(D, "load_baseline_chunker", lambda a: _SameAsCurrent)
-    monkeypatch.setattr(D, "iter_docs", lambda a: [("h1", "a.md", MD, [])])
+    monkeypatch.setattr(D, "iter_docs", lambda a, stats=None: [("h1", "a.md", MD, [])])
     assert D.cmd_regress_diff(_args(tmp_path)) == 0
 
 
@@ -91,7 +91,7 @@ def test_ablate_covers_stage2_rules():
 
 def test_ablate_restores_every_saved_attribute(tmp_path, monkeypatch):
     """消融是"临时替换成永不命中"：跑完必须还原，否则后续诊断会被污染。"""
-    monkeypatch.setattr(D, "iter_docs", lambda a: [("h1", "a.md", MD, [])])
+    monkeypatch.setattr(D, "iter_docs", lambda a, stats=None: [("h1", "a.md", MD, [])])
     before = {k: getattr(D.C, k) for k in D._SAVED}
     assert D.cmd_ablate(_ablate_args(tmp_path)) == 0
     for k, v in before.items():
@@ -243,3 +243,26 @@ def test_cmd_diag_reports_suspect_numbered(tmp_path, monkeypatch):
     rows = json.loads((tmp_path / "out" / "docs-t.json").read_text(encoding="utf-8"))
     assert summary["suspect_numbered"] == 1
     assert rows[0]["suspect_numbered"][0]["why"].startswith("T80")
+
+
+def test_iter_docs_counts_unresolved(monkeypatch, tmp_path):
+    """T89：`resolve_md` 失败必须计入 `stats["unresolved"]`，不能静默缩小 docs 分母。
+
+    T55 只修了 `cmd_diag`；`iter_docs`（recall / regress-diff / ablate 三个命令）仍在静默 continue。
+    """
+    class _Conn:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(D, "load_production",
+                        lambda conn: ({}, [("h1", "a.md"), ("h2", "gone.md")]))
+    monkeypatch.setattr(D, "open_ro", lambda p: _Conn())
+    monkeypatch.setattr(D, "resolve_md",
+                        lambda corpus, rel: (tmp_path / "a.md") if rel == "a.md" else None)
+    (tmp_path / "a.md").write_text("# 标题\n\n正文", encoding="utf-8")
+
+    args = type("A", (), {"kb": tmp_path / "kb.sqlite", "docs": None, "corpus": tmp_path})()
+    stats: dict = {}
+    docs = list(D.iter_docs(args, stats))
+    assert [rel for _dh, rel, _t, _pk in docs] == ["a.md"]
+    assert stats["unresolved"] == 1

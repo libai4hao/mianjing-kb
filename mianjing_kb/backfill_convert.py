@@ -293,15 +293,26 @@ def write_ocr_list() -> None:
     print(json.dumps({"ocr_list": str(OCR_LIST_FILE), "count": len(ocr)}, ensure_ascii=False))
 
 
-def merge_ocr() -> None:
+def merge_ocr() -> dict | None:
     """把 build/ocr_text/<rel>.txt 落成 20-题库MD/<category>/<topic>/<stem>.md（无 md 的件）。
 
     K13 修正（2026-11-17）：同名不同件（多份「投资分析.docx」分属百度/美团/迅雷）原按
     "同 stem 存在即跳过"会被误吞，改为 backfill 落盘同款 __<hash8> 后缀口径：
     hash 取 plan 条目 doc_hash[:8]，无 plan 时算源文件 sha256[:8]；以本 rel 自己的
     hash 后缀 md 是否已存在判幂等。
+
+    返回 None 表示前置条件不成立（根不是绝对路径），调用方应退出 2。
     """
     import hashlib as _h
+    # 评审 T81：根必须是绝对路径。未设环境变量时 config 留着相对占位，safe_join 会把它落到 cwd、
+    # 而下面那条 `except UnsafePath: src_pdf=None` 又会把"根没配"降级成"源件缺失"——
+    # 等于完整性校验在错配置下整体失效（docs/67 §2 R1）。
+    for env_name, root in (("KB_CORPUS_ROOT", Path(CORPUS)), ("20-题库MD", Path(MD_ROOT))):
+        if not root.is_absolute():
+            print(json.dumps({"verdict": "ABORT", "why": f"{env_name} 根不是绝对路径：{root}",
+                              "note": "merge_ocr 需要绝对语料根；先设 KB_CORPUS_ROOT 等环境变量"},
+                             ensure_ascii=False, indent=1), file=sys.stderr)
+            return None
     plan = {p["rel"]: p for p in json.loads(PLAN_FILE.read_text(encoding="utf-8"))["plan"]} \
         if PLAN_FILE.exists() else {}
     # 审核修复（2026-11-17）：源 rel 已有 md（backfill ok / gate_report 落盘行）→ 跳过，
@@ -319,17 +330,28 @@ def merge_ocr() -> None:
             if m and Path(m).exists():
                 rel_to_md[r["rel"].replace("\\", "/")] = Path(m)   # gate 行 rel 是反斜杠，统一 posix
     ocr_root = BUILD / "ocr_text"
-    made, skipped = 0, 0
+    made = 0
+    # 评审 T81：跳过原因分桶。原实现把"已有 md / 空文本 / 完整性未过 / 同名冲突"共用一个
+    # skipped，输出 {"new_md","skipped"} 无法解释"缺口在哪一类"——而这正是 T59 要解决的问题。
+    skip = dict.fromkeys(("has_md", "empty", "lowcjk", "no_sidecar", "incomplete",
+                          "ambiguous"), 0)
     for txt in sorted(ocr_root.rglob("*.txt")):
         rel = txt.relative_to(ocr_root).as_posix()
         src_rel = rel[:-4] if rel.endswith(".txt") else rel   # 去掉 ".pdf.txt" 里的 .txt
         stem = Path(src_rel).stem
+        # 已有 md 的件最先出局（评审 T81：原顺序要先读正文、再开 PDF + 两次 sha256 才判跳过）
+        if src_rel in rel_to_md and Path(rel_to_md[src_rel]).exists():
+            skip["has_md"] += 1
+            continue
         # 评审 T59：落 md 前必须过非空/CJK/完整性校验（与 ocr_merge / convert_one 同口径）——
         # 空 OCR 文本被写成 md 后，下一轮 build_plan 判 has_md=True 永久跳过，缺口被静默固化成
         # "已覆盖"，G1/G2 再也看不到；转换主路有 CJK 门禁，这条旁路原先没有。
         body = txt.read_text(encoding="utf-8", errors="replace")
-        if not body.strip() or textmetrics.cjk_ratio(body) < 0.05:
-            skipped += 1
+        if not body.strip():
+            skip["empty"] += 1
+            continue
+        if textmetrics.cjk_ratio(body) < 0.05:
+            skip["lowcjk"] += 1
             continue
         try:
             src_pdf = paths.safe_join(CORPUS, src_rel, must_exist=True)
@@ -337,13 +359,15 @@ def merge_ocr() -> None:
         except paths.UnsafePath:
             src_pdf = None                      # 源件已删/越界：无法核完整性，按原口径继续
         if src_pdf is not None:
-            from mianjing_kb.ocr_pages import is_complete_text
-            if not is_complete_text(src_rel, src_pdf, ocr_root):
-                skipped += 1
+            from mianjing_kb.ocr_pages import is_complete_text, text_meta_path_for
+            # 评审 T81：缺侧车（历史 OCR 件 / 未传 source_pdf 的调用）与"侧车说未完成"分开计——
+            # 两者处置口径可以不同，混在一个 skipped 里就再也分不出来（docs/67 §3 T81）。
+            if not text_meta_path_for(src_rel, ocr_root).is_file():
+                skip["no_sidecar"] += 1
                 continue
-        if src_rel in rel_to_md and Path(rel_to_md[src_rel]).exists():
-            skipped += 1
-            continue
+            if not is_complete_text(src_rel, src_pdf, ocr_root):
+                skip["incomplete"] += 1
+                continue
         p = plan.get(src_rel) or plan.get(rel)
         raw_hash = str((p or {}).get("doc_hash") or "")
         suffix = raw_hash[:8] if re.fullmatch(r"[0-9a-fA-F]{8,}", raw_hash) else ""
@@ -362,17 +386,17 @@ def merge_ocr() -> None:
             target = base_target.with_name(f"{base_target.stem}__{suffix}.md")
             target = paths.safe_join(MD_ROOT, target.relative_to(MD_ROOT))
             if target.exists():
-                skipped += 1
+                skip["has_md"] += 1
                 continue
         else:
             # 无法归属（plan 无条目且源件已删）：同 stem 任何 md 已存在就不能区分，跳过
             # R6-35：stem 含 glob 元字符（[ ] ?）时模式失真，用 escape 后再判存在
             if any(MD_ROOT.rglob(glob.escape(stem) + "*.md")):
-                skipped += 1
+                skip["ambiguous"] += 1
                 continue
             safe_stem = re.sub(r'[\\/:*?"<>|\r\n\t]', "_", stem).strip(" .")[:80]
             if not safe_stem:
-                skipped += 1
+                skip["ambiguous"] += 1
                 continue
             target = paths.safe_join(MD_ROOT, Path("题库") / "综合" / f"{safe_stem}.md")
         from mianjing_kb.kb.atomic import atomic_write_text
@@ -380,7 +404,10 @@ def merge_ocr() -> None:
         atomic_write_text(target, body, encoding="utf-8")
         made += 1
         print(f"[merge] {src_rel[:70]} -> {target.relative_to(MD_ROOT).as_posix()}")
-    print(json.dumps({"new_md": made, "skipped": skipped}, ensure_ascii=False))
+    skipped = sum(skip.values())
+    print(json.dumps({"new_md": made, "skipped": skipped, "skip_by_reason": skip},
+                     ensure_ascii=False))
+    return {"new_md": made, "skipped": skipped, "skip_by_reason": skip}
 
 
 def main(argv=None) -> int:
@@ -403,6 +430,7 @@ def main(argv=None) -> int:
     # 必须与 reconvert / ocr_merge / intake 同口径持 kb 写锁（只读 --plan/--ocr-list 留锁外）；
     # 否则与持锁的 reconvert 抢同一目录、断点文件互相覆盖丢进度。
     if args.convert or args.rehash or args.merge_ocr:
+        abort = False
         try:
             with wlock.write_lock("kb", tool="backfill_convert",
                                   build_dir=Path(config.DB_PATH).parent):
@@ -410,12 +438,15 @@ def main(argv=None) -> int:
                     convert(args.limit, args.only_pdf)
                 if args.rehash:
                     rehash_existing()
-                if args.merge_ocr:
-                    merge_ocr()
+                # 评审 T81：merge_ocr 前置条件不成立（根不是绝对路径）时返回 None → 退出 2
+                if args.merge_ocr and merge_ocr() is None:
+                    abort = True
         except wlock.LockHeld as ex:
             print(json.dumps({"verdict": "ABORT", "why": str(ex),
                               "note": "另一个写库工具在跑；等它结束再重试"},
                              ensure_ascii=False, indent=2), file=sys.stderr)
+            return 2
+        if abort:
             return 2
     if not any(vars(args).values()):
         ap.print_help()

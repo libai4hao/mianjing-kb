@@ -202,12 +202,19 @@ def validate_label(obj: dict, vocab: tuple[str, ...] = (), q_text: str = "", *,
     raw_diff = obj.get("difficulty")
     # 评审 T68：bool 是 int 的子类（int(True)==1）、浮点会被静默截断（3.9→3）——两种都是
     # "看起来合规"的错标签，不会进 pending。数字字符串仍放行（手动 CSV 回灌口径）。
-    if isinstance(raw_diff, (bool, float)):
+    # 评审 T82：整值浮点（`3.0`）与 `3` 语义相同，一律拒会把有效标签推进 failed 队列并重复计费，
+    # 只在 `is_integer()` 为假时拒（`3.9`/`nan`/`inf` 仍拒）。
+    if isinstance(raw_diff, bool):
         raise ValueError(f"difficulty 非法: {raw_diff!r}（允许 {lo}-{hi} 整数）")
-    try:
+    if isinstance(raw_diff, float):
+        if not raw_diff.is_integer():
+            raise ValueError(f"difficulty 非法: {raw_diff!r}（允许 {lo}-{hi} 整数）")
         diff = int(raw_diff)
-    except (TypeError, ValueError):
-        raise ValueError(f"difficulty 非法: {raw_diff!r}（允许 {lo}-{hi} 整数）")
+    else:
+        try:
+            diff = int(raw_diff)
+        except (TypeError, ValueError):
+            raise ValueError(f"difficulty 非法: {raw_diff!r}（允许 {lo}-{hi} 整数）")
     if not lo <= diff <= hi:
         raise ValueError(f"difficulty 越界: {diff}（允许 {lo}-{hi}）")
     out["difficulty"] = diff

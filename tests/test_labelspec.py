@@ -100,10 +100,19 @@ def test_dump_multi_roundtrip():
     assert ls.dump_multi([]) is None and ls.dump_multi(None) is None
 
 
-def test_validate_rejects_bool_and_float_difficulty():
-    """评审 T68：bool 是 int 的子类（int(True)==1）、浮点会被静默截断（3.9→3）——
-    两种都是"看起来合规"的错标签，不会进 pending。数字字符串仍放行（手动 CSV 回灌口径）。"""
-    for bad in (True, False, 3.9, 1.0):
+def test_validate_rejects_bool_and_nonintegral_float_difficulty():
+    """评审 T68 + T82：bool 是 int 子类（int(True)==1）、非整值浮点会被静默截断（3.9→3）——
+    两种都是"看起来合规"的错标签。**整值浮点 `3.0` 与 `3` 语义相同，必须放行**
+    （T82：一律拒会把有效标签推进 failed 队列并重复计费）。数字字符串仍放行（CSV 回灌口径）。"""
+    for bad in (True, False, 3.9, 0.5, float("nan")):
         with pytest.raises(ValueError, match="difficulty"):
             ls.validate_label({"topic": "JVM", "qtype": "八股", "difficulty": bad})
+    assert ls.validate_label({"topic": "JVM", "qtype": "八股", "difficulty": 3.0})["difficulty"] == 3
     assert ls.validate_label({"topic": "JVM", "qtype": "八股", "difficulty": "3"})["difficulty"] == 3
+
+def test_validate_accepts_integral_float_but_not_nan_inf():
+    """评审 T82：JSON 里 `3.0` ≡ `3`；`nan`/`inf` 既不整值也不越界，必须拒。"""
+    assert ls.validate_label({"topic": "JVM", "qtype": "八股", "difficulty": 4.0})["difficulty"] == 4
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="difficulty"):
+            ls.validate_label({"topic": "JVM", "qtype": "八股", "difficulty": bad})

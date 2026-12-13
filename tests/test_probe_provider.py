@@ -247,3 +247,74 @@ def test_post_uses_hardened_opener(monkeypatch):
     assert captured["hdr"] == "Bearer sk-secret-9"
     assert _json.loads(captured["body"])["q"] == "hello"
 
+
+
+# ---------- 评审 T84 回归 ----------
+
+def test_parse_json_tolerates_leading_stray_brace():
+    """T84：前导多余 `}` 会让 depth 变负、整段扫描失效（后续 `{` 只能把 depth 归零）。
+
+    本实现是 llm_client 引用的唯一一份（`llm_client.py:47`），修这里同时修 `chat_json`。
+    """
+    assert pp.parse_json_loose('} {"a": 1}') == {"a": 1}
+    assert pp.parse_json_loose('}} 前言 {"a": {"b": 2}} 尾巴') == {"a": {"b": 2}}
+    assert pp.parse_json_loose('} 没有对象') is None
+
+
+def test_post_non_json_body_normalized_to_network_error(monkeypatch):
+    """T84：200 + 非 JSON（网关返回 HTML）必须归一为 (0, {"error"})，不能抛 ValueError 穿透。
+
+    T54 只在 `llm_client._post` 修了这一类，probe 的副本没跟上。
+    """
+    import io
+
+    from mianjing_kb import llm_client
+
+    class FakeResp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n=-1):
+            if not hasattr(self, "_s"):
+                self._s = io.BytesIO(b"<html>bad gateway sk-abc123</html>")
+            return self._s.read(n)
+
+    monkeypatch.setattr(llm_client._OPENER, "open", lambda req, timeout=None, **kw: FakeResp())
+    st, resp = pp.post("https://api.example.com", {"a": 1}, "sk-abc123")
+    assert st == 0
+    assert "不是 JSON" in resp["error"]
+    assert "sk-abc123" not in resp["error"]        # 本次 key 必须被抹掉
+
+
+def test_post_error_body_capped_and_double_scrubbed(monkeypatch):
+    """T84：错误体也要封顶读取 + 双重脱敏（通用 sk-/Bearer 规则 + 本次 key）。"""
+    import io
+    import json
+    import urllib.error
+
+    from mianjing_kb import llm_client
+
+    def raise_http(body: bytes):
+        def fake_open(req, timeout=None, **kw):
+            raise urllib.error.HTTPError(req.full_url, 401, "unauthorized", {},
+                                        io.BytesIO(body))
+        monkeypatch.setattr(llm_client._OPENER, "open", fake_open)
+
+    # 1) 正常长度的错误体：本次 key 与通用 sk- 规则都必须抹掉
+    raise_http('{"error": "Bearer sk-leaked-token 无效"}'.encode("utf-8"))
+    st, resp = pp.post("https://api.example.com", {"a": 1}, "sk-leaked-token")
+    assert st == 401
+    dumped = json.dumps(resp, ensure_ascii=False)
+    assert "sk-leaked-token" not in dumped
+    assert "***" in dumped or "[LLM_KEY]" in dumped   # 通用规则生效（具体占位符由 llm_client 决定）
+
+    # 2) 超长错误体：封顶读取，不把整个 body 读进内存（原先 e.read() 无上限）
+    raise_http(b"y" * (llm_client.MAX_RESPONSE_BYTES + 1024))
+    st, resp = pp.post("https://api.example.com", {"a": 1}, "k")
+    assert st == 401
+    assert "上限" in resp["error"]

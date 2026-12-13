@@ -1692,3 +1692,71 @@ def test_golden_load_rejects_out_of_vocab_topic_gold(mini_db, tmp_path):
     out = bl.golden_load(mini_db, p)
     assert not out["ok"] and any("topic_gold" in e or "词表" in e for e in out["errors"])
     assert mini_db.execute("SELECT COUNT(*) FROM golden_labels").fetchone()[0] == 0
+
+# ---------- 评审 T83 / T86 回归 ----------
+
+def _ins_q(conn, qid, q_text, topic="", a_text="答案", h="h" * 16, seq=None):
+    conn.execute(
+        "INSERT INTO questions (qid, doc_hash, seq, q_text, a_text, span_start, span_end, "
+        "qtype, conf, q_norm, q_norm_hash, simhash, extracted_at, topic) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (qid, "d" * 16, seq or qid, q_text, a_text, 0, len(q_text),
+         "八股", "high", q_text, h, 0, "2026-12-14T00:00:00", topic))
+
+
+def test_propagate_fill_keeps_facts_topic(empty_kb_db):
+    """T83：fill 模式不得把 label_facts.topic 改写成多数值。
+
+    docstring 承诺"不动已有且不同的 topic"，原实现 `fields=["topic=?"]` 无守卫——
+    只要本轮有任何一列被填，facts 的 topic 就被多数值覆盖，跨重切存活的事实源反而
+    比 questions 更容易被污染。修复前本用例会把 MySQL 改成 JVM。
+    """
+    from mianjing_kb import batch_label as bl
+
+    conn, _p = empty_kb_db
+    h = "h" * 16
+    _ins_q(conn, 1, "什么是 JVM 的类加载？", topic="JVM")
+    _ins_q(conn, 2, "什么是 JVM 的类加载？", topic="JVM")
+    _ins_q(conn, 3, "什么是 JVM 的类加载？", topic="")        # 唯一被 fill 的拷贝
+    conn.execute("INSERT INTO label_facts (q_norm_hash, topic, tags, merged_at) VALUES (?,?,?,?)",
+                 (h, "MySQL", '["索引"]', "2026-12-14T00:00:00"))
+    conn.commit()
+
+    res = bl._propagate_by_hash(conn, [h], overwrite=False)
+    assert res["topic_filled"] == 1
+    facts = conn.execute("SELECT topic FROM label_facts WHERE q_norm_hash=?", (h,)).fetchone()[0]
+    assert facts == "MySQL"                                   # 修复前被改成 JVM
+
+    # overwrite=True 才是"按多数值覆盖"
+    conn.execute("UPDATE questions SET topic='Redis' WHERE qid=2")
+    conn.commit()
+    bl._propagate_by_hash(conn, [h], overwrite=True)
+    facts = conn.execute("SELECT topic FROM label_facts WHERE q_norm_hash=?", (h,)).fetchone()[0]
+    assert facts == "JVM"
+
+
+def test_pick_targets_bounds_skipped_rows_but_keeps_full_count(empty_kb_db, monkeypatch):
+    """T86：跳过明细有界，计数不缩水。
+
+    `--skip-code` 时 SQL 不能下推 LIMIT（跳过行不算候选），扫描本身是找候选的代价；
+    真正的风险是"整表跳过行全堆在内存、再全量追加进 label_skipped_code.jsonl"。
+    修复前 `skipped_code_rows` 有 2,501 条，修复后只留前 SKIPPED_JSONL_MAX 条。
+    """
+    from mianjing_kb import batch_label as bl
+
+    conn, _p = empty_kb_db
+    for qid in range(1, 2501):
+        _ins_q(conn, qid, f"CODE {qid}", topic="")
+    _ins_q(conn, 2501, "什么是 JVM 的类加载？", topic="")
+    monkeypatch.setattr(bl, "is_code_fragment", lambda t: t.startswith("CODE"))
+    monkeypatch.setattr(bl, "code_fragment_reason", lambda t: "代码行" if t.startswith("CODE") else None)
+    monkeypatch.setattr(bl, "deterministic_quality_flags", lambda q, a: set())
+    monkeypatch.setattr(bl, "manual_review_flags", lambda flags: list(flags))
+    conn.commit()
+
+    stats: dict = {}
+    rows = bl.pick_targets(conn, limit=1, skip_code=True, stats=stats)
+    assert [r["qid"] for r in rows] == [2501]
+    assert stats["skipped_code"] == 2500                                   # 计数完整
+    assert len(stats["skipped_code_rows"]) == bl.SKIPPED_JSONL_MAX          # 明细有界
+    assert stats["skipped_code_rows_truncated"] == 2500 - bl.SKIPPED_JSONL_MAX

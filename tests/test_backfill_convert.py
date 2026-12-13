@@ -133,3 +133,59 @@ def test_merge_ocr_skips_empty_and_low_cjk_text(tmp_path, monkeypatch):
 
     bc.merge_ocr()
     assert list(md_root.rglob("*.md")) == []   # 修复前会落出两份 md
+
+# ---------- 评审 T81 回归 ----------
+
+def test_merge_ocr_reports_skip_by_reason(tmp_path, monkeypatch, capsys):
+    """T81：跳过原因必须分桶（缺侧车 / 空 / 低 CJK / 已有 md）。
+
+    修复前 `{"new_md","skipped"}` 分不清"缺侧车"与"已有 md"：历史 OCR 文本缺
+    `.txt.meta.json` 时会被永久静默跳过，而 merge_ocr 是它们唯一的补录通道。
+    """
+    from mianjing_kb import backfill_convert as bc
+
+    build = tmp_path / "build"
+    ocr_root = build / "ocr_text"
+    ocr_root.mkdir(parents=True)
+    corpus = tmp_path / "corpus"
+    (corpus / "02-Java").mkdir(parents=True)
+    (corpus / "02-Java" / "甲.pdf").write_bytes(b"%PDF-1.4 fake")
+    (ocr_root / "02-Java").mkdir()
+    (ocr_root / "02-Java" / "甲.pdf.txt").write_text("甲" * 40, encoding="utf-8")   # 有正文、无侧车
+    (ocr_root / "b.pdf.txt").write_text("", encoding="utf-8")                      # 空
+    (ocr_root / "c.pdf.txt").write_text("==== page 1 ====", encoding="utf-8")      # 低 CJK
+    md_root = tmp_path / "20-题库MD"
+    md_root.mkdir()
+    monkeypatch.setattr(bc, "BUILD", build)
+    monkeypatch.setattr(bc, "MD_ROOT", md_root)
+    monkeypatch.setattr(bc, "CORPUS", corpus)
+    monkeypatch.setattr(bc, "PLAN_FILE", build / "backfill_plan.json")
+
+    res = bc.merge_ocr()
+    assert res["new_md"] == 0
+    assert res["skip_by_reason"]["no_sidecar"] == 1
+    assert res["skip_by_reason"]["empty"] == 1
+    assert res["skip_by_reason"]["lowcjk"] == 1
+    assert "no_sidecar" in capsys.readouterr().out
+    assert list(md_root.rglob("*.md")) == []
+
+
+def test_merge_ocr_aborts_on_relative_root(tmp_path, monkeypatch, capsys):
+    """T81：根不是绝对路径必须 fail-fast（退出 2）。
+
+    修复前 `safe_join` 会落到 cwd，而"源件缺失"又走 `except UnsafePath` 降级，
+    等于完整性校验在错配置下整体失效，还会把脏产物写进 cwd。
+    """
+    from mianjing_kb import backfill_convert as bc
+
+    build = tmp_path / "build"
+    (build / "ocr_text").mkdir(parents=True)
+    monkeypatch.setattr(bc, "BUILD", build)
+    monkeypatch.setattr(bc, "MD_ROOT", Path("20-题库MD"))          # 相对根
+    monkeypatch.setattr(bc, "CORPUS", tmp_path / "corpus")
+    monkeypatch.setattr(bc.config, "DB_PATH", build / "kb.sqlite")
+    monkeypatch.setattr(bc.config, "BUILD_DIR", build)
+
+    assert bc.merge_ocr() is None
+    assert bc.main(["--merge-ocr"]) == 2
+    assert "ABORT" in capsys.readouterr().err

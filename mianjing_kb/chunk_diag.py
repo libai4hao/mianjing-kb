@@ -283,8 +283,12 @@ def load_baseline_chunker(args):
     return mod
 
 
-def iter_docs(args):
-    """按 `--docs`（doc_hash 清单）或全库产出 (doc_hash, md_rel, 文本, 生产题键)。"""
+def iter_docs(args, stats: dict | None = None):
+    """按 `--docs`（doc_hash 清单）或全库产出 (doc_hash, md_rel, 文本, 生产题键)。
+
+    评审 T89：`resolve_md` 返回 None（缺件/越界/链接逃逸）时会计进 `stats["unresolved"]`，
+    不再静默缩小 docs 分母——T55 只修了 `cmd_diag`，这里是另一半。
+    """
     conn = open_ro(args.kb)
     prod, docs = load_production(conn)
     conn.close()
@@ -295,6 +299,8 @@ def iter_docs(args):
     for dh, rel in docs:
         p = resolve_md(corpus, rel)
         if p is None:
+            if stats is not None:
+                stats["unresolved"] = stats.get("unresolved", 0) + 1
             continue
         yield dh, rel, textio.read_text(p), prod.get(dh, [])
 
@@ -315,7 +321,8 @@ def cmd_recall(args):
         raise SystemExit("[fatal] recall 需要 --baseline-rev 或 --baseline-file")
     lost, found = [], []
     tot = Counter()
-    for dh, rel, text, pk in iter_docs(args):
+    stats: dict = {}
+    for dh, rel, text, pk in iter_docs(args, stats):
         pkeys = set(pk)
         omap = {norm_key(it["q"]): it["q"] for it in base.chunk_v2(text)["items"]}
         nmap = {norm_key(it["q"]): it["q"] for it in C.chunk_v2(text)["items"]}
@@ -336,7 +343,8 @@ def cmd_recall(args):
     lines += [f"- [{rel[:40]}] {q[:100]}".replace("\n", " ") for rel, q in found[:args.limit]]
     out_file(args.out, "recall-diff.md").write_text("\n".join(lines), encoding="utf-8")
     print(json.dumps({"lost_new": len(lost), "found_new": len(found),
-                      "lost_base": tot["lost_base"], "lost_cur": tot["lost_cur"]}, ensure_ascii=False))
+                      "lost_base": tot["lost_base"], "lost_cur": tot["lost_cur"],
+                      "unresolved": stats.get("unresolved", 0)}, ensure_ascii=False))
     return 0
 
 
@@ -346,7 +354,8 @@ def cmd_regress_diff(args):
         raise SystemExit("[fatal] regress-diff 需要 --baseline-rev 或 --baseline-file")
     lost = gained = weak_new = 0
     lines = []
-    for dh, rel, text, _pk in iter_docs(args):
+    stats: dict = {}
+    for dh, rel, text, _pk in iter_docs(args, stats):
         a = {norm_key(it["q"]): it for it in base.chunk_v2(text)["items"]}
         b = {norm_key(it["q"]): it for it in C.chunk_v2(text)["items"]}
         rem = [(dh, a[k]) for k in a if k not in b]
@@ -362,7 +371,8 @@ def cmd_regress_diff(args):
     lines.append("")
     lines.append(f"合计 丢 {lost} 增 {gained} 新增弱题 {weak_new}")
     out_file(args.out, "regress-diff.txt").write_text("\n".join(lines), encoding="utf-8")
-    print(json.dumps({"lost": lost, "gained": gained, "weak_new": weak_new}, ensure_ascii=False))
+    print(json.dumps({"lost": lost, "gained": gained, "weak_new": weak_new,
+                      "unresolved": stats.get("unresolved", 0)}, ensure_ascii=False))
     # 丢题或新增弱题都是回归：必须非零退出，否则脚本/CI 拿不到失败信号。
     return 1 if (lost or weak_new) else 0
 
@@ -404,7 +414,8 @@ def _restore(orig):
 
 def cmd_ablate(args):
     orig = {k: getattr(C, k) for k in _SAVED}
-    docs = [(rel, text) for _dh, rel, text, _pk in iter_docs(args)]
+    stats: dict = {}
+    docs = [(rel, text) for _dh, rel, text, _pk in iter_docs(args, stats)]
     rules = args.rules.split(",") if args.rules else list(RULES)
     unknown = [r for r in rules if r not in RULES]
     if unknown:
@@ -434,7 +445,8 @@ def cmd_ablate(args):
         _restore(orig)
     out = out_file(args.out, "ablation.md")
     out.write_text("\n".join(lines), encoding="utf-8")
-    print(json.dumps({"rules": rules, "docs": len(docs), "written": str(out)}, ensure_ascii=False))
+    print(json.dumps({"rules": rules, "docs": len(docs), "written": str(out),
+                      "unresolved": stats.get("unresolved", 0)}, ensure_ascii=False))
     return 0
 
 

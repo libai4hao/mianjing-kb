@@ -50,7 +50,7 @@ from pathlib import Path
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mianjing_kb.kb import config, db, hashing, paths, textio, textmetrics, wlock  # noqa: E402
+from mianjing_kb.kb import atomic, config, db, hashing, paths, textio, textmetrics, wlock  # noqa: E402
 
 NOW_FMT = "%Y-%m-%dT%H:%M:%S"
 
@@ -728,8 +728,9 @@ def main(argv=None) -> int:
     out_path = (Path(args.out) if args.out
                 else (Path(config.BUILD_DIR) / "gate_report.json" if args.audit else None))
     if out_path is not None:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+        # 评审 T87：报告必须原子写——半截 JSON 会让 merge_ocr（按 gate_report 判"已有结论"）
+        # 与 status 读到 JSONDecodeError，把"有结论"退化成"读不出来"。
+        atomic.atomic_write_text(out_path, json.dumps(report, ensure_ascii=False, indent=1))
 
     if not args.no_db:
         db_path = Path(args.db)
