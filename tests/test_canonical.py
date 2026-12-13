@@ -326,6 +326,76 @@ def test_incremental_candidate_keeps_approved_and_apply_consumes(mini_db, capsys
                            (qkey,)).fetchone()[0] == 1
 
 
+def test_reject_after_merge_is_refused(mini_db, capsys):
+    """评审 H2：已 merged 的候选被 --reject 驳回，必须拒绝而不是只改台账。
+
+    修复前 review_candidates 的 UPDATE 不带状态守卫：status 变 rejected，但变体早已挂到
+    目标簇、canonical_dependents 与 witness/topic 都是误并后的值，且没有任何路径会把它们
+    迁回原簇（apply_candidates 只消费 approved）——台账与事实永久不一致。
+    """
+    cn.main([])
+    capsys.readouterr()
+    jvm_id = mini_db.execute(
+        "SELECT canonical_id FROM canonical_questions WHERE title_norm=?", (N_JVM,)).fetchone()[0]
+    qkey = "h9:candidate"
+    _add_source_and_question(mini_db, "h9", 1, "jvm内存模型", qkey)
+    mini_db.execute(
+        "INSERT INTO merge_candidates(q_key,canonical_id,similarity,status,created_at,updated_at) "
+        "VALUES(?,?,?, 'approved', 'now', 'now')",
+        (qkey, jvm_id, 0.667))
+    mini_db.commit()
+    assert cn.main(["--apply-candidates"]) == 0
+    capsys.readouterr()
+    assert mini_db.execute("SELECT status FROM merge_candidates WHERE q_key=?",
+                           (qkey,)).fetchone()[0] == "merged"
+
+    assert cn.main(["--reject", qkey]) == 0
+    out = json.loads(capsys.readouterr().out)["rejected"]
+    assert out["updated"] == 0
+    assert out["rows"][0]["updated"] is False
+    assert "merged" in out["rows"][0]["why"]
+    # 台账与事实必须仍然一致：候选保持 merged，变体仍挂在目标簇
+    assert mini_db.execute("SELECT status FROM merge_candidates WHERE q_key=?",
+                           (qkey,)).fetchone()[0] == "merged"
+    assert mini_db.execute("SELECT canonical_id FROM question_variants WHERE q_key=?",
+                           (qkey,)).fetchone()[0] == jvm_id
+
+
+def test_review_candidates_still_switches_unmerged_states(mini_db, capsys):
+    """评审 H2 护栏：未 merged 的候选（pending/approved/rejected）之间仍可自由改状态，
+    不存在的 q_key 给出原因而不是静默 updated=0。"""
+    cn.main([])
+    capsys.readouterr()
+    jvm_id = mini_db.execute(
+        "SELECT canonical_id FROM canonical_questions WHERE title_norm=?", (N_JVM,)).fetchone()[0]
+    qkey = "h9:candidate"
+    _add_source_and_question(mini_db, "h9", 1, "jvm内存模型", qkey)
+    mini_db.execute(
+        "INSERT INTO merge_candidates(q_key,canonical_id,similarity,status,created_at,updated_at) "
+        "VALUES(?,?,?, 'pending', 'now', 'now')",
+        (qkey, jvm_id, 0.667))
+    mini_db.commit()
+
+    def status():
+        return mini_db.execute("SELECT status FROM merge_candidates WHERE q_key=?",
+                               (qkey,)).fetchone()[0]
+
+    assert cn.main(["--approve", qkey]) == 0
+    assert json.loads(capsys.readouterr().out)["approved"]["updated"] == 1
+    assert status() == "approved"
+    assert cn.main(["--reject", qkey]) == 0            # 未 apply 前反悔：正常复核
+    assert json.loads(capsys.readouterr().out)["rejected"]["updated"] == 1
+    assert status() == "rejected"
+    assert cn.main(["--approve", qkey]) == 0           # rejected → approved 仍允许
+    capsys.readouterr()
+    assert status() == "approved"
+
+    assert cn.main(["--reject", "no:such-qkey"]) == 0
+    out = json.loads(capsys.readouterr().out)["rejected"]
+    assert out["updated"] == 0
+    assert out["rows"][0]["why"] == "候选不存在"
+
+
 def test_incremental_replaces_variant_when_qkey_changes(mini_db, capsys):
     cn.main([])
     capsys.readouterr()

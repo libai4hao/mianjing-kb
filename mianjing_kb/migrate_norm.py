@@ -177,26 +177,28 @@ def _apply(conn: sqlite3.Connection, plan: dict) -> None:
             )
 
         # 标签表：重写主键，同时保留原有 topic/qtype/difficulty/tags/置信度字段。
+        # 列清单按库里的实际列动态取（017 加过 normalizer_version/q_norm_sample，
+        # 024 加过 orphaned_at）：硬编码列会把后加的列静默写成 NULL——024 的 orphaned_at
+        # 是"孤儿事实何时失效"的唯一溯源，整表重写一次就全丢了，且不报错、不进报告。
         conn.execute("DELETE FROM label_facts")
+        table_cols = [r[1] for r in conn.execute("PRAGMA table_info(label_facts)").fetchall()]
         for r in plan["labels"]:
+            cols = [c for c in table_cols if c in r]
+            if "q_norm_hash" not in cols:
+                raise RuntimeError("label_facts 缺少 q_norm_hash 列，无法迁移")
+            vals = []
+            for c in cols:
+                if c == "q_norm_hash":
+                    vals.append(r.get("_new_q_norm_hash") or r.get("q_norm_hash"))
+                elif c == "source":
+                    vals.append(r.get("source") or "model")
+                else:
+                    vals.append(r.get(c))
+            # 列名来自 PRAGMA table_info（库自身 schema），不是外部输入。
             conn.execute(
-                "INSERT INTO label_facts "
-                "(q_norm_hash, topic, qtype, difficulty, tags, normalizer_version, "
-                " q_norm_sample, source, labeled_at, confidence, merged_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    r.get("_new_q_norm_hash") or r.get("q_norm_hash"),
-                    r.get("topic"),
-                    r.get("qtype"),
-                    r.get("difficulty"),
-                    r.get("tags"),
-                    r.get("normalizer_version"),
-                    r.get("q_norm_sample"),
-                    r.get("source") or "model",
-                    r.get("labeled_at"),
-                    r.get("confidence"),
-                    r.get("merged_at"),
-                ),
+                f"INSERT INTO label_facts ({', '.join(cols)}) "
+                f"VALUES ({', '.join('?' * len(cols))})",
+                vals,
             )
         conn.commit()
     except Exception:

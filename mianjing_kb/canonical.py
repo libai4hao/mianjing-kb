@@ -566,18 +566,41 @@ def attach_incremental(conn, attach_jac: float = ATTACH_JAC,
             "batch_id": batch_id, **payload}
 
 
+def _review_skip_reason(conn, qkey: str) -> str:
+    """候选没被改写的原因（updated=False 时给操作者看）。"""
+    row = conn.execute("SELECT status FROM merge_candidates WHERE q_key=?", (qkey,)).fetchone()
+    if row is None:
+        return "候选不存在"
+    if row[0] == "merged":
+        return ("候选已 merged（变体已挂到目标簇、dependent/witness 已重算）："
+                "撤销请走 manifests 回滚，不能直接改状态")
+    return f"候选当前状态 {row[0]} 未变更"
+
+
 def review_candidates(conn, qkeys: list[str], status: str) -> dict:
-    """人工设置候选状态；只允许 approved/rejected。"""
+    """人工设置候选状态；只允许 approved/rejected。
+
+    已 merged 的候选不可直接改状态：`apply_candidates` 已把变体挂到目标簇、写好
+    canonical_dependents 并重算 witness/topic，而没有任何路径会把它们迁回原簇——台账改成
+    rejected 只会让 merge_candidates 与事实永久不一致。pending/approved/rejected 之间
+    仍可自由改（approve 后未 apply 就反悔，属正常复核）。
+    """
     if status not in ("approved", "rejected"):
         raise ValueError(f"非法候选状态: {status}")
     now = datetime.now().strftime(NOW_FMT)
     rows = []
     for qkey in qkeys:
-        cur = conn.execute("UPDATE merge_candidates SET status=?, updated_at=? WHERE q_key=?",
-                           (status, now, qkey))
-        rows.append({"q_key": qkey, "updated": bool(cur.rowcount)})
+        cur = conn.execute(
+            "UPDATE merge_candidates SET status=?, updated_at=? "
+            "WHERE q_key=? AND status!='merged'",
+            (status, now, qkey))
+        row = {"q_key": qkey, "updated": bool(cur.rowcount)}
+        if not row["updated"]:
+            row["why"] = _review_skip_reason(conn, qkey)
+        rows.append(row)
     return {"status": status, "rows": rows,
-            "updated": sum(1 for r in rows if r["updated"])}
+            "updated": sum(1 for r in rows if r["updated"]),
+            "skipped": [r for r in rows if not r["updated"]]}
 
 
 def apply_candidates(conn, meta: dict[str, tuple[str, str]] | None = None) -> dict:

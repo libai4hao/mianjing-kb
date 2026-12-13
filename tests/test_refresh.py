@@ -452,8 +452,15 @@ def test_publish_history_does_not_authorize_old_shadow(mini_env):
     assert not ok and "sha256" in why
 
 
-def test_sidecar_cleanup_failure_is_warning_not_abort(mini_env, monkeypatch, capsys):
-    """os.replace 已成功但 -wal 删不掉时，必须报"已切换"，不能谎报"线上未动"。"""
+def test_sidecar_cleanup_failure_aborts_before_swap(mini_env, monkeypatch, capsys):
+    """旧库 -wal 删不掉时必须拒绝切换（评审 H6 改口径）。
+
+    原口径是"os.replace 已成功但 -wal 删不掉 → 报已切换 + warnings"：那正是崩溃窗口本身
+    （旧 WAL 挂在新主文件旁）。现在侧车在替换前清，清不掉就不切换——线上原封不动、影子
+    留着等 --swap-only 重试，不会出现"已切换却带着旧 WAL"的中间态。
+    """
+    online = mini_env["online"]
+    before = hashlib.sha256(online.read_bytes()).hexdigest()
     monkeypatch.setattr(rf, "run_gates", _all_pass)
     real_unlink = Path.unlink
 
@@ -463,9 +470,11 @@ def test_sidecar_cleanup_failure_is_warning_not_abort(mini_env, monkeypatch, cap
         return real_unlink(self, *a, **k)
 
     monkeypatch.setattr(Path, "unlink", fake)
-    assert rf.main([]) == 0
+    assert rf.main([]) == 1
     out = capsys.readouterr().out
-    assert '"swapped": true' in out and "warnings" in out and "locked sidecar" in out
+    assert '"verdict": "ABORT"' in out and "locked sidecar" in out and "未动" in out
+    assert hashlib.sha256(online.read_bytes()).hexdigest() == before
+    assert (mini_env["build"] / rf.SHADOW_NAME).exists()
 
 
 def test_refuses_when_kb_lock_held_by_other_writer(mini_env, monkeypatch, capsys):
@@ -655,4 +664,58 @@ def test_swap_only_reruns_gates_and_rejects_forged_pass(mini_env, monkeypatch, c
     assert shadow.exists()                          # 拒绝但影子保留
     con = sqlite3.connect(str(mini_env["online"]))
     assert con.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 1
+    con.close()
+
+
+# ---- 评审 H6：切换前必须先清旧库侧车 ----
+
+def test_swap_clears_old_sidecars_before_replace(mini_env, monkeypatch):
+    """H6：旧库侧车必须在 os.replace 之前清掉。
+
+    修复前是先 replace、再 `_remove_sidecars(online)`：替换成功而侧车未清时被 kill/断电，
+    旧 -wal 就挂在新主文件旁边，下一次打开会让 SQLite 拿旧 WAL 恢复新库——线上检索库静默
+    损坏，而 quick_check/行数比对都在替换之后，救不回这个窗口（_restore 本来就是先删后换）。
+    """
+    online = mini_env["online"]
+    monkeypatch.setattr(rf, "run_gates", _all_pass)
+    calls: list[str] = []
+    real_rm = rf._remove_sidecars
+    real_replace = rf.os.replace
+
+    def spy_rm(path):
+        if Path(path) == online:
+            calls.append("remove_sidecars")
+        return real_rm(path)
+
+    def spy_replace(src, dst, *a, **k):
+        if Path(dst) == online:
+            calls.append("replace")
+        return real_replace(src, dst, *a, **k)
+
+    monkeypatch.setattr(rf, "_remove_sidecars", spy_rm)
+    monkeypatch.setattr(rf.os, "replace", spy_replace)
+    assert rf.main([]) == 0
+    assert calls == ["remove_sidecars", "replace"]      # 修复前是 ["replace", "remove_sidecars"]
+
+
+def test_swap_refuses_to_strip_sidecars_of_online_db_in_use(mini_env, monkeypatch, capsys):
+    """H6 护栏：旧线上库正被读（侧车被占用）时必须拒绝切换——不能"先删侧车、再发现 replace
+    失败"，那样会破坏正在被读的线上库。旧库数据必须完好。"""
+    online = mini_env["online"]
+    holder = sqlite3.connect(str(online))
+    holder.execute("PRAGMA journal_mode=WAL")
+    holder.execute("PRAGMA wal_autocheckpoint=0")
+    holder.execute("UPDATE questions SET q_text='WAL_ONLY_SENTINEL' WHERE qid=1")
+    holder.commit()                       # 连接保持打开：已提交帧可能只在 -wal 里
+    monkeypatch.setattr(rf, "run_gates", _all_pass)
+    try:
+        assert rf.main([]) == 1
+        out = capsys.readouterr().out
+        assert '"verdict": "ABORT"' in out
+        assert holder.execute(
+            "SELECT q_text FROM questions WHERE qid=1").fetchone()[0] == "WAL_ONLY_SENTINEL"
+    finally:
+        holder.close()
+    con = sqlite3.connect(str(online))
+    assert con.execute("SELECT q_text FROM questions WHERE qid=1").fetchone()[0] == "WAL_ONLY_SENTINEL"
     con.close()

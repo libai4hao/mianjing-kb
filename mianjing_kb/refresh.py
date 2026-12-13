@@ -212,6 +212,28 @@ def _remove_sidecars(online: Path) -> list[str]:
     return warns
 
 
+def _checkpoint_online(online: Path) -> str | None:
+    """把旧线上库 WAL 里已提交的帧落回主文件；成功返回 None，失败返回原因。
+
+    切换前必须先做：侧车要在 `os.replace` 之前清掉（见切换处注释），而直接删 -wal 会把
+    还没 checkpoint 的已提交帧一起丢掉——万一切换失败，旧线上库就少数据了。先 checkpoint
+    再删，删掉的侧车里就没有任何有效数据。
+    """
+    if not online.exists() or not any(p.exists() for p in _sidecars(online)):
+        return None          # 没有侧车就不必读写旧库（线上库常见状态，避免无谓的写打开）
+    try:
+        con = sqlite3.connect(str(online))
+        try:
+            row = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error as ex:
+        return f"{type(ex).__name__}: {ex}"
+    if row and int(row[0] or 0):
+        return "WAL 正被其他连接占用，checkpoint 未完成"
+    return None
+
+
 def _remove_shadow_sidecars(shadow: Path) -> list[str]:
     """只清影子的侧车（--swap-only 保留影子的主文件）。"""
     notes = []
@@ -959,6 +981,28 @@ def main(argv=None) -> int:
                                       "修复后可用 --swap-only 重试"},
                              ensure_ascii=False, indent=1))
             return 1
+        # 评审 H6：侧车必须在 os.replace 之前清掉。旧库的 -wal/-shm 一旦留到替换之后，就挂
+        # 在新主文件旁边——此刻被 kill/断电，下一次打开会让 SQLite 拿旧 WAL 恢复新库，线上
+        # 检索库静默损坏，而 quick_check/行数比对都在替换之后，救不回这个窗口。与 _restore
+        # 同口径（先删侧车再 replace）；先 checkpoint 保证侧车里没有有效数据，切换失败时
+        # 旧库不丢已提交帧。
+        wal_why = _checkpoint_online(online)
+        if wal_why:
+            print(json.dumps({"verdict": "ABORT",
+                              "why": f"旧线上库 WAL 无法落回主文件：{wal_why}",
+                              "note": f"线上 {ONLINE_NAME} 未动；影子库保留在 {shadow.name}，"
+                                      "修复后可用 --swap-only 重试"},
+                             ensure_ascii=False, indent=1))
+            return 1
+        stale = _remove_sidecars(online)
+        if stale:
+            print(json.dumps({"verdict": "ABORT",
+                              "why": "旧线上库侧车删不掉，拒绝在旧 WAL 上切换",
+                              "leftover_locked": stale,
+                              "note": f"线上 {ONLINE_NAME} 未动；影子库保留在 {shadow.name}，"
+                                      "修复后可用 --swap-only 重试"},
+                             ensure_ascii=False, indent=1))
+            return 1
         try:
             os.replace(shadow, online)
         except OSError as ex:
@@ -969,7 +1013,8 @@ def main(argv=None) -> int:
             return 1
         swapped = True
 
-        warns = _remove_sidecars(online)
+        # 侧车已在切换前清干净（清不掉就 ABORT），替换后不再删——此刻的侧车只可能属于新库。
+        warns: list[str] = []
         post = _counts(online)
         qc_online = _quick_check(online)
         bad = []

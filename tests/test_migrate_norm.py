@@ -133,3 +133,41 @@ def test_hash_mapping_conflict_is_visible(tmp_path):
     conn.close()
     r = run(p, apply=False, out=tmp_path / "snap.json")
     assert r["hash_mapping_conflicts"] == 1
+
+
+# ---------- 评审 H5 回归 ----------
+
+def test_apply_preserves_orphaned_at_and_later_columns(tmp_path):
+    """H5：--apply 整表重写 label_facts 时，024 的 orphaned_at 必须保留。
+
+    修复前 INSERT 列清单硬编码 11 列，而 _load_labels 用 SELECT * 读进来：orphaned_at
+    被静默写成 NULL——"孤儿事实何时失效"的唯一溯源一次迁移就全丢，且不报错、不进报告。
+    后加的其它列同样不能丢（列清单按库里的实际列动态取）。
+    """
+    p = tmp_path / "kb.sqlite"
+    conn = db.connect(p)
+    old = _q(conn, 1, "i++")
+    conn.execute(
+        "INSERT INTO label_facts(q_norm_hash,topic,qtype,difficulty,tags,"
+        "normalizer_version,q_norm_sample,source,labeled_at,confidence,merged_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (old, "C++", "八股", "中", "指针", "nfkc-clean-v1", "i", "model",
+         "2026-01-01", 0.9, "2026-01-01"),
+    )
+    conn.execute("UPDATE label_facts SET orphaned_at=? WHERE q_norm_hash=?",
+                 ("2026-12-11T10:00:00", old))
+    conn.execute("ALTER TABLE label_facts ADD COLUMN reviewer_note TEXT")
+    conn.execute("UPDATE label_facts SET reviewer_note='人工复核过' WHERE q_norm_hash=?", (old,))
+    conn.commit()
+    conn.close()
+
+    r = run(p, apply=True, out=tmp_path / "snap.json")
+    assert r["labels_rewritten"] == 1
+
+    conn = db.connect(p, readonly=True)
+    lab = conn.execute("SELECT * FROM label_facts").fetchone()
+    assert lab["q_norm_hash"] != old                      # 主键确实被重写
+    assert lab["topic"] == "C++"
+    assert lab["orphaned_at"] == "2026-12-11T10:00:00"    # 修复前为 None
+    assert lab["reviewer_note"] == "人工复核过"
+    conn.close()
