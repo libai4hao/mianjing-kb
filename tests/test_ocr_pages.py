@@ -171,12 +171,15 @@ def test_duplicate_page_records_are_not_complete(fake_world):
 
 
 def test_pdf_change_during_ocr_is_not_marked_complete(fake_world, monkeypatch):
+    """#64 之后渲染/取页数都在私有副本上，所以"源件被改"要看语料原件：
+    原件在 OCR 期间变化 → 结果不得标成完整（否则 sidecar 的指纹指向另一份内容）。"""
     tmp_path, pdf = fake_world
     original = op.ocr_pdf_pages
 
     def mutate_after_ocr(pdf_path, pages, engine, dpi):
         rows = original(pdf_path, pages, engine, dpi)
-        pdf_path.write_bytes(pdf_path.read_bytes() + b"changed")
+        assert pdf_path != pdf, "handoff 必须是私有副本，不能是语料原件"
+        pdf.write_bytes(pdf.read_bytes() + b"changed")      # 改的是原件
         return rows
 
     monkeypatch.setattr(op, "ocr_pdf_pages", mutate_after_ocr)

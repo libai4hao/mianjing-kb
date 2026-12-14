@@ -166,7 +166,7 @@ def resolve_text(conn, corpus_root: Path, doc_hash: str) -> tuple[str, str, Path
             paths.ensure_no_link(path, root=base)     # M19：读之前重查链接链
         except paths.UnsafePath:
             continue
-        data = path.read_bytes()
+        data = textio.read_bytes(path, root=base)     # #64：句柄级 no-follow 读
         # 2026-12-10 评审 M3：原始 md 口径必须与生产链路同一解码顺序（kb/textio：
         # utf-8-sig → gb18030 → utf-8 replace）。旧实现用 utf-8 + errors="ignore"，
         # 非 UTF-8（gb18030）件会被静默丢字节，双口径对比就把"解码差异"误判成

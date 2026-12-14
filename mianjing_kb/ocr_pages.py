@@ -162,6 +162,7 @@ def render_page(pdf_path: Path, pno: int, png_path: Path, dpi: int = config.OCR_
     """把单页渲染成 PNG（1-based 页号）。
 
     #63：渲染前按页盒几何核算像素预算——超大页盒先拒绝，不先分配再失败。
+    #64 残余②：`pdf_path` 应当是 `staged_pdf()` 给出的私有副本（调用方负责）。
     """
     import pymupdf
 
@@ -243,6 +244,23 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+@contextlib.contextmanager
+def staged_pdf(pdf: Path, root: Path | None = None):
+    """把语料 PDF 复制成私有副本再交给 pymupdf / OCR（#64 残余②）。
+
+    `pymupdf.open()` 只吃路径，句柄不在我们手里，"复核通过"到"库真正打开"之间
+    若把路径换成 junction，就会读到语料外的另一份 PDF。副本由 `staged_copy` 用
+    校验过的句柄写出，渲染/取页数/算指纹全部落在副本上，原路径被换也不影响。
+    代价是每件一次全量拷贝——只在这个交接点付。
+
+    `root` 缺省按语料根算；`--pdf` 显式给了语料外的单个文件时传 None（那是用户自己的
+    文件，硬套语料根会假阳性）。
+    """
+    with paths.staged_copy(pdf, root=config.CORPUS_ROOT if root is None else root,
+                           suffix=".pdf") as staged:
+        yield staged
 
 
 def text_meta_path_for(rel: str, out_root: Path) -> Path:
@@ -337,49 +355,62 @@ def run_batch(rels: list[str], out_root: Path, log_path: Path, dpi: int,
             import pymupdf
 
             from mianjing_kb.kb import pdfbudget
-            source_sha256 = _sha256_file(pdf)
             try:
-                with pymupdf.open(str(pdf)) as doc:
-                    pdfbudget.check_page_count(doc.page_count)   # #63：页数预算
-                    pages = list(range(1, doc.page_count + 1))
-                    page_count = doc.page_count
-            except pdfbudget.ResourceBudgetError as ex:
-                stats["fail"] += 1
-                _log(log_path, {"rel": rel, "ok": False, "reason": f"budget: {ex}"})
-                continue
-            total_pages_est += len(pages)
-            if is_complete_text(rel, pdf, out_root):
-                stats["resumed"] += 1
-                continue
-            attempt = 0
-            while True:
-                try:
-                    results = ocr_pdf_pages(pdf, pages, engine, dpi)
-                    break
-                except pdfbudget.ResourceBudgetError as ex:
-                    # #63：超大页盒渲染预算超限——记失败跳过该件，不重试不崩溃
-                    stats["fail"] += 1
-                    _log(log_path, {"rel": rel, "ok": False, "reason": f"budget: {ex}"})
-                    results = None
-                    break
-                except (RuntimeError, TimeoutError) as ex:
-                    attempt += 1
-                    if attempt > 1:
+                # #64 残余②：本件所有 pymupdf 打开（取页数 / 渲染 / 完整性校验）都落在私有副本上
+                with staged_pdf(pdf) as work_pdf:
+                    source_sha256 = _sha256_file(work_pdf)
+                    try:
+                        with pymupdf.open(str(work_pdf)) as doc:
+                            pdfbudget.check_page_count(doc.page_count)   # #63：页数预算
+                            pages = list(range(1, doc.page_count + 1))
+                            page_count = doc.page_count
+                    except pdfbudget.ResourceBudgetError as ex:
                         stats["fail"] += 1
-                        _log(log_path, {"rel": rel, "ok": False, "reason": f"{type(ex).__name__}: {ex}"})
-                        results = None
-                        break
-                    engine.__exit__(None, None, None)   # 引擎崩溃 → 重启一次
-                    engine = stack.enter_context(PaddleOCRJson())
-            if results is None:
-                continue
-            if _sha256_file(pdf) != source_sha256:
+                        _log(log_path, {"rel": rel, "ok": False, "reason": f"budget: {ex}"})
+                        continue
+                    total_pages_est += len(pages)
+                    if is_complete_text(rel, work_pdf, out_root):
+                        stats["resumed"] += 1
+                        continue
+                    attempt = 0
+                    while True:
+                        try:
+                            results = ocr_pdf_pages(work_pdf, pages, engine, dpi)
+                            break
+                        except pdfbudget.ResourceBudgetError as ex:
+                            # #63：超大页盒渲染预算超限——记失败跳过该件，不重试不崩溃
+                            stats["fail"] += 1
+                            _log(log_path, {"rel": rel, "ok": False, "reason": f"budget: {ex}"})
+                            results = None
+                            break
+                        except (RuntimeError, TimeoutError) as ex:
+                            attempt += 1
+                            if attempt > 1:
+                                stats["fail"] += 1
+                                _log(log_path, {"rel": rel, "ok": False,
+                                                "reason": f"{type(ex).__name__}: {ex}"})
+                                results = None
+                                break
+                            engine.__exit__(None, None, None)   # 引擎崩溃 → 重启一次
+                            engine = stack.enter_context(PaddleOCRJson())
+                    if results is None:
+                        continue
+                    # 语料原件在 OCR 期间被换过：副本内容已固定，但账要对得上"当前源"
+                    try:
+                        changed = _sha256_file(pdf) != source_sha256
+                    except OSError:
+                        changed = True
+                    if changed:
+                        stats["fail"] += 1
+                        _log(log_path, {"rel": rel, "ok": False,
+                                        "reason": "source_changed_during_ocr"})
+                        continue
+                    save_text(rel, results, out_root, source_pdf=work_pdf, total_pages=page_count,
+                              source_sha256=source_sha256)
+            except paths.UnsafePath as ex:
                 stats["fail"] += 1
-                _log(log_path, {"rel": rel, "ok": False,
-                                "reason": "source_changed_during_ocr"})
+                _log(log_path, {"rel": rel, "ok": False, "reason": f"unsafe_path: {ex}"})
                 continue
-            save_text(rel, results, out_root, source_pdf=pdf, total_pages=page_count,
-                      source_sha256=source_sha256)
             chars = sum(len(p["text"]) for p in results)
             scores = [p["score"] for p in results if p["score"] is not None]
             stats["ok"] += 1
@@ -441,8 +472,12 @@ def main(argv=None) -> int:
                 if not pdf.exists():
                     missing.append(rel)
                     continue
-                with pymupdf.open(str(pdf)) as doc:
-                    total += doc.page_count
+                try:
+                    with staged_pdf(pdf) as work_pdf:      # #64 残余②：副本上取页数
+                        with pymupdf.open(str(work_pdf)) as doc:
+                            total += doc.page_count
+                except paths.UnsafePath:
+                    missing.append(rel)
             print(json.dumps({"dry_run": True, "items": len(rels), "missing": missing,
                               "total_pages": total}, ensure_ascii=False, indent=2))
             return 0
@@ -459,17 +494,20 @@ def main(argv=None) -> int:
         return 2
 
     import pymupdf
-    source_sha256 = _sha256_file(pdf)
-    with pymupdf.open(str(pdf)) as doc:
-        total = doc.page_count
-    pages = parse_range(args.pages, total) if args.pages else list(range(1, total + 1))
-
+    # --pdf 显式给的是用户自己的单个文件；在语料根下才按语料口径校验，否则不套根
+    pdf_root = config.CORPUS_ROOT if paths.resolves_inside(config.CORPUS_ROOT, pdf) else None
     tmp = Path(args.out_dir) if args.out_dir else None
     if tmp is not None and not str(tmp).isascii():
         tmp = None                                        # 兜底：换 ASCII 临时目录
     t0 = time.perf_counter()
-    with PaddleOCRJson() as engine:
-        results = ocr_pdf_pages(pdf, pages, engine, args.dpi, tmp)
+    # #64 残余②：取页数与逐页渲染都在这份私有副本上做，原件被换件影响不到结果
+    with staged_pdf(pdf, root=pdf_root) as work_pdf:
+        source_sha256 = _sha256_file(work_pdf)
+        with pymupdf.open(str(work_pdf)) as doc:
+            total = doc.page_count
+        pages = parse_range(args.pages, total) if args.pages else list(range(1, total + 1))
+        with PaddleOCRJson() as engine:
+            results = ocr_pdf_pages(work_pdf, pages, engine, args.dpi, tmp)
     rows = [{**{k: p[k] for k in ("page", "score", "lines", "seconds")},
              "chars": len(p["text"]), "preview": p["text"][: args.show]} for p in results]
     saved = None

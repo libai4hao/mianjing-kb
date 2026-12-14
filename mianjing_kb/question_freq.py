@@ -89,18 +89,22 @@ def _map_symbols(text: str) -> str:
 DOC_EXTS = {".pdf", ".docx", ".doc"}
 
 
-def text_of_pdf(path: Path) -> str:
+def text_of_pdf(path: Path, *, root: Path | None = None) -> str:
+    """PDF 取文本。`root` 给了就先复制成私有副本再交给 pymupdf（#64 残余②：
+    库只吃路径，句柄不在我们手里，副本把"复核到打开"的窗口关掉）。"""
     import pymupdf
 
-    with pymupdf.open(path) as doc:
-        return "\n".join(page.get_text("text", sort=True) for page in doc)
+    from mianjing_kb.kb import paths
+    with paths.staged_copy(path, root=root, suffix=".pdf") as work_pdf:
+        with pymupdf.open(str(work_pdf)) as doc:
+            return "\n".join(page.get_text("text", sort=True) for page in doc)
 
 
-def _docx_numbering(path: Path) -> dict[str, dict[int, tuple[str, str, int]]]:
+def _docx_numbering(path: Path, *, root: Path | None = None) -> dict[str, dict[int, tuple[str, str, int]]]:
     """解析受大小限制的 word/numbering.xml：numId -> ilvl -> (numFmt, lvlText, start)。"""
     try:
         xml = docx_safety.read_docx_member(path, "word/numbering.xml",
-                                           max_bytes=4 * 1024 * 1024)
+                                           max_bytes=4 * 1024 * 1024, root=root)
         root = ET.fromstring(xml)
     except (KeyError, ET.ParseError, docx_safety.UnsafeDocx):
         return {}
@@ -186,14 +190,15 @@ def _docx_para_text(p, numbering: dict, counters: dict[str, dict[int, int]]) -> 
     return "".join(parts)
 
 
-def text_of_docx(path: Path) -> str:
+def text_of_docx(path: Path, *, root: Path | None = None) -> str:
     """docx 是 zip：读 word/document.xml；保留 w:br/w:tab 与自动编号前缀。
 
     #16：不再先做无限制的外层 ZipFile 打开——所有成员读取都走 docx_safety
     （先查归档大小/条目数/解压总量，再开 ZIP），超限在解析前拒绝。
+    #64：给了 root 时 ZIP 从校验过的句柄读，不按路径重开。
     """
-    xml = docx_safety.read_docx_member(path, "word/document.xml")
-    numbering = _docx_numbering(path)
+    xml = docx_safety.read_docx_member(path, "word/document.xml", root=root)
+    numbering = _docx_numbering(path, root=root)
     try:
         root = ET.fromstring(xml)
     except ET.ParseError:
@@ -257,12 +262,14 @@ def word_app():
         close_word()
 
 
-def text_of_doc(path: Path) -> str:
+def text_of_doc(path: Path, *, root: Path | None = None) -> str:
     """老 .doc 只能靠 Word（本机 Office 12.0）。失败抛异常，不能冒充空文档。
 
     #84：COM 调用关进独立子进程 + 硬超时（与 doc_convert 的看门狗同口径）——
     Documents.Open/Content.Text 无法在进程内被打断，异常文档会卡死整批。
     打开失败重试一次：Word 崩溃后旧代理会拖死后续所有文档，必须 Quit 重建。
+    #64 残余②：Word 是外部进程，交过去的是**私有副本**（staged_copy）——
+    它只吃路径，原路径被换成 junction 后读的就不是我们校验过的那一版。
     """
     try:
         __import__("win32com.client")      # 仅探依赖；实例统一由 _word_app 管理
@@ -270,8 +277,9 @@ def text_of_doc(path: Path) -> str:
         raise RuntimeError("win32com 不可用，无法读取 .doc") from exc
     import tempfile
 
-    from mianjing_kb.kb import proc
-    with tempfile.TemporaryDirectory(prefix="kbdoc_") as td:
+    from mianjing_kb.kb import paths, proc
+    with paths.staged_copy(path, root=root, suffix=".doc") as work_doc, \
+            tempfile.TemporaryDirectory(prefix="kbdoc_") as td:
         out = Path(td) / "text.txt"
         worker = (
             "import sys, pathlib\n"
@@ -294,7 +302,7 @@ def text_of_doc(path: Path) -> str:
             "    close_word()\n"
         )
         rc, _so, se, timed_out = proc.run_with_timeout(
-            [sys.executable, "-c", worker, str(path), str(out)],
+            [sys.executable, "-c", worker, str(work_doc), str(out)],
             timeout=DOC_COM_TIMEOUT)
         if timed_out:
             raise RuntimeError(f".doc 读取超时（>{DOC_COM_TIMEOUT}s），已杀进程树: {path.name}")
@@ -306,14 +314,14 @@ def text_of_doc(path: Path) -> str:
 DOC_COM_TIMEOUT = 120      # 单件 .doc COM 读取硬超时（秒）
 
 
-def extract(path: Path) -> str:
+def extract(path: Path, *, root: Path | None = None) -> str:
     ext = path.suffix.lower()
     if ext == ".pdf":
-        return text_of_pdf(path)
+        return text_of_pdf(path, root=root)
     if ext == ".docx":
-        return text_of_docx(path)
+        return text_of_docx(path, root=root)
     if ext == ".doc":
-        return text_of_doc(path)
+        return text_of_doc(path, root=root)
     return ""
 
 

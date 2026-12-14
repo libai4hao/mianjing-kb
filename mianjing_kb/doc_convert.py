@@ -24,6 +24,7 @@ import argparse
 import glob
 import json
 import os
+import shutil
 import sys
 import tempfile
 import uuid
@@ -80,17 +81,24 @@ def _is_zip(path: Path) -> bool:
         return False
 
 
-def _valid_docx(path: Path) -> bool:
+def _valid_docx(path: Path, *, root: Path | None = None) -> bool:
     """完整校验：zip 可读完、CRC 全通过、且含 word/document.xml。
 
     只查 4 字节魔数会把截断/半截文件当成合格 docx（评审 2026-11-19 中风险）。
+    #64：给了 root 时按句柄级校验读（`zipfile.ZipFile` 收文件对象，不按路径重开）。
     """
     try:
+        if root is not None:
+            with paths.open_verified(path, root=root) as fh:
+                with zipfile.ZipFile(fh) as z:
+                    if z.testzip() is not None:
+                        return False
+                    return "word/document.xml" in z.namelist()
         with zipfile.ZipFile(path) as z:
             if z.testzip() is not None:
                 return False
             return "word/document.xml" in z.namelist()
-    except (OSError, zipfile.BadZipFile, RuntimeError):
+    except (OSError, zipfile.BadZipFile, RuntimeError, paths.UnsafePath):
         return False
 
 
@@ -104,11 +112,18 @@ def _bad_name(dst: Path) -> Path:
     return bad
 
 
-def convert(word, src: Path, force: bool = False) -> tuple[bool, str]:
+def convert(word, src: Path, force: bool = False,
+            root: Path | None = None) -> tuple[bool, str]:
+    """把 `.doc` 转成 `.docx`。`root` 是语料根（#64：外部进程只拿私有副本）。
+
+    流程：`staged_copy` 复制一份 `.doc` → Word 打开**副本**并 SaveAs 到临时目录 →
+    `_valid_docx` 校验产物 → 通过才原子更名到源目录（发布前对目标路径再查一次链接链）。
+    这样 Word 全程没碰过语料路径，"复核后路径被换"影响不到它读到的内容。
+    """
     dst = src.with_suffix(".docx")
     tmp = dst.with_name(f".{dst.stem}.tmp-{os.getpid()}.docx")
     if dst.exists():
-        if _valid_docx(dst):
+        if _valid_docx(dst, root=root):
             # --force 的语义只是"已有 docx 不合格时重转"；合法 docx 绝不能删
             return True, "exists"
         if not force:
@@ -120,18 +135,26 @@ def convert(word, src: Path, force: bool = False) -> tuple[bool, str]:
 
     doc = None
     try:
-        doc = word.Documents.Open(str(src), ReadOnly=True, AddToRecentFiles=False,
-                                  PasswordDocument="__no_password__",
-                                  WritePasswordDocument="__no_password__")
-        for fmt in (WD_FORMAT_XML_DOCUMENT_2007, WD_FORMAT_XML_DOCUMENT):
-            try:
-                doc.SaveAs2(str(tmp), FileFormat=fmt)
-            except Exception:                     # noqa: BLE001
-                doc.SaveAs(str(tmp), FileFormat=fmt)
-            if _valid_docx(tmp):
-                os.replace(tmp, dst)              # 校验通过才原子更名
-                return True, "converted"
-        return False, "not_zip" if tmp.exists() else "empty_output"
+        with paths.staged_copy(src, root=root, suffix=".doc") as work_src:
+            with tempfile.TemporaryDirectory(prefix="mianjing-docx-") as td:
+                staged_out = Path(td) / "payload.docx"
+                doc = word.Documents.Open(str(work_src), ReadOnly=True, AddToRecentFiles=False,
+                                          PasswordDocument="__no_password__",
+                                          WritePasswordDocument="__no_password__")
+                for fmt in (WD_FORMAT_XML_DOCUMENT_2007, WD_FORMAT_XML_DOCUMENT):
+                    try:
+                        doc.SaveAs2(str(staged_out), FileFormat=fmt)
+                    except Exception:                     # noqa: BLE001
+                        doc.SaveAs(str(staged_out), FileFormat=fmt)
+                    if _valid_docx(staged_out):
+                        # 发布：目标在语料目录里，先拒掉"被换成链接"的目标名
+                        try:
+                            paths.ensure_no_link(dst, root=root)
+                        except paths.UnsafePath as ex:
+                            return False, f"unsafe_target:{ex}"
+                        shutil.move(str(staged_out), str(dst))   # 跨盘也能落
+                        return True, "converted"
+                return False, "not_zip" if staged_out.exists() else "empty_output"
     finally:
         if doc is not None:
             try:
@@ -207,7 +230,9 @@ def _one(src: Path, force: bool, result: Path, pidfile: Path) -> int:
                     pidfile.write_text(str(pid), encoding="utf-8")
                 except OSError:
                     pass
-            ok, how = convert(word, src, force)
+            ok, how = convert(word, src, force,
+                              root=config.CORPUS_ROOT
+                              if paths.resolves_inside(config.CORPUS_ROOT, src) else None)
             payload = {"how": how, "ok": bool(ok)}
         except Exception as ex:                           # noqa: BLE001
             payload = {"how": f"failed:{type(ex).__name__}: {str(ex)[:120]}"}
@@ -348,10 +373,12 @@ def _apply(files, args) -> int:
                 continue
             src = Path(r["doc"])
             docx = src.with_suffix(".docx")
-            if not _valid_docx(docx):
+            corpus_root = (Path(args.root) if paths.resolves_inside(Path(args.root), src)
+                           else None)
+            if not _valid_docx(docx, root=corpus_root):
                 print(f"[warn] {src.name}: 产物校验失败，未标记 superseded", file=sys.stderr)
                 continue
-            doc_hash = hashing.sha256_file(src)[:16]
+            doc_hash = hashing.sha256_file(src, root=corpus_root)[:16]
             row = db.get_by_hash(conn, doc_hash)
             if row is None:
                 print(f"[warn] {src.name}: 转换成功但数据库无对应源记录（先跑 intake）",
@@ -361,7 +388,7 @@ def _apply(files, args) -> int:
                 continue
             rel_docx = (f"{row['dir_path']}/{docx.name}" if row["dir_path"] else docx.name)
             target = {"dir": row["dir_path"] or "", "name": docx.name,
-                      "hash": hashing.sha256_file(docx)[:16]}
+                      "hash": hashing.sha256_file(docx, root=corpus_root)[:16]}
             note = f"converted_to:{rel_docx}#{target['hash']}"
             conn.execute(
                 f"UPDATE source_documents SET status='{status.SUPERSEDED}', last_seen_at=?, "

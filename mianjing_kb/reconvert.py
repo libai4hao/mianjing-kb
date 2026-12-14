@@ -137,8 +137,12 @@ def losers_from_log() -> list[dict]:
 
 
 def sha16(p: Path) -> str:
-    """复用 kb.hashing.doc_hash，避免文件名哈希与库内 doc_hash 分叉。"""
-    return hashing.doc_hash(p)
+    """复用 kb.hashing.doc_hash，避免文件名哈希与库内 doc_hash 分叉。
+
+    #64 残余③：源件来自语料清单 → 带上语料根做句柄级校验读（不给根就按裸路径读）。
+    """
+    root = config.CORPUS_ROOT if paths.resolves_inside(config.CORPUS_ROOT, p) else None
+    return hashing.doc_hash(p, root=root)
 
 
 def convert_one_entry(rel: str, category: str, topic: str, dry_run: bool) -> dict:

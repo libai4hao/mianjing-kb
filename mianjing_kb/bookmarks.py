@@ -113,9 +113,11 @@ def _run(args) -> int:
             skipped += 1
             continue
         try:
-            with pymupdf.open(p) as doc:
-                page_count = doc.page_count
-                toc = doc.get_toc()
+            # #64 残余②：pymupdf 只吃路径，交给它的是私有副本（原件被顶替也读不到别处）
+            with paths.staged_copy(p, root=config.CORPUS_ROOT, suffix=".pdf") as work_pdf:
+                with pymupdf.open(str(work_pdf)) as doc:
+                    page_count = doc.page_count
+                    toc = doc.get_toc()
         except Exception as exc:  # 损坏 PDF 不能阻塞整批
             print(f"[warn] 打不开: {r['file_name']} ({exc})", file=sys.stderr)
             missing += 1

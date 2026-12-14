@@ -115,16 +115,20 @@ def norm_key(s):
 
 
 def resolve_md(corpus, rel):
-    """md_rel（台账值，低信任）→ 语料内路径；越界/绝对路径/链接逃逸一律视为缺失。"""
+    """md_rel（台账值，低信任）→ (语料内路径, 命中的根)；越界/绝对路径/链接逃逸视为缺失。
+
+    返回根是为了让调用方的读取也能带同一条根（#64：`textio.read_text(root=...)` 走
+    句柄级 no-follow，而不是"校验完再按路径裸读"）。
+    """
     for sub in CORPUS_SUBDIRS:
         base = (corpus / sub) if sub else corpus
         try:
             p = paths.safe_join(base, rel, must_exist=True)
             paths.ensure_no_link(p, root=base)        # M19：读之前重查链接链
-            return p
+            return p, base
         except paths.UnsafePath:
             continue
-    return None
+    return None, None
 
 
 def _assert_readonly(conn, kb):
@@ -248,13 +252,14 @@ def cmd_diag(args):
     rows, all_items = [], []
     unresolved = 0
     for dh, rel in docs:
-        p = resolve_md(corpus, rel)
+        p, base = resolve_md(corpus, rel)
         if p is None:
             # 评审 T55：缺件/越界/链接逃逸此前静默 continue，docs 分母悄悄变小
             unresolved += 1
             continue
         # 评审 T55：与生产/门禁同一解码顺序（kb/textio），BOM/gb18030 件不再误判
-        text = textio.read_text(p)
+        # #64：带根读——句柄级 no-follow，不再"校验完按路径裸读"
+        text = textio.read_text(p, root=base)
         v2 = C.chunk_v2(text)
         pk = set(prod.get(dh, []))
         new_keys = {norm_key(it["q"]) for it in v2["items"]}
@@ -344,12 +349,12 @@ def iter_docs(args, stats: dict | None = None):
         docs = [d for d in docs if d[0] in hashes]
     corpus = Path(args.corpus)
     for dh, rel in docs:
-        p = resolve_md(corpus, rel)
+        p, base = resolve_md(corpus, rel)
         if p is None:
             if stats is not None:
                 stats["unresolved"] = stats.get("unresolved", 0) + 1
             continue
-        yield dh, rel, textio.read_text(p), prod.get(dh, [])
+        yield dh, rel, textio.read_text(p, root=base), prod.get(dh, [])
 
 
 def out_file(out, default_name):

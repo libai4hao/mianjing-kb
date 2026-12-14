@@ -12,7 +12,6 @@ import hashlib
 import json
 import random
 import re
-import shutil
 import sqlite3
 import sys
 from collections import Counter
@@ -134,6 +133,7 @@ def main(argv=None) -> int:
     if str(trusted_repo) not in sys.path:
         sys.path.insert(0, str(trusted_repo))
     from mianjing_kb.extract import text_of  # noqa: E402
+    from mianjing_kb.kb import paths  # noqa: E402
     from mianjing_kb.llm_client import redact  # noqa: E402
 
     db = Path(args.db)
@@ -164,7 +164,7 @@ def main(argv=None) -> int:
     for r in selected:
         md_path = _md_path(root, r["md_rel"])
         if r["md_rel"] not in text_cache:
-            text_cache[r["md_rel"]] = text_of(md_path) or ""
+            text_cache[r["md_rel"]] = text_of(md_path, root=root) or ""
         text = text_cache[r["md_rel"]]
         st, en = int(r["span_start"]), int(r["span_end"])
         source_text = text[st:en] if 0 <= st <= en <= len(text) else ""
@@ -258,7 +258,8 @@ def main(argv=None) -> int:
         meta = docs[dh]
         src = _md_path(root, meta["md_rel"])
         dst = raw_dir / f"{i:03d}__{_safe_stem(src.stem)}.md"
-        shutil.copyfile(src, dst)
+        # #64 残余②：不用 shutil.copyfile（按路径重开源件），改用校验过的句柄读 + 自己写
+        paths.copy_verified(src, dst, root=root)
         b = dst.read_bytes()
         raw_manifest.append({
             **meta, "copied_as": f"raw_docs/{dst.name}",

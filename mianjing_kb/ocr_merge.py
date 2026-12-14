@@ -15,7 +15,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import shutil
 import sys
 import time
 from pathlib import Path
@@ -69,8 +68,14 @@ def merge_set(report_path: Path) -> list[dict]:
         except paths.UnsafePath:
             continue
         # 只合并具有完整页清单、源 PDF 指纹和输出 hash 的 OCR 产物。
-        from mianjing_kb.ocr_pages import is_complete_text
-        if tp.stat().st_size > 0 and is_complete_text(rel, pdf, OCR_TEXT) and md.is_file():
+        from mianjing_kb.ocr_pages import is_complete_text, staged_pdf
+        try:
+            # #64 残余②：完整性校验要在私有副本上开 PDF（pymupdf 只吃路径）
+            with staged_pdf(pdf) as work_pdf:
+                complete = is_complete_text(rel, work_pdf, OCR_TEXT)
+        except paths.UnsafePath:
+            continue
+        if tp.stat().st_size > 0 and complete and md.is_file():
             out.append({"rel": rel, "md": str(md), "ocr_txt": str(tp),
                         "reason": r.get("reason", "")})
     return out
@@ -120,7 +125,8 @@ def main(argv=None) -> int:
             bak_name = backup_name(j["rel"], old_bytes)
             bak = BACKUP / bak_name
             if not bak.exists():
-                shutil.copy2(old_md, bak)
+                # #64 残余②：不用 shutil.copy2（按路径重开源文件，会被换链接带走）
+                paths.copy_verified(old_md, bak, root=Path(config.QUESTION_MD_DIR))
             if hashlib.sha256(bak.read_bytes()).hexdigest() != \
                     hashlib.sha256(old_bytes).hexdigest():
                 raise RuntimeError(f"OCR 备份内容校验失败: {bak}")

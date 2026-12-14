@@ -6,6 +6,22 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（#64 收口：句柄真实路径判根内、交接改私有副本、读取点全部接线）
+
+- `paths.handle_path(fh)`：向内核要已打开句柄的真实路径（Win `GetFinalPathNameByHandleW`、
+  Linux `/proc/self/fd`、macOS `F_GETPATH`）。`open_verified(root=)` 多一道"句柄真实路径判根内"——
+  祖先目录被换成 junction/映射盘时，按已打开的对象就能判出越界，不再只靠"按路径再解析一遍"。
+- 交接外部库/进程一律给**私有副本**：新增 `ocr_pages.staged_pdf()`（取页数/渲染/完整性校验都在副本上，
+  "源件期间被改"改为比对语料原件）；`convert_one.pdf_to_md`、`question_freq.text_of_pdf/text_of_doc`、
+  `bookmarks`、`ocr_merge`、`backfill_convert` 接线；`shutil.copy2/copyfile` → `paths.copy_verified()`；
+  `doc_convert.convert()` 让 Word 打开副本、SaveAs 到临时目录、校验通过才落进语料。
+- 读取点补根：`docx_safety.read_docx_member(root=)`（ZIP 从校验句柄读）、`convert_one.docx_to_md/
+  txt_to_text`、`question_freq.text_of_docx/_docx_numbering`、`extract.text_of(root=)`、
+  `chunk_diag.resolve_md`（返回 base）、`chunk_regress`（`textio.read_bytes(root=`）、`reconvert.sha16`、
+  `scripts/make_cut1000_samples.py`。
+- 行数快照：`kb/paths.py` 388（`tests/test_external_review.py` 与 `docs/68` §2.2 同步）。
+- 用例：`tests/test_handoff_staging.py` ×5、`tests/test_no_follow_handles.py` 新增 4 例。
+
 ## 2026-12-15（#25 audit 遗漏源撤销陈旧 pass；#7 运行时依赖哈希锁进 CI）
 
 - `gate --audit`：写完台账立刻算"`doc_hash` 非空但不在本轮 covered 集"的行（= 曾判过、这轮

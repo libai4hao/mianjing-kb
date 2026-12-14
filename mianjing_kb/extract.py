@@ -76,25 +76,33 @@ def _strip_nonstructural_headings(text: str) -> str:
     return "".join(out)
 
 
-def text_of(path: Path) -> str | None:
+def text_of(path: Path, *, root: Path | None = None) -> str | None:
     """md/txt 读文件，其余走 question_freq.extract。
 
     返回 None 表示读取/解析失败；返回 "" 表示成功读到但不足 MIN_CHARS（或空文档）。
     结构性标题（`## 2.`、`问题N`、`一、`）原样保留给 chunker；非题目型的 PDF 断句标题只去
     `#` 标记、保留正文与空行，避免整本 PDF 的章节标题被当成标题题把上下文切碎。
+
+    `root` 显式指定题库根（脚本/离线工具传自己的 `--md-root`）；缺省按
+    `config.QUESTION_MD_DIR` 自动判定路径归属。
     """
     if path.suffix.lower() in (".md", ".txt"):
         try:
             # 题干 md 在 QUESTION_MD_DIR 下 → 走句柄级 no-follow 读取（T44 #64）；
             # 其他来源（tmp、探针）没有根可比对，保持旧读法。
-            root = (config.QUESTION_MD_DIR
-                    if path.is_relative_to(config.QUESTION_MD_DIR) else None)
-            text = textio.read_text(path, root=root)
+            read_root = root if root is not None else (
+                config.QUESTION_MD_DIR
+                if path.is_relative_to(config.QUESTION_MD_DIR) else None)
+            text = textio.read_text(path, root=read_root)
         except OSError:
             return None
     else:
         try:
-            text = extract(path)
+            # #64 残余③：PDF/DOCX/DOC 的读取点也要带根——源文件在语料根下才按语料口径
+            # 校验（外部库/子进程交接前先复制成私有副本）。
+            read_root = root if root is not None else (
+                config.CORPUS_ROOT if path.is_relative_to(config.CORPUS_ROOT) else None)
+            text = extract(path, root=read_root)
         except Exception:  # noqa: BLE001 —— 解析失败由调用方记 error，不冒充空文档
             return None
     text = unicodedata.normalize("NFKC", text or "")

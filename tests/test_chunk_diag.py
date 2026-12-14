@@ -286,7 +286,8 @@ def test_iter_docs_counts_unresolved(monkeypatch, tmp_path):
                         lambda conn: ({}, [("h1", "a.md"), ("h2", "gone.md")]))
     monkeypatch.setattr(D, "open_ro", lambda p: _Conn())
     monkeypatch.setattr(D, "resolve_md",
-                        lambda corpus, rel: (tmp_path / "a.md") if rel == "a.md" else None)
+                        lambda corpus, rel: ((tmp_path / "a.md"), tmp_path)
+                        if rel == "a.md" else (None, None))
     (tmp_path / "a.md").write_text("# 标题\n\n正文", encoding="utf-8")
 
     args = type("A", (), {"kb": tmp_path / "kb.sqlite", "docs": None, "corpus": tmp_path})()

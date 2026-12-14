@@ -35,7 +35,8 @@ from pathlib import Path, PurePosixPath
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "mianjing_kb"))
-from mianjing_kb.kb import config, db as kbdb, paths, status, textmetrics, wlock  # noqa: E402
+from mianjing_kb.kb import (  # noqa: E402
+    config, db as kbdb, hashing, paths, status, textmetrics, wlock)
 
 BUILD = Path(config.BUILD_DIR)
 LEDGER = Path(config.DB_PATH)
@@ -307,7 +308,6 @@ def merge_ocr(*, allow_unverified: bool = False) -> dict | None:
     跳过（无法证明"属于当前 PDF 且覆盖全页"）；显式开启时放行，但单独计 `unverified`——
     两种口径都留着，靠命令行显式选择，不靠猜。
     """
-    import hashlib as _h
     # 评审 T81：根必须是绝对路径。未设环境变量时 config 留着相对占位，safe_join 会把它落到 cwd、
     # 而下面那条 `except UnsafePath: src_pdf=None` 又会把"根没配"降级成"源件缺失"——
     # 等于完整性校验在错配置下整体失效（docs/67 §2 R1）。
@@ -363,7 +363,7 @@ def merge_ocr(*, allow_unverified: bool = False) -> dict | None:
         except paths.UnsafePath:
             src_pdf = None                      # 源件已删/越界：无法核完整性，按原口径继续
         if src_pdf is not None:
-            from mianjing_kb.ocr_pages import is_complete_text, text_meta_path_for
+            from mianjing_kb.ocr_pages import is_complete_text, staged_pdf, text_meta_path_for
             # 评审 T81：缺侧车（历史 OCR 件 / 未传 source_pdf 的调用）与"侧车说未完成"分开计——
             # 两者处置口径可以不同，混在一个 skipped 里就再也分不出来（docs/67 §3 T81）。
             if not text_meta_path_for(src_rel, ocr_root).is_file():
@@ -373,9 +373,13 @@ def merge_ocr(*, allow_unverified: bool = False) -> dict | None:
                 # 显式放行 = 回落旧口径（仅非空 + CJK + 源件存在），不再要求完整性；
                 # 单独计数，供人工复核这批"无法证明完整"的件。
                 skip["unverified"] += 1
-            elif not is_complete_text(src_rel, src_pdf, ocr_root):
-                skip["incomplete"] += 1
-                continue
+            else:
+                # #64 残余②：完整性校验要开 PDF，交给 pymupdf 的是私有副本
+                with staged_pdf(src_pdf) as work_pdf:
+                    complete = is_complete_text(src_rel, work_pdf, ocr_root)
+                if not complete:
+                    skip["incomplete"] += 1
+                    continue
         p = plan.get(src_rel) or plan.get(rel)
         raw_hash = str((p or {}).get("doc_hash") or "")
         suffix = raw_hash[:8] if re.fullmatch(r"[0-9a-fA-F]{8,}", raw_hash) else ""
@@ -386,7 +390,8 @@ def merge_ocr(*, allow_unverified: bool = False) -> dict | None:
             except paths.UnsafePath:
                 src = None
             if src is not None:
-                suffix = _h.sha256(src.read_bytes()).hexdigest()[:8]
+                # #64 残余③：页脚哈希按语料口径读（句柄级 no-follow，不给根就是裸路径读）
+                suffix = hashing.sha256_file(src, root=CORPUS)[:8]
         if suffix:
             base_target = _target_md({"title": f"{stem}.md",
                                       "category": (p or {}).get("category", "题库"),

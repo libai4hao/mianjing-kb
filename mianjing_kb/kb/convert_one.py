@@ -72,8 +72,8 @@ def img_hash(data: bytes) -> str:
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
-def docx_to_md(path: str | Path) -> str:
-    xml = docx_safety.read_docx_member(path, "word/document.xml")
+def docx_to_md(path: str | Path, *, root: Path | None = None) -> str:
+    xml = docx_safety.read_docx_member(path, "word/document.xml", root=root)
     root = ET.fromstring(xml)
     lines: list[str] = []
     body = root.find(f"{W}body")
@@ -157,9 +157,10 @@ def doc_to_text(path: str | Path) -> str:
     return data.decode("gbk", "ignore")
 
 
-def txt_to_text(path: str | Path) -> str:
-    with open(path, "rb") as f:
-        data = f.read()
+def txt_to_text(path: str | Path, *, root: Path | None = None) -> str:
+    """读纯文本：#64 给了 root 就走句柄级校验读，不再按路径裸开。"""
+    from mianjing_kb.kb import textio
+    data = textio.read_bytes(path, root=root)
     for enc in ("utf-8", "gbk", "gb18030", "utf-16"):
         try:
             return data.decode(enc)
@@ -229,35 +230,40 @@ def pdf_extract_images(doc, img_dir: str, doc_stem: str,
 
 
 def pdf_to_md(path: str | Path, img_dir: str, doc_stem: str,
-              extractor: str = "pymupdf4llm") -> tuple[str, int, int, int]:
+              extractor: str = "pymupdf4llm",
+              *, root: Path | None = None) -> tuple[str, int, int, int]:
     """PDF → markdown。L10：`open()` 出来的句柄无论成功、页数超预算还是抽取抛错都要关。
 
     原实现只在正常路径末尾 `doc.close()`，`check_page_count` 超限时直接抛错走人，
     pymupdf 的 Document 只能等 GC——批量导入里遇到一堆超页数的 PDF 就会攥着一堆
     打开的文件句柄（Windows 上还会挡住删除/移动）。
+
+    #64 残余②：pymupdf / pypdf 都只吃路径，句柄不在我们手里，所以先 `staged_copy`
+    出一份私有副本再交给它们——原件在转换过程中被换成 junction 也读不到别处。
     """
     import pymupdf
     import pymupdf4llm
 
     from mianjing_kb.kb import pdfbudget
     deadline = pdfbudget.Deadline()
-    doc = pymupdf.open(str(path))
-    try:
-        pdfbudget.check_page_count(len(doc))       # #65：文本抽取前的页数预算
-        deadline.check("页数检查")
-        refs, kept, skipped = pdf_extract_images(doc, img_dir, doc_stem, deadline)
-        if extractor == "pymupdf4llm":
-            md = pymupdf4llm.to_markdown(doc, write_images=False, show_progress=False)
-        else:  # pypdf fallback
-            from pypdf import PdfReader
-            import logging
-            logging.getLogger("pypdf").setLevel(logging.CRITICAL)
-            md = "\n\n".join((p.extract_text() or "") for p in PdfReader(str(path)).pages)
-        deadline.check("文本抽取")
-        md = normalize_ascii_dot_space(md)
-        pages = len(doc)
-    finally:
-        doc.close()
+    with paths.staged_copy(path, root=root, suffix=".pdf") as work_pdf:
+        doc = pymupdf.open(str(work_pdf))
+        try:
+            pdfbudget.check_page_count(len(doc))       # #65：文本抽取前的页数预算
+            deadline.check("页数检查")
+            refs, kept, skipped = pdf_extract_images(doc, img_dir, doc_stem, deadline)
+            if extractor == "pymupdf4llm":
+                md = pymupdf4llm.to_markdown(doc, write_images=False, show_progress=False)
+            else:  # pypdf fallback
+                from pypdf import PdfReader
+                import logging
+                logging.getLogger("pypdf").setLevel(logging.CRITICAL)
+                md = "\n\n".join((p.extract_text() or "") for p in PdfReader(str(work_pdf)).pages)
+            deadline.check("文本抽取")
+            md = normalize_ascii_dot_space(md)
+            pages = len(doc)
+        finally:
+            doc.close()
     if refs:
         md += (f"\n\n---\n\n## 配图（{len(refs)}张）\n\n"
                + "\n".join(f"![配图 原文第{p}页](./images/{fn})\n" for fn, p in refs))
@@ -338,7 +344,8 @@ def main(argv=None) -> int:
     try:
         images_dir = paths.safe_join(mdroot, out_rel.parent / "images")
         if ext == ".pdf":
-            md, pages, kept, skipped = pdf_to_md(src, str(images_dir), stem, args.extractor)
+            md, pages, kept, skipped = pdf_to_md(src, str(images_dir), stem, args.extractor,
+                                                 root=root)
             ratio = cjk_ratio(md)
             if ratio < 0.05:  # 质量门禁：中文占比过低 => 字体映射损坏
                 res.update(ok=False, err=f"低CJK({ratio:.1%})", extractor=args.extractor)
@@ -349,7 +356,7 @@ def main(argv=None) -> int:
                        imgs_kept=kept, imgs_skipped=skipped, extractor=args.extractor)
         elif ext in (".docx", ".doc", ".txt", ".md"):
             if ext == ".docx":
-                md = docx_to_md(src)
+                md = docx_to_md(src, root=root)
             elif ext == ".doc":
                 # #84：本入口常以 `python -m mianjing_kb.kb.convert_one` 直跑，
                 # 无父进程看门狗；进程内 COM 无法被打断，异常 .doc 会卡死。
@@ -359,7 +366,7 @@ def main(argv=None) -> int:
                 _dump()
                 return 1
             else:
-                md = txt_to_text(src)
+                md = txt_to_text(src, root=root)
             if not md.strip():
                 res.update(ok=False, err="空文本")
             else:

@@ -359,6 +359,8 @@ def test_resolve_text_reads_file_once(tmp_path, monkeypatch):
 
     text, digest, path = cr.resolve_text(conn, corpus, "h1")
     conn.close()
-    assert calls == [str(md)]                     # 修复前为 2 次
+    # #64 之后这一次读走 `textio.read_bytes(root=)`（句柄级 no-follow），不再经过
+    # `Path.read_bytes`；契约不变：**只读一次**，指纹与正文同源。修复前这里会是 2 次。
+    assert calls == []
     assert digest == cr._digest(body.encode("utf-8"))
     assert "JVM" in text and path == md

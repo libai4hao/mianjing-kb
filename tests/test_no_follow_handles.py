@@ -117,6 +117,70 @@ def test_staged_copy_rejects_escape(tmp_path):
             pass
 
 
+def test_handle_path_resolves_ancestor_junction(tmp_path):
+    """残余①：祖先 junction 由**句柄真实路径**兜住，不再只靠"按路径再解析一遍"。
+
+    这里不调 `open_verified`（它会先被路径复核拦下），而是直接拿句柄要真实路径——
+    证明这一层判断在"已打开的对象"上成立，与路径级检查是两套证据。
+    """
+    if os.name != "nt":
+        pytest.skip("junction 只在 Windows 上有意义")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "f.md").write_text("越界", encoding="utf-8")
+    inside = tmp_path / "inside"
+    inside.mkdir()
+    link_dir = inside / "j"
+    _link(outside, link_dir)
+
+    with paths.open_no_follow(link_dir / "f.md") as fh:      # 最终组件是普通文件，放行
+        real = paths.handle_path(fh)
+    assert real is not None
+    assert paths.resolves_inside(inside, real) is False       # 句柄说：实际在根外
+    assert str(real).startswith(str(outside.resolve()))
+
+
+def test_open_verified_survives_path_check_race(tmp_path, monkeypatch):
+    """把路径级复核打成"永远通过"（模拟校验之后才被顶替），句柄级仍须拦下。"""
+    if os.name != "nt":
+        pytest.skip("junction 只在 Windows 上有意义")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "f.md").write_text("越界", encoding="utf-8")
+    inside = tmp_path / "inside"
+    inside.mkdir()
+    link_dir = inside / "j"
+    _link(outside, link_dir)
+
+    real_resolves_inside = paths.resolves_inside
+    monkeypatch.setattr(paths, "resolves_inside",
+                        lambda root, path: True if Path(path) == link_dir / "f.md"
+                        else real_resolves_inside(root, path))
+    with pytest.raises(paths.UnsafePath, match="句柄真实路径"):
+        paths.open_verified(link_dir / "f.md", root=inside)
+
+
+def test_copy_verified_copies_bytes_and_mtime(tmp_path):
+    src = tmp_path / "a.md"
+    src.write_text("正文", encoding="utf-8")
+    dst = tmp_path / "b.md"
+    paths.copy_verified(src, dst, root=tmp_path)
+    assert dst.read_text(encoding="utf-8") == "正文"
+    assert dst.stat().st_mtime_ns == src.stat().st_mtime_ns
+
+
+def test_copy_verified_rejects_link_source(tmp_path):
+    """`shutil.copy*` 会跟着链接读别处；copy_verified 拒绝。"""
+    outside = tmp_path / "out.md"
+    outside.write_text("越界", encoding="utf-8")
+    md = tmp_path / "md"
+    md.mkdir()
+    link = md / "evil.md"
+    _link(outside, link)
+    with pytest.raises(paths.UnsafePath):
+        paths.copy_verified(link, tmp_path / "dst.md", root=md)
+
+
 def test_gate_read_text_info_accepts_root(tmp_path):
     from mianjing_kb import gate
     p = tmp_path / "m.md"

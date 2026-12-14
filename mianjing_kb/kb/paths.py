@@ -110,9 +110,9 @@ def open_no_follow(path, *, mode: str = "rb", encoding: str | None = None):
       再用 `GetFileInformationByHandleEx(FileAttributeTagInfo)` 看 reparse 位——
       置位就关句柄并抛 `UnsafePath`，不会顺着链接去读目标。
 
-    仍然不做的是"祖先目录在某级被换成 junction"的拦截（Windows 的 `FILE_FLAG_OPEN_REPARSE_POINT`
-    只作用于最终组件，逐级打开需要 `NtCreateFile` 的 relative-open），这部分由调用方
-    `resolves_inside(root, ...)` + `ensure_no_link` 覆盖，见 `docs/63` §十二。
+    **祖先目录被换成 junction** 这一层不在开打本身（`FILE_FLAG_OPEN_REPARSE_POINT` 只作用于
+    最终组件），而是由 `open_verified` 的 `handle_path()` 收口：句柄打开后向内核要"这个对象
+    实际在哪"，再按这个真实路径判根内——判的是已打开的对象，中间没有窗口可用。
     """
     p = Path(path)
     if os.name == "nt":                      # pragma: no cover - Windows 分支
@@ -130,6 +130,69 @@ def open_no_follow(path, *, mode: str = "rb", encoding: str | None = None):
             raise UnsafePath(f"最终组件是链接（拒绝跟随）: {p}") from ex
         raise
     return os.fdopen(fd, mode, encoding=encoding)
+
+
+def handle_path(fh) -> Path | None:
+    """问内核"这个已打开的句柄实际指向哪"，拿不到返回 None（#64 残余①）。
+
+    为什么不用 `Path.resolve()`：那是**按路径再解析一遍**，解析与真正读之间还有窗口；
+    句柄的真实路径是打开那一刻对象自己的身份，祖先目录里的 junction/映射盘已经被内核解析完，
+    再拿它判一次根内就补上了"祖先级被顶替"的漏洞（逐级 relative-open 要先有目录句柄，
+    这里换来的是同一个结论、少一层 Win32 依赖）。
+
+    平台实现：Windows `GetFinalPathNameByHandleW`（去掉 `\\\\?\\` 前缀，UNC 还原）；
+    Linux `/proc/self/fd/N`；macOS `fcntl(F_GETPATH)`。已删除/未链接的句柄返回 None。
+    """
+    try:
+        fd = fh.fileno()
+    except (AttributeError, ValueError, OSError):
+        return None
+    if os.name == "nt":                        # pragma: no cover - Windows 分支
+        return _handle_path_win(fd)
+    try:
+        if os.path.islink(f"/proc/self/fd/{fd}"):
+            raw = os.readlink(f"/proc/self/fd/{fd}")
+            if raw.endswith(" (deleted)"):
+                return None
+            return Path(raw)
+    except OSError:
+        pass
+    try:                                       # macOS
+        import fcntl
+        if hasattr(fcntl, "F_GETPATH"):
+            raw = fcntl.fcntl(fd, fcntl.F_GETPATH, b"\0" * 1024)
+            text = raw.split(b"\0", 1)[0].decode("utf-8", "surrogateescape")
+            return Path(text) if text else None
+    except (ImportError, OSError):
+        pass
+    return None
+
+
+def _handle_path_win(fd: int) -> Path | None:   # pragma: no cover - Windows 分支
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetFinalPathNameByHandleW.restype = wintypes.DWORD
+    kernel32.GetFinalPathNameByHandleW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR,
+                                                   wintypes.DWORD, wintypes.DWORD]
+    handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
+    size = 1024
+    while size <= 32768:
+        buf = ctypes.create_unicode_buffer(size)
+        n = kernel32.GetFinalPathNameByHandleW(handle, buf, size, 0)   # VOLUME_NAME_DOS
+        if n == 0:
+            return None
+        if n < size:
+            text = buf.value
+            if text.startswith("\\\\?\\UNC\\"):
+                text = "\\\\" + text[8:]
+            elif text.startswith("\\\\?\\"):
+                text = text[4:]
+            return Path(text) if text else None
+        size = n + 1
+    return None
 
 
 def _open_no_follow_win(p: Path) -> int:
@@ -180,16 +243,17 @@ def open_verified(path, *, root=None, expected: StatKey | None = None,
                   no_follow: bool | None = None):
     """打开文件并复核"打开的就是校验过的那个对象"，收口 safe_join 之后的 TOCTOU 窗口。
 
-    三道检查：
+    四道检查：
     1. 句柄 fstat 与路径当前 stat 的 (dev, ino) 一致——打开前后路径被换成别的文件
        （含换成链接指向别处）会在这里对不上；
-    2. 给了 root 时路径 resolve 后仍在 root 内——打开后路径再被换成越界链接也拦得住；
-    3. 给了 expected（safe_join 时的 stat_key）时逐字段比对——发现校验后内容被替换。
+    2. 给了 root 时**按句柄的真实路径**判根内（`handle_path()`）——祖先目录里某一级被换成
+       junction/软链导致越界，在打开后的对象上就能看出来；拿不到句柄真实路径时退回路径解析；
+    3. 给了 root 时路径 resolve 后仍在 root 内——兜住"句柄路径不可用"的平台/文件系统；
+    4. 给了 expected（safe_join 时的 stat_key）时逐字段比对——发现校验后内容被替换。
 
     注意打开本身在**给了 root 时**走 `open_no_follow`（#64）：清单给的路径，最终组件是
-    链接/reparse point 就根本打不开；打开后的 fstat/resolve 复核继续兜住"祖先目录被换"与
-    "内容被替换"。没给 root 的调用（探针、临时文件、用户显式指定的单个文件）保持旧语义——
-    这里的链接可能是有意的，硬拦会制造假阳性；需要的话显式传 `no_follow=True`。
+    链接/reparse point 就根本打不开。没给 root 的调用（探针、临时文件、用户显式指定的单个文件）
+    保持旧语义——这里的链接可能是有意的，硬拦会制造假阳性；需要的话显式传 `no_follow=True`。
     """
     p = Path(path)
     follow = no_follow is False or (no_follow is None and root is None)
@@ -203,14 +267,44 @@ def open_verified(path, *, root=None, expected: StatKey | None = None,
             raise UnsafePath(f"打开后路径不可用（疑似被替换）: {p}: {ex}") from ex
         if (st_fd.st_dev, st_fd.st_ino) != (st_path.st_dev, st_path.st_ino):
             raise UnsafePath(f"打开前后文件身份不一致（疑似被替换）: {p}")
-        if root is not None and not resolves_inside(root, p):
-            raise UnsafePath(f"打开后路径越出根目录（疑似被替换为链接）: {p}")
+        if root is not None:
+            real = handle_path(fh)
+            if real is not None and not resolves_inside(root, real):
+                raise UnsafePath(f"句柄真实路径越出根目录（祖先目录疑似被顶替）: {p} -> {real}")
+            if not resolves_inside(root, p):
+                raise UnsafePath(f"打开后路径越出根目录（疑似被替换为链接）: {p}")
         if expected is not None and stat_key(st_fd) != tuple(expected):
             raise UnsafePath(f"打开后文件与校验快照不一致（疑似被替换）: {p}")
         return fh
     except BaseException:
         fh.close()
         raise
+
+
+def copy_verified(src, dst, *, root: Path | None = None,
+                  expected: StatKey | None = None, chunk: int = 1 << 20) -> Path:
+    """`shutil.copy*` 的替代：**用校验过的句柄读**，自己写目标（#64 残余②）。
+
+    为什么不能直接 `shutil.copy2`：它按路径重新打开源文件，句柄不在我们手里，
+    路径被换成链接就跟着读别处。这里源侧走 `open_verified`（句柄级 no-follow + 身份复核 +
+    句柄真实路径判根内），目标侧是我们自己的路径，写多少就是读到多少。
+
+    与 `staged_copy` 的分工：`staged_copy` 是"交给外部库/进程打开"（临时副本）；
+    这里是"我们自己复制一份存档/备份"（目标由调用方指定）。
+    """
+    src_p, dst_p = Path(src), Path(dst)
+    with open_verified(src_p, root=root, expected=expected) as fin, dst_p.open("wb") as fout:
+        while True:
+            block = fin.read(chunk)
+            if not block:
+                break
+            fout.write(block)
+    try:
+        st = src_p.stat()
+        os.utime(dst_p, ns=(st.st_atime_ns, st.st_mtime_ns))   # 等价 copy2 的元数据保留
+    except OSError:
+        pass
+    return dst_p
 
 
 @contextlib.contextmanager
