@@ -84,7 +84,10 @@ def _check_code_and_ledger(c: Checker, docs_only: bool) -> None:
         h = heads.get(tid, "")
         c.check(f"台账 {tid} 已完成", "【已完成】" in h, h[:50] or "无该条目")
     pending = [k for k, v in heads.items() if "【未做】" in v]
-    c.check("台账只有 T107 未做", pending == ["T107"], str(pending))
+    c.check("台账无【未做】条目", not pending, str(pending))
+    # T107 是"口径复核后判不成立、不改代码"的收口，不是漏做——必须写明结论
+    c.check("T107 口径复核有结论",
+            "【已完成】" in heads.get("T107", "") and "不成立" in ledger)
     c.check("台账有第二批落地表", "第二批修复落地" in ledger)
 
     # 4 用例事实：不要 xfail，本批每条都有对应用例
