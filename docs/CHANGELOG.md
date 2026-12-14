@@ -6,6 +6,20 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（代码↔文档一致性复核：docs/29 基线更新、枚举用例、陈旧读数清理）
+
+- **`docs/29` 新增 §0.2 "2026-12-15 金标回灌后的基线"**：177 条金标（agree 80 / disagree 15 / gold 82）、
+  `matched 175`、`topic_acc 0.8114` / CI [0.7470, 0.8625]、`qtype/difficulty 0.7478`、
+  盲标 0.4545 / `acc_corrected 0.6010`、`schema_version` 顶到 027、`golden_labels_history` 5 行。
+  §0 表的 `golden_labels` 行加"已增至 177"指引；§0.1 保留为回灌前时点快照并标注不要混用。
+- **清掉 4 处陈旧读数/状态**：`docs/68` §1.1（现状表标注时点 + 指向 §0.2）、§8.6 第 3 行
+  `topic_acc` 改 0.8114；`docs/README` 的 `docs/68` 状态行从"剩余只有人工标注→回灌→--eval"
+  改为已闭环 + 剩余项；§一 清单字段与 §8.1 `golden_load` 行补 `keep` 与"比既有 gold"语义。
+- **新增用例 `test_verdict_enum_matches_batch_label`**：钉住 `scripts/golden_todo_csv.py` 的
+  `VERDICTS` 与 `batch_label.GOLDEN_VERDICTS` 同值（T92 的 qtype 就是两侧各写一份枚举漂掉的）。
+- 校验：24 项一致性核对（迁移数/枚举/库列/读数/区间/history 行数/代码行为/prompt 条款/无残留旧读数）
+  全通过；`pytest` 1,706 passed / 6 xfailed；`doc_audit` 72 份通过；`privacy_scan` 0 命中；`ruff` 绿。
+
 ## 2026-12-15（T96：关键词兜底被证伪，打标 prompt 补求职类优先级）
 
 - **`build_system_prompt` 补 topic 优先级条款**：题干主体是求职动机/面试过程/岗位理解/个人特质时

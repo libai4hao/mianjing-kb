@@ -329,3 +329,15 @@ def test_bad_values_and_foreign_hash_rejected(gtc, tmp_path):
         w.writerows(rows)
     res = gtc.to_json(sheet, src, tmp_path / "o.json")
     assert res["ok"] is False and "不在 --src 清单中" in res["errors"][0]
+
+
+def test_verdict_enum_matches_batch_label(gtc):
+    """verdict 合法集必须与 `batch_label.GOLDEN_VERDICTS` 同值（T97 后多一个 keep）。
+
+    两侧各写一份枚举，T92 的 qtype 就是这么漂的：`keep` 只在 CSV 侧被拒，标注表里填了
+    `keep` 的行会在 `--to-json` 整批失败，而错误信息只说"非法"，不指向"两侧不同步"。
+    """
+    from mianjing_kb.batch_label import GOLDEN_VERDICTS as LOAD_VERDICTS
+
+    assert tuple(gtc.VERDICTS) == tuple(LOAD_VERDICTS)
+    assert "keep" in gtc.VERDICTS
