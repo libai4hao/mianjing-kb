@@ -6,6 +6,17 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-14（金标标注通道：qtype 枚举对齐 + 回归用例）
+
+- **修 `scripts/golden_todo_csv.py` 的 `QTYPES`**：原值 `八股/场景/项目/手撕` 与
+  `batch_label.QTYPES`（`八股/算法/HR/场景/项目`）不同值——`--to-json` 把合法的 `算法`/`HR`
+  判非法（120 条金标标注里 6 条 qtype gold 被这一关拦下），同时放行语料中不存在的 `手撕`。
+- **新增用例** `tests/test_golden_todo_csv.py::test_qtype_enum_matches_batch_label`：断言两侧同值、
+  `算法`/`HR` 往返通过、`手撕` 被拒。只改常量不加断言，下一次增删枚举仍会静默漂移。
+- 验证：`pytest tests/test_golden_todo_csv.py` 8 passed、`ruff check` 干净、真实清单 `--to-json` 120/120。
+- 同轮记录项进 `docs/68` §九 与台账 **T92–T94**（T93：表格 `current_*` 快照与 `agree` 取库内值
+  语义不一致，待拍板；T94：既有金标 2 条 hash 失配无告警）。
+
 ## 2026-12-14（外发只读审阅通道：方案定稿 + 代码落地，dry-run 通过）
 
 - **新增 `scripts/external_review.py`**（外发只读审阅通道，独立于 `llm_client`）：`--dry-run`（只打包+脱敏，
