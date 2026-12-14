@@ -6,6 +6,34 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-14（外发只读审阅通道：方案定稿 + 代码落地，dry-run 通过）
+
+- **新增 `scripts/external_review.py`**（外发只读审阅通道，独立于 `llm_client`）：`--dry-run`（只打包+脱敏，
+  不联网）/ `--send --model ds|glm [--unit]`（真发）/ `--merge`（两模型候选并集去重）/
+  `--validate`（本地 schema）/ `--report-check`（报告提交前自检）/ `--out-dir`。
+  - **4 个审阅单元**（`privacy_scan` / `paths`+`hashing` / `llm_client`+`probe_provider` / `wlock`），
+    依赖模块以只读上下文随主模块发、不单独审计；`wlock` 因与三个主模块无依赖关系升为独立单元。
+  - **传输护栏**：只允许 https、**禁代理**（空 `ProxyHandler` + 守卫）、**禁重定向**（3xx 直接失败）、
+    超时 180s 不重试、响应封顶 4MB、错误体封顶 500 字节并脱敏；key 只进请求头，不入返回值/异常/落盘。
+  - **脱敏**：本机根路径 → `<REPO>`/`<HOME>`/`<BUILD>`，再套 `privacy_scan.RULES`（单一事实来源）+
+    两条保守补充规则（`Bearer <token>`、`*_KEY/_TOKEN/_SECRET="<字面量>"`）；**不设豁免**，命中数写进 manifest，
+    命中 >0 的单元在 prompt 末尾附 `MASK_NOTE`（说明占位符是发送方遮蔽的示例，不是代码缺陷）。
+  - **授权闸是本工具自己的** `EXT_REVIEW_ALLOW_UPLOAD=1`（不复用被审模块 `llm_client` 的
+    `LLM_ALLOW_CONTENT_UPLOAD`）；每模型 `EXT_REVIEW_DS_/GLM_KEY/_BASE/_MODEL`，端点不硬编码、不落盘。
+- **新增 `tests/test_external_review.py`**（31 例）：单元划分与真实 import 关系、六文件行数表、脱敏、
+  不设豁免 + `MASK_NOTE`、prompt 约束、本地 schema（拒 `severity`/`confirmed`/错 verdict/未知 module）、
+  JSON 数组抽取容错、归并去重与保留单模型命中、报告自检与 `external-review: allow-url` 逃生口、
+  传输护栏（key 不入日志/落盘、外发闸未放行不发）、dry-run 不联网。
+- **dry-run 实测**：6 文件 / 1,703 行 / 62,994 字符 / **16,819 token 每模型**（8 次调用 ≈ 33.6k 输入 token，
+  约为原估 30 万的 1/9）；脱敏命中 9 处，全部是 `privacy_scan.py` 自身的规则示例。
+- **方案修正（`docs/68` §二 / §2.8 / §8.7）**：① 依赖方向写反（`open_verified` 定义在 `paths.py`，
+  `hashing` 是消费方）；② 授权闸不应复用被审模块的闸；③ `validate-findings.cjs`/`report-schema.json`/
+  `security-audit` 在本仓库不存在 → 改为脚本自带 schema；④ 成本按单元化重估；⑤ 行数表复核无误
+  （先前 1,466 是 PowerShell 计数口径差异，非文档漂移）。台账 T44 补注。
+- **未真发**：DS v4-flash / GLM flash 的 key 与端点未提供；产物只在 `build/external_review/`（gitignored），
+  未写台账、未改仓库其他文件。校验：`pytest tests/test_external_review.py` 31 passed、`ruff check` 全绿、
+  `privacy_scan --staged` 0 命中。
+
 ## 2026-12-14（T20 生产侧执行 + 配额分配修正）
 
 - **生产库 apply 025 + 026**：生产原为 `024_label_facts_orphaned`，持 `kb` 写锁（等 `kb refresh --reembed` 释放）
