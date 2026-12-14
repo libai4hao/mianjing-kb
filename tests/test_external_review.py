@@ -72,7 +72,7 @@ def test_payload_roles_and_line_counts(er):
     lines = {f["path"]: f["lines"] for p in payloads.values() for f in p["files"]}
     assert lines == {
         "mianjing_kb/privacy_scan.py": 257,
-        "mianjing_kb/kb/paths.py": 268,
+        "mianjing_kb/kb/paths.py": 294,
         "mianjing_kb/kb/hashing.py": 110,
         "mianjing_kb/llm_client.py": 766,
         "mianjing_kb/probe_provider.py": 288,

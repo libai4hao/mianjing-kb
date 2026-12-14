@@ -408,24 +408,27 @@ PAIRS = [
 ]
 
 
-def pix_fp(pdf_path: Path, dpi: int = 72, with_meta: bool = False):
+def pix_fp(pdf_path: Path, dpi: int = 72, with_meta: bool = False, *, root: Path | None = None):
     """PDF 像素指纹：采样 10%/35%/60%/85% 四页渲染 md5 拼接（语料侧同款）。
 
     with_meta=True 时返回 {"fp", "page_count", "dpi"}，便于区分 PyMuPDF 版本/页数差异。
     #43：渲染前按页盒几何核算像素预算，超大页盒拒绝而不是先分配。
+    #64 残余②：pymupdf 只吃路径，句柄不在我们手里——给了 root 时先把校验过的那份
+    复制进私有临时目录，渲染我们自己的副本，原路径被换件也影响不到。
     """
     import pymupdf
 
     from mianjing_kb.kb import pdfbudget
-    with pymupdf.open(str(pdf_path)) as doc:
-        n = doc.page_count
-        picks = sorted({min(int(n * r), n - 1) for r in (0.1, 0.35, 0.6, 0.85)})
-        parts = []
-        for i in picks:
-            page = doc[i]
-            pdfbudget.check_render_geometry(page.rect.width, page.rect.height, dpi)
-            parts.append(hashlib.md5(page.get_pixmap(dpi=dpi).samples).hexdigest()[:8])
-        fp = "".join(parts)
+    with paths.staged_copy(pdf_path, root=root, suffix=".pdf") as staged:
+        with pymupdf.open(str(staged)) as doc:
+            n = doc.page_count
+            picks = sorted({min(int(n * r), n - 1) for r in (0.1, 0.35, 0.6, 0.85)})
+            parts = []
+            for i in picks:
+                page = doc[i]
+                pdfbudget.check_render_geometry(page.rect.width, page.rect.height, dpi)
+                parts.append(hashlib.md5(page.get_pixmap(dpi=dpi).samples).hexdigest()[:8])
+            fp = "".join(parts)
     return {"fp": fp, "page_count": n, "dpi": dpi} if with_meta else fp
 
 
@@ -515,7 +518,8 @@ def run_sentinel() -> bool:
             pair_miss += 1
             continue
         try:
-            fa, fb = pix_fp(pa, with_meta=True), pix_fp(pb, with_meta=True)
+            fa = pix_fp(pa, with_meta=True, root=config.CORPUS_ROOT)
+            fb = pix_fp(pb, with_meta=True, root=config.CORPUS_ROOT)
             same = fa["fp"] == fb["fp"] and fa["page_count"] == fb["page_count"]
         except Exception as ex:  # noqa: BLE001 —— 渲染失败记 MISS，不算退化
             print(f"  MISS  渲染失败 {type(ex).__name__}  {Path(b).name}")
@@ -586,9 +590,9 @@ def cross_check(raw: str) -> dict:
     }
 
 
-def gate_file_ledger(path: Path) -> dict:
+def gate_file_ledger(path: Path, *, root: Path | None = None) -> dict:
     """gate_results 台账口径：textmetrics 四态（schema 001 verdict 注释口径）。"""
-    raw, enc = read_text_info(path)
+    raw, enc = read_text_info(path, root=root)
     clean = textmetrics.strip_markdown_noise(raw)
     m = textmetrics.metrics(clean)
     v = textmetrics.verdict(
@@ -658,7 +662,7 @@ def _write_md_dir_ledger(conn, md_dir: Path) -> None:
     current = set()
     kept_audit: list[str] = []
     for p in sorted(md_dir.rglob("*.md")):
-        r = gate_file_ledger(p)
+        r = gate_file_ledger(p, root=md_dir)
         current.add(path_key(r["md_path"]))
         # 评审 T51：`md_path` 是主键，原来的 INSERT OR REPLACE 会把同路径的 --audit 行整行换掉
         # （doc_hash/md_hash 归 NULL，而 audit 清理循环只认 doc_hash IS NOT NULL → 无法自愈，

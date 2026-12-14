@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import stat
@@ -210,6 +211,31 @@ def open_verified(path, *, root=None, expected: StatKey | None = None,
     except BaseException:
         fh.close()
         raise
+
+
+@contextlib.contextmanager
+def staged_copy(path, *, root: Path | None = None, suffix: str | None = None):
+    """把校验过的文件**复制到私有临时目录**，再把临时路径交给外部库（#64 残余②）。
+
+    为什么要复制：`pymupdf.open()` / OCR 子进程 / `shutil.copy*` 都只吃路径，句柄不在我们手里，
+    "复核到打开"之间的窗口没法用 no-follow 关掉。这里改成：用 `open_verified`（句柄级 no-follow +
+    身份复核）读一次，写进 `mkdtemp` 出来的私有目录（随机名、随机目录），外部库打开的是**我们自己的
+    那份副本**——原路径再怎么被换件也影响不到它。读到的内容还是校验通过的那一版。
+
+    代价是一次全量拷贝（大 PDF 上是百 MB 级 IO），所以只用在"交接给外部进程/库"的地方，
+    不要拿它替代普通读取。退出时连同临时目录一起删。
+    """
+    import shutil
+    import tempfile
+    src = Path(path)
+    tmpdir = Path(tempfile.mkdtemp(prefix="kb-stage-"))
+    try:
+        dst = tmpdir / f"payload{(suffix if suffix is not None else src.suffix)}"
+        with open_verified(src, root=root) as fin, dst.open("wb") as fout:
+            shutil.copyfileobj(fin, fout, 1 << 20)
+        yield dst
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 def resolves_inside(root: Path, path: Path) -> bool:

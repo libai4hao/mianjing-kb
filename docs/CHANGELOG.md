@@ -6,6 +6,18 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（#64 残余②：外部库交接改私有副本；T20 第二批金标清单导出）
+
+- `kb/paths.staged_copy()`：`open_verified` 读一次 → 写进 `mkdtemp` 私有目录 → 外部库打开**副本**。
+  `pymupdf` 只吃路径、句柄拿不到，"复核到打开"的窗口只能这么关；原路径被换件不影响副本
+  （用例里把原文件写坏后副本内容不变）。`gate.pix_fp` 已接线，`gate_file_ledger` /
+  `_write_md_dir_ledger` 补 `root=`。代价是一次全量拷贝，只用在交接点。
+- T20：`--golden-export 200` 导出第二批待标清单（`build/golden_todo_batch2.json`，
+  199 条 / 130 层 / 49 主题 / 盲标 40），金标 177/500，还差 323。填 `topic_gold` 后
+  `--golden-load` 回灌再 `--eval`。
+- 残余（记台账 T44）：祖先级 relative-open、OCR 子进程与 `shutil.copy*` 的静态复核窗口、
+  其余未接线读取点。
+
 ## 2026-12-15（#64 主体第一步：句柄级 no-follow 原语）
 
 - `kb/paths.open_no_follow()`：POSIX `os.open(O_NOFOLLOW)`；Windows `CreateFileW(FILE_FLAG_OPEN_REPARSE_POINT)`

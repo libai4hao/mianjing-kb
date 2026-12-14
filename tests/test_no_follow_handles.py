@@ -89,6 +89,34 @@ def test_textio_without_root_keeps_old_behaviour(tmp_path):
     assert textio.read_text(p) == "ok"
 
 
+def test_staged_copy_hands_over_private_copie(tmp_path):
+    """#64 残余②：交接外部库时给的是我们自己的副本，原路径被换件影响不到它。"""
+    src = tmp_path / "doc.pdf"
+    src.write_bytes(b"%PDF-1.4 payload")
+    seen = {}
+    with paths.staged_copy(src, root=tmp_path, suffix=".pdf") as staged:
+        seen["path"] = staged
+        assert staged != src
+        assert staged.read_bytes() == src.read_bytes()
+        assert staged.suffix == ".pdf"
+        # 复制期间把原文件换掉：副本不受影响
+        src.write_bytes(b"swapped")
+        assert staged.read_bytes() == b"%PDF-1.4 payload"
+    assert not Path(seen["path"]).exists()          # 退出即清临时目录
+
+
+def test_staged_copy_rejects_escape(tmp_path):
+    md = tmp_path / "md"
+    md.mkdir()
+    outside = tmp_path / "o.pdf"
+    outside.write_bytes(b"x")
+    link = md / "evil.pdf"
+    _link(outside, link)
+    with pytest.raises(paths.UnsafePath):
+        with paths.staged_copy(link, root=md):
+            pass
+
+
 def test_gate_read_text_info_accepts_root(tmp_path):
     from mianjing_kb import gate
     p = tmp_path / "m.md"
