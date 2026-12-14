@@ -925,6 +925,59 @@ def test_store_refuses_unmatched_governance_field(tmp_env, field, value):
         (h, "different-hash")).fetchone()[0] == 1
 
 
+def test_store_snapshot_state_allows_replacement_and_keeps_fields(tmp_env):
+    """T43 方案 A：显式 `snapshot_state` 时，对不齐的治理字段先落快照再替换，事后可重挂。
+
+    默认（不给开关）仍是 fail-closed——上面几条用例已经把那条契约钉住了；
+    这里验证"愿意换一条路"时数据不丢：快照进库 → 替换成功 → reattach 挂回新题。
+    """
+    from mianjing_kb import remap_state as rs
+
+    corpus, conn = tmp_env
+    h, _ = _seed_doc(conn, corpus, "snap.md", MD_A)
+    rows = extract.extract_doc(h, corpus / "snap.md")
+    extract.store(conn, h, rows)
+    old = conn.execute("SELECT qid FROM questions WHERE doc_hash=? AND seq=1", (h,)).fetchone()
+    conn.execute("UPDATE questions SET topic='Redis', tags='[\"RDB\"]' WHERE qid=?",
+                 (old["qid"],))
+    conn.commit()
+    changed = [dict(r) for r in rows]
+    changed[0]["q_norm_hash"] = "snapped-hash"
+
+    report: dict = {}
+    extract.store(conn, h, changed, snapshot_state=True, loss_report=report)
+    assert report["state_snapshotted"] == 1
+    assert "state_snapshot_note" in report
+    assert rs.pending(conn)["rows"] == 1
+
+    res = rs.reattach(conn, apply=True)
+    assert res["rows_updated"] == 1
+    row = conn.execute(
+        "SELECT topic, tags, q_norm_hash FROM questions WHERE doc_hash=? AND seq=1", (h,)
+    ).fetchone()
+    assert row["topic"] == "Redis" and row["tags"] == '["RDB"]'
+    assert row["q_norm_hash"] == "snapped-hash"     # 新题的 hash 没被旧值改回去
+    assert rs.pending(conn)["rows"] == 0
+
+
+def test_store_snapshot_state_without_table_stays_fail_closed(tmp_env):
+    """没有迁移 025 的库：明确拒绝，而不是把"落不了快照"当成"不用落"。"""
+    corpus, conn = tmp_env
+    h, _ = _seed_doc(conn, corpus, "snap2.md", MD_A)
+    rows = extract.extract_doc(h, corpus / "snap2.md")
+    extract.store(conn, h, rows)
+    old = conn.execute("SELECT qid FROM questions WHERE doc_hash=? AND seq=1", (h,)).fetchone()
+    conn.execute("UPDATE questions SET topic='Redis' WHERE qid=?", (old["qid"],))
+    conn.commit()
+    conn.execute("DROP TABLE governed_snapshots")
+    conn.commit()
+    changed = [dict(r) for r in rows]
+    changed[0]["q_norm_hash"] = "no-table-hash"
+
+    with pytest.raises(extract.StateLossError, match="governed_snapshots"):
+        extract.store(conn, h, changed, snapshot_state=True)
+
+
 def test_store_does_not_inherit_default_qtype(tmp_env):
     """M2：`八股` 是抽取默认值，不是治理证据——它不许覆盖 chunker 新判的题型。
 

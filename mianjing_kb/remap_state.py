@@ -255,24 +255,192 @@ def _read_doc_list(path: Path) -> list[str]:
             if l.strip() and not l.startswith("#")]
 
 
+# ---------------- 库内快照（T43 方案 A） ----------------
+# 文件式快照要求人手工"先 snapshot、再 extract、再 apply"，中间任何一步漏掉就会丢治理字段。
+# 库内快照把这一步交给程序：extract 替换前自动 capture，替换后由 reattach 重挂，
+# 于是"保护"从"永久拦截"变成"可重算的延迟重挂"。
+
+SNAPSHOT_TABLE = "governed_snapshots"
+SNAPSHOT_FIELDS = LABEL_COLS + ANSWER_COLS
+
+
+def has_snapshot_table(conn: sqlite3.Connection) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (SNAPSHOT_TABLE,)
+    ).fetchone() is not None
+
+
+def _snapshot_fields(row: dict) -> dict:
+    """只快照**有值**的治理字段：空值存进去毫无意义，还会让"只补空不覆盖"误判成有治理数据。"""
+    return {c: row[c] for c in SNAPSHOT_FIELDS if c in row and _present(row.get(c))}
+
+
+def capture(conn: sqlite3.Connection, doc_hash: str, rows: list[dict], *,
+            now: str | None = None) -> int:
+    """把一批旧题的治理字段写进库内快照（幂等）。返回写入行数。
+
+    同一 `(doc_hash, q_norm_hash, q_text)` 重复捕获时刷新字段并**清回未应用**：又重切了一轮，
+    上一轮的挂载结果已经失效，要按新题再挂一次。表不存在（旧库未迁到 025）时返回 0，
+    调用方据此维持原 fail-closed。
+    """
+    if not has_snapshot_table(conn):
+        return 0
+    ts = now or datetime.now().strftime(NOW_FMT)
+    n = 0
+    for row in rows:
+        fields = _snapshot_fields(row)
+        if not fields:
+            continue
+        conn.execute(
+            "INSERT INTO governed_snapshots (doc_hash,q_norm_hash,qid,q_text,fields,captured_at) "
+            "VALUES (?,?,?,?,?,?) "
+            "ON CONFLICT(doc_hash,q_norm_hash,q_text) DO UPDATE SET "
+            " fields=excluded.fields, captured_at=excluded.captured_at, qid=excluded.qid, "
+            " applied_at=NULL, applied_qid=NULL, applied_how=NULL, applied_score=NULL",
+            (doc_hash, str(row.get("q_norm_hash") or ""), row.get("qid"),
+             str(row.get("q_text") or ""), json.dumps(fields, ensure_ascii=False), ts))
+        n += 1
+    return n
+
+
+def pending(conn: sqlite3.Connection, doc_hashes: list[str] | None = None) -> dict:
+    """待重挂的快照行统计（供 status / 运维一眼看到"还有多少治理字段没挂回去"）。"""
+    if not has_snapshot_table(conn):
+        return {"available": False, "docs": 0, "rows": 0}
+    where, params = "applied_at IS NULL", []
+    if doc_hashes:
+        where += f" AND doc_hash IN ({','.join('?' * len(doc_hashes))})"
+        params = list(doc_hashes)
+    row = conn.execute(
+        f"SELECT COUNT(DISTINCT doc_hash), COUNT(*) FROM governed_snapshots WHERE {where}",
+        params).fetchone()
+    return {"available": True, "docs": row[0] or 0, "rows": row[1] or 0}
+
+
+def reattach(conn: sqlite3.Connection, *, doc_hashes: list[str] | None = None,
+             apply: bool = False, min_ratio: float = DEFAULT_MIN_RATIO) -> dict:
+    """把库内快照里的治理字段挂回当前题（与文件式 `apply_snapshot` 同判据）。
+
+    「精确 hash > 包含关系 > 文本相似度」1:1 贪心匹配，只补空不覆盖；匹配上的快照行标
+    `applied_at`，没匹配上的**保持未应用**（下次重切后还有机会挂上），并在结果里计数。
+    """
+    result: dict = {"docs": {}, "matched": 0, "rows_updated": 0, "fields": {},
+                    "unmatched": 0, "applied": False}
+    if not has_snapshot_table(conn):
+        result["error"] = "本库没有 governed_snapshots（先应用迁移 025）"
+        return result
+    where, params = "applied_at IS NULL", []
+    if doc_hashes:
+        where += f" AND doc_hash IN ({','.join('?' * len(doc_hashes))})"
+        params = list(doc_hashes)
+    rows = conn.execute(
+        f"SELECT id,doc_hash,q_norm_hash,qid,q_text,fields FROM governed_snapshots "
+        f"WHERE {where} ORDER BY doc_hash, id", params).fetchall()
+    if not rows:
+        return result
+    label_cols, answer_cols = _tracked_columns(conn)
+    by_doc: dict[str, list] = {}
+    for r in rows:                     # 不依赖 row_factory：CLI 与测试连接都可能是 tuple
+        by_doc.setdefault(r[1], []).append(r)
+    ts = datetime.now().strftime(NOW_FMT)
+    updates: list[tuple[int, dict]] = []          # (新题 qid, 字段更新)
+    marks: list[tuple[str, int, int, str, float]] = []   # (applied_at, 快照id, 新qid, how, score)
+    for dh, snaps in by_doc.items():
+        old_rows = []
+        for s in snaps:                # 列序：id, doc_hash, q_norm_hash, qid, q_text, fields
+            extra = json.loads(s[5] or "{}")
+            old_rows.append({"qid": s[3], "q_text": s[4], "q_norm_hash": s[2], **extra})
+        cur_rows = [dict(zip(["qid", "q_text", "q_norm_hash", *label_cols, *answer_cols], r))
+                    for r in conn.execute(
+                        f"SELECT qid,q_text,q_norm_hash,{','.join([*label_cols, *answer_cols])} "
+                        "FROM questions WHERE doc_hash=? ORDER BY qid", (dh,))]
+        info = plan_doc(old_rows, cur_rows, min_ratio)
+        pairs = info.pop("matched_pairs")
+        for pair in pairs:
+            old = old_rows[pair["old_index"]]
+            new = cur_rows[pair["new_index"]]
+            delta = _merge_into(new, old, label_cols, answer_cols)
+            if delta:
+                updates.append((int(new["qid"]), delta))
+            marks.append((ts, snaps[pair["old_index"]][0], int(new["qid"]),
+                          pair["how"], float(pair["score"])))
+        result["docs"][dh] = {k: v for k, v in info.items() if k != "unmatched_samples"}
+        result["unmatched"] += info["unmatched_governed"]
+    result["matched"] = len(marks)
+    result["rows_updated"] = len(updates)
+    for _qid, delta in updates:
+        for col in delta:
+            result["fields"][col] = result["fields"].get(col, 0) + 1
+    if apply:
+        for qid, delta in updates:
+            cols = list(delta)
+            conn.execute(
+                f"UPDATE questions SET {','.join(f'{c}=?' for c in cols)} WHERE qid=?",
+                [*[delta[c] for c in cols], qid])
+        for at, sid, qid, how, score in marks:
+            conn.execute(
+                "UPDATE governed_snapshots SET applied_at=?, applied_qid=?, applied_how=?, "
+                "applied_score=? WHERE id=?", (at, qid, how, score, sid))
+        result["applied"] = True
+    return result
+
+
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="治理字段重挂：snapshot / apply 两段式")
+    ap = argparse.ArgumentParser(description="治理字段重挂：文件快照 / 库内快照 / 重挂")
     ap.add_argument("--db", required=True, help="目标库（kb.sqlite）")
     ap.add_argument("--doc-hash", action="append", default=[], help="目标 doc_hash，可给多次")
     ap.add_argument("--doc-list", help="每行一个 doc_hash 的清单")
-    ap.add_argument("--snapshot", required=True, help="快照文件：无 --apply 时写入，有 --apply 时读取")
+    ap.add_argument("--snapshot", help="快照文件：无 --apply 时写入，有 --apply 时读取")
     ap.add_argument("--min-ratio", type=float, default=DEFAULT_MIN_RATIO, help="文本相似度阈值")
     ap.add_argument("--apply", action="store_true", help="真正写库（默认只出计划）")
     ap.add_argument("--md-root", help="20-题库MD 根目录；给了就顺带记 md_rel 供预演用")
     ap.add_argument("--preview", action="store_true",
                     help="预演：按生产链路重切 md，只看快照旧题能挂回多少（只读）")
+    ap.add_argument("--reattach", action="store_true",
+                    help="把库内快照（governed_snapshots）里的治理字段挂回当前题（默认只出计划）")
+    ap.add_argument("--pending", action="store_true", help="只打印库内待重挂的快照行数")
     args = ap.parse_args(argv)
 
     path = Path(args.db)
     if not path.exists():
         print(json.dumps({"error": f"数据库不存在：{path}"}, ensure_ascii=False))
         return 2
-    snap_path = Path(args.snapshot)
+    if args.pending:
+        conn = sqlite3.connect(kbdb.ro_uri(path), uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            res = pending(conn, list(args.doc_hash) or None)
+        finally:
+            conn.close()
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+        return 0 if res.get("available", True) else 2
+    if args.reattach:
+        hashes = list(args.doc_hash)
+        if args.doc_list:
+            hashes += _read_doc_list(Path(args.doc_list))
+        try:
+            with wlock.write_lock(wlock.lock_name_for_target(path), tool="remap_state",
+                                  build_dir=path.parent, wait_sec=30.0, target=path):
+                backup = kbdb.backup_db(path) if args.apply else None
+                conn = sqlite3.connect(str(path))
+                conn.row_factory = sqlite3.Row
+                try:
+                    with conn:
+                        res = reattach(conn, doc_hashes=hashes or None,
+                                       apply=args.apply, min_ratio=args.min_ratio)
+                    if backup:
+                        res["backup"] = str(backup)
+                finally:
+                    conn.close()
+        except wlock.LockHeld as ex:
+            print(json.dumps({"verdict": "ABORT", "why": str(ex)}, ensure_ascii=False, indent=1))
+            return 2
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+        return 0 if "error" not in res else 2
+
+    snap_path = Path(args.snapshot) if args.snapshot else None
+    if snap_path is None:
+        ap.error("需要 --snapshot（文件快照）或 --reattach / --pending（库内快照）")
 
     if args.preview:
         snap = json.loads(snap_path.read_text(encoding="utf-8"))

@@ -229,7 +229,7 @@ def mark_status(conn, doc_hashes: list[str], new_status: str, only_from=status.I
 
 
 def purge_orphans(conn, pool_keys: set[str], *, allow_state_loss: bool = False,
-                  loss_report: dict | None = None) -> int:
+                  snapshot_state: bool = False, loss_report: dict | None = None) -> int:
     """清理孤儿题行；不可重建数据未被显式授权丢弃时整批拒绝。"""
     stale = [r[0] for r in conn.execute("SELECT DISTINCT doc_hash FROM questions").fetchall()
              if r[0] not in pool_keys]
@@ -241,7 +241,7 @@ def purge_orphans(conn, pool_keys: set[str], *, allow_state_loss: bool = False,
         report = {}
         _prepare_rows_preserving_state(
             conn, doc_hash, [], allow_state_loss=allow_state_loss,
-            loss_report=report, removing_docs=stale_docs)
+            snapshot_state=snapshot_state, loss_report=report, removing_docs=stale_docs)
         if not report.get("recomputable_state_count"):
             continue
         qids = report["recomputable_state_qids"]
@@ -372,6 +372,7 @@ class StateLossError(RuntimeError):
 
 def _prepare_rows_preserving_state(conn, doc_hash: str, rows: list[dict], *,
                                    allow_state_loss: bool = False,
+                                   snapshot_state: bool = False,
                                    loss_report: dict | None = None,
                                    removing_docs: set[str] | None = None) -> list[dict]:
     columns = {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
@@ -382,7 +383,9 @@ def _prepare_rows_preserving_state(conn, doc_hash: str, rows: list[dict], *,
         "topic", "qtype", "difficulty", "tags", "position", "quality", "canonical_q"
     ) if c in columns)
     tracked = answer_cols + label_cols
-    select_cols = ["qid", "q_norm_hash", *tracked]
+    # q_text 必须一起读：T43 的库内快照靠它跟新题做「包含 / 相似度」匹配，
+    # 只存 hash 的话 hash 一变就再也挂不回去（快照等于白存）。
+    select_cols = ["qid", "q_norm_hash", "q_text", *tracked]
     old_rows = [dict(zip(select_cols, row)) for row in conn.execute(
         f"SELECT {','.join(select_cols)} FROM questions WHERE doc_hash=? ORDER BY qid", (doc_hash,)
     ).fetchall()]
@@ -473,16 +476,46 @@ def _prepare_rows_preserving_state(conn, doc_hash: str, rows: list[dict], *,
             "recomputable_state_qids": recomputable_state_qids,
             "recomputable_state_count": len(recomputable_state_qids),
             "recomputable_state_fields": recomputable_state_fields}
+    # T43 方案 A：显式 `snapshot_state` 时，拦截从"禁止替换"降级为"先落快照、可重算重挂"。
+    # 只覆盖**题目行上的治理字段**（标签/补答溯源）；`label_facts` 失去最后引用仍照旧阻断
+    # ——那类要靠 `batch_label --mark-orphan-facts-apply` 处置，不在本机制的承诺范围内。
+    # 默认不开：这是改变"重抽必须人工确认"契约的行为开关，由调用方显式选择。
+    snapshotted = 0
+    if snapshot_state and unmatched_qids:
+        try:
+            from mianjing_kb import remap_state as _rs
+        except ImportError:            # 极端裁剪环境：维持原 fail-closed
+            _rs = None
+        if _rs is None or not _rs.has_snapshot_table(conn):
+            raise StateLossError(
+                f"重抽 {doc_hash} 要求先落治理字段快照，但本库没有 governed_snapshots"
+                "（迁移 025 未应用）。请先升级库或去掉 --snapshot-state。",
+                details={**loss, "reason": "snapshot_table_missing"})
+        wanted = set(unmatched_qids)
+        snapshotted = _rs.capture(
+            conn, doc_hash, [r for r in old_rows if r.get("qid") in wanted])
+    loss["state_snapshotted"] = snapshotted
     if loss_report is not None:
         loss_report.update(loss)
-    if (unmatched_qids or lost_fact_hashes) and not allow_state_loss:
-        sample_qids = ",".join(str(x) for x in unmatched_qids[:10]) or "-"
+    if lost_fact_hashes and not allow_state_loss:
         sample_hashes = ",".join(lost_fact_hashes[:5]) or "-"
         raise StateLossError(
+            f"重抽 {doc_hash} 将失去最后引用的 label_facts {len(lost_fact_hashes)} 条 "
+            f"(hash={sample_hashes})。事实行不在题目行上，快照机制覆盖不到；先确认可丢，"
+            "或改用 batch_label --mark-orphan-facts-apply 保留。当前文档未被替换。",
+            details=loss)
+    if unmatched_qids and not allow_state_loss and snapshotted < len(unmatched_qids):
+        sample_qids = ",".join(str(x) for x in unmatched_qids[:10]) or "-"
+        raise StateLossError(
             f"重抽 {doc_hash} 将丢失已治理数据：未匹配题目 {len(unmatched_qids)} 条 "
-            f"(qid={sample_qids})，失去最后引用的 label_facts {len(lost_fact_hashes)} 条 "
-            f"(hash={sample_hashes})。先核对 chunker/题干变化；确认接受丢失后显式加 "
-            "--allow-state-loss。当前文档未被替换。", details=loss)
+            f"(qid={sample_qids})，已落快照 {snapshotted} 条。先核对 chunker/题干变化；"
+            "确认接受丢失后显式加 --allow-state-loss。当前文档未被替换。", details=loss)
+    if snapshotted:
+        loss["state_snapshot_note"] = (
+            f"{snapshotted} 条已落 governed_snapshots；替换后跑 "
+            "`remap_state --db <kb> --reattach --apply` 挂回")
+        if loss_report is not None:          # 放行路径也要把"该重挂"这句话带出去
+            loss_report["state_snapshot_note"] = loss["state_snapshot_note"]
 
     for h, matches in old_by_hash.items():
         signatures = {tuple(str(r.get(c) or "") for c in tracked) for r in matches}
@@ -527,10 +560,11 @@ def _prepare_rows_preserving_state(conn, doc_hash: str, rows: list[dict], *,
 
 
 def store(conn, doc_hash: str, rows: list[dict], *, allow_state_loss: bool = False,
-          loss_report: dict | None = None) -> int:
+          snapshot_state: bool = False, loss_report: dict | None = None) -> int:
     """按稳定题干 hash 继承答案和治理字段，再替换该文档的题目。"""
     rows = _prepare_rows_preserving_state(
-        conn, doc_hash, rows, allow_state_loss=allow_state_loss, loss_report=loss_report)
+        conn, doc_hash, rows, allow_state_loss=allow_state_loss,
+        snapshot_state=snapshot_state, loss_report=loss_report)
     conn.execute("DELETE FROM questions WHERE doc_hash=?", (doc_hash,))
     if rows:
         cols = ",".join(rows[0])
@@ -799,7 +833,9 @@ def _run(args, wanted: set[str] | None = None) -> int:
                     # 2026-12-10 评审 C2：0 题覆盖只放行"删题行"；治理数据（补答溯源、
                     # 治理字段、最后一份 label_facts）必须显式 --allow-state-loss 才放行。
                     # 旧实现把 --allow-empty-overwrite 隐式当成状态损失授权。
+                    # T43：--snapshot-state 是第三条路——先落快照再替换，事后可重挂。
                     allow_state_loss=args.allow_state_loss,
+                    snapshot_state=getattr(args, "snapshot_state", False),
                     loss_report=loss_report)
                 n_answer_lost += loss_report.get("provenance_count", 0)
                 md_rel, md_hash, text_source = _product_loc(conn, doc_hash, mapping)
@@ -852,6 +888,7 @@ def _run(args, wanted: set[str] | None = None) -> int:
                 purge_report = {}
                 n_purged = purge_orphans(conn, {k for k, _ in pool_all},
                                          allow_state_loss=args.allow_state_loss,
+                                         snapshot_state=getattr(args, "snapshot_state", False),
                                          loss_report=purge_report)
                 n_recomputable_state_reset += purge_report.get("recomputable_state_count", 0)
                 state_resets.extend(purge_report.get("recomputable_state_docs", []))
@@ -933,6 +970,9 @@ def main(argv=None) -> int:
     ap.add_argument("--allow-state-loss", "--allow-answer-loss", dest="allow_state_loss",
                     action="store_true",
                     help="显式允许丢弃无法按 q_norm_hash 对齐的补答溯源、治理字段或最后一份标签事实")
+    ap.add_argument("--snapshot-state", dest="snapshot_state", action="store_true",
+                    help="T43：替换前把对不齐的治理字段落进 governed_snapshots，替换后可用 "
+                         "`remap_state --reattach --apply` 挂回（不丢数据，但不在本题行上）")
     args = ap.parse_args(argv)
     if args.limit < 0:
         # Python 切片允许负数：--limit -1 会处理"除最后 1 件之外的整个池"（ISSUE-07）

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """remap_state：重抽换血时把治理字段从旧题挂回新题（只补空、不覆盖）。"""
+import json
 import sqlite3
 
 from mianjing_kb import remap_state as rs
@@ -123,3 +124,100 @@ def test_greedy_assignment_is_one_to_one():
     res = rs.apply_snapshot(con, _snap(old), apply=True)
     assert res["docs"]["d1"]["matched"] == 1
     assert res["unmatched_governed"] == 1          # 另一条没被硬塞进同一行
+
+
+# ---------------- 库内快照（T43 方案 A） ----------------
+
+def _db_with_snapshots():
+    """带 `governed_snapshots` 的库：DDL 直接复用迁移 025 的实现，避免测试里抄一份。"""
+    from mianjing_kb.kb import db as kbdb
+
+    con = _db()
+    kbdb._ensure_governed_snapshots(con)
+    return con
+
+
+def test_capture_stores_only_present_fields_and_is_idempotent():
+    """只快照有值字段（空串 / `[]` / None 不是治理数据），同键重复捕获仍是一行。"""
+    con = _db_with_snapshots()
+    rows = [{"qid": 7, "q_text": "Redis 怎么持久化", "q_norm_hash": "h1",
+             "topic": "Redis", "tags": "[]", "difficulty": None, "a_text": ""}]
+    assert rs.capture(con, "d1", rows) == 1
+    assert json.loads(con.execute("SELECT fields FROM governed_snapshots").fetchone()[0]) == \
+        {"topic": "Redis"}
+    assert rs.capture(con, "d1", rows) == 1
+    assert con.execute("SELECT COUNT(*) FROM governed_snapshots").fetchone()[0] == 1
+
+
+def test_recapture_resets_applied_state():
+    """又重切一轮：上一轮挂好的快照要清回"未应用"，否则这轮的字段永远挂不回去。"""
+    con = _db_with_snapshots()
+    _insert(con, 11, "d1", "Redis 怎么持久化", "h-new", qtype="八股")
+    rs.capture(con, "d1", [{"qid": 1, "q_text": "Redis 怎么持久化", "q_norm_hash": "h1",
+                            "topic": "Redis"}])
+    assert rs.reattach(con, apply=True)["rows_updated"] == 1
+    assert con.execute("SELECT applied_at FROM governed_snapshots").fetchone()[0] is not None
+
+    rs.capture(con, "d1", [{"qid": 1, "q_text": "Redis 怎么持久化", "q_norm_hash": "h1",
+                            "topic": "Redis", "tags": '["RDB"]'}])
+    applied, fields = con.execute(
+        "SELECT applied_at, fields FROM governed_snapshots").fetchone()
+    assert applied is None
+    assert json.loads(fields) == {"topic": "Redis", "tags": '["RDB"]'}
+
+
+def test_reattach_carries_labels_back_after_retokenize():
+    """重切后题干变了（hash 变）→ 快照仍能按相似度挂回，挂完 pending 归零。"""
+    con = _db_with_snapshots()
+    _insert(con, 11, "d1", "Redis 怎么持久化", "h-new", qtype="八股")
+    rs.capture(con, "d1", [{"qid": 1, "q_text": "Redis 怎么持久化", "q_norm_hash": "h1",
+                            "topic": "Redis", "tags": '["RDB"]'}])
+    assert rs.pending(con) == {"available": True, "docs": 1, "rows": 1}
+    res = rs.reattach(con, apply=True)
+    assert res["matched"] == 1 and res["rows_updated"] == 1
+    assert con.execute("SELECT topic,tags FROM questions WHERE qid=11").fetchone() == \
+        ("Redis", '["RDB"]')
+    assert rs.pending(con)["rows"] == 0
+
+
+def test_reattach_dry_run_writes_nothing():
+    con = _db_with_snapshots()
+    _insert(con, 11, "d1", "Redis 怎么持久化", "h-new", qtype="八股")
+    rs.capture(con, "d1", [{"qid": 1, "q_text": "Redis 怎么持久化", "q_norm_hash": "h1",
+                            "topic": "Redis"}])
+    res = rs.reattach(con, apply=False)
+    assert res["applied"] is False and res["rows_updated"] == 1
+    assert con.execute("SELECT topic FROM questions WHERE qid=11").fetchone()[0] is None
+    assert rs.pending(con)["rows"] == 1
+
+
+def test_reattach_keeps_unmatched_snapshot_pending():
+    """挂不上就留着：下次再重切还有机会，不能因为"这轮没匹配上"把数据丢掉。"""
+    con = _db_with_snapshots()
+    _insert(con, 11, "d1", "完全不相干的新题干内容在这里", "h-new", qtype="八股")
+    rs.capture(con, "d1", [{"qid": 1, "q_text": "Redis 怎么持久化", "q_norm_hash": "h1",
+                            "topic": "Redis"}])
+    res = rs.reattach(con, apply=True)
+    assert res["rows_updated"] == 0
+    assert res["unmatched"] == 1
+    assert rs.pending(con)["rows"] == 1
+
+
+def test_reattach_does_not_overwrite_new_labels():
+    """只补空不覆盖：新题自己抽出来的标签优先（与文件式快照同判据）。"""
+    con = _db_with_snapshots()
+    _insert(con, 11, "d1", "Redis 怎么持久化", "h-new", topic="缓存", qtype="八股")
+    rs.capture(con, "d1", [{"qid": 1, "q_text": "Redis 怎么持久化", "q_norm_hash": "h1",
+                            "topic": "Redis", "tags": '["RDB"]'}])
+    rs.reattach(con, apply=True)
+    row = con.execute("SELECT topic,tags FROM questions WHERE qid=11").fetchone()
+    assert row == ("缓存", '["RDB"]')
+
+
+def test_pending_and_reattach_report_missing_table():
+    """没有 025 的库：明确说"没这个表"，而不是静默当成 0 条（那会让运维误判已挂完）。"""
+    con = _db()
+    assert rs.has_snapshot_table(con) is False
+    assert rs.pending(con) == {"available": False, "docs": 0, "rows": 0}
+    assert rs.capture(con, "d1", [{"qid": 1, "q_text": "x", "topic": "Redis"}]) == 0
+    assert "error" in rs.reattach(con)

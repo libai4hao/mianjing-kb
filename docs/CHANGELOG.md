@@ -6,6 +6,31 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-14（T43 方案 A：治理字段快照表 + 延迟重挂）
+
+- **迁移 `025_governed_snapshots`**：新表 `governed_snapshots(doc_hash, q_norm_hash, q_text, qid,
+  fields JSON, captured_at, applied_at, applied_qid, applied_how, applied_score)`，
+  `UNIQUE(doc_hash,q_norm_hash,q_text)`；部分索引 `idx_gs_pending`（只索引未挂回的行）+ `idx_gs_hash`。
+- **`remap_state` 库内快照**：`capture()` 只存有值字段（空值不覆盖新数据）、重捕获清回 `applied_at`；
+  `pending()` 出待挂统计；`reattach()` 复用 `plan_doc` + `_merge_into`（精确 hash > 包含 > 相似度，
+  只补空、不覆盖新标签），匹配上的写 `applied_how/applied_score`，没匹配上的保持 pending。
+  CLI 增 `--pending` / `--reattach [--apply]`，`--snapshot` 由必需改为三选一。
+- **`extract --snapshot-state`（显式开关，默认关）**：开启时未匹配且带治理的旧题先落快照表再放行；
+  原单条 raise 拆成"`label_facts` 失去最后引用仍阻断"与"未匹配题未全部落快照才阻断"两条。
+  `loss` 报告新增 `state_snapshotted` / `state_snapshot_note`（放行路径也带上"该重挂"提示）。
+  **不开则行为与改动前逐字一致**，原有 14 条 fail-closed 契约用例零改动通过。
+- **踩坑记录**：① `reattach` 初版按列名取 `doc_hash`，CLI/测试连接可能是 tuple，改按下标取；
+  ② 端到端首跑 `rows_updated=0`，根因是 `_prepare_rows_preserving_state` 的 `select_cols`
+  没读 `q_text`，快照里题干为空导致相似度永远匹配失败——补 `q_text` 并加注释；
+  ③ `state_snapshot_note` 原先在 `loss_report.update()` 之后才赋值，放行路径丢提示，补一次显式写入。
+- 用例：`tests/test_remap_state.py` 8 条（只存有值字段+幂等、重捕获清 applied、重切后挂回且
+  pending 归零、dry-run 不写、未匹配保持 pending、不覆盖新标签、无表时报 error/available=False）、
+  `tests/test_extract.py` 2 条（`snapshot_state` 放行并成功重挂、无 025 表时仍 fail-closed）。
+- 验证：`ruff` 全绿；`pytest --ignore=tests/integration` 全绿；`doc_audit` 71 份通过
+  （`docs/33` 迁移范围改 `001–025`）；`privacy_scan` 369 文件 0 命中；`chunk_regress --fixtures`
+  题 24 = 基线 24。另做跨进程 CLI 演练：合成库两题改题干使 hash 全变，`--reattach --apply`
+  输出 `matched 2 / rows_updated 2 / by_how {contain: 2}`，`topic`/`tags` 全挂回、`pending` 归 0、生成备份。
+
 ## 2026-12-14（评审第十批：T90 切题器/指标性能三小项）
 
 - **T90①** `chunker.main()` 删掉自带的第三份解码顺序，改走 `kb.textio.read_text_info`

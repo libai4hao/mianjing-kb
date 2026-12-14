@@ -636,6 +636,43 @@ def _ensure_question_freq_n_docs(conn: sqlite3.Connection) -> None:
     )
 
 
+def _ensure_governed_snapshots(conn: sqlite3.Connection) -> None:
+    """025：`governed_snapshots`——治理字段的可重算快照（T43 方案 A）。
+
+    重抽换血时"旧题的标签/补答溯源对不上新题"一直靠 `_prepare_rows_preserving_state`
+    的 fail-closed 拦着（T41：784 篇不许替换）。拦截保证不丢数据，代价是这些文档永远
+    不能重切，缺口只会越积越多。
+
+    方案 A 把它降级成"可重算"：替换**之前**把旧题的治理字段落进这张表
+    （键 `doc_hash + q_norm_hash + q_text`），替换**之后**由 `remap_state.reattach`
+    按「精确 hash > 包含 > 文本相似度」挂回新题。表在，拦截只剩"快照没写成功"这一种；
+    表不在（旧库未迁移到 025）仍维持原 fail-closed。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS governed_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_hash TEXT NOT NULL,
+            q_norm_hash TEXT NOT NULL DEFAULT '',
+            qid INTEGER,
+            q_text TEXT NOT NULL,
+            fields TEXT NOT NULL,
+            captured_at TEXT NOT NULL,
+            applied_at TEXT,
+            applied_qid INTEGER,
+            applied_how TEXT,
+            applied_score REAL,
+            UNIQUE (doc_hash, q_norm_hash, q_text)
+        )
+        """
+    )
+    # 待重挂查询走"按文档取未应用行"，用部分索引；hash 索引用在"这条旧题现在还挂着没"。
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_gs_pending "
+        "ON governed_snapshots(doc_hash) WHERE applied_at IS NULL")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_gs_hash ON governed_snapshots(q_norm_hash)")
+
+
 def _ensure_label_facts_orphaned(conn: sqlite3.Connection) -> None:
     """024：`label_facts.orphaned_at`——题干已不在 questions 的事实登记"何时失效"。
 
@@ -672,6 +709,7 @@ MIGRATIONS = [    ("001_init", _init_schema),
     ("022_cd_qkey_index", _ensure_cd_qkey_index),
     ("023_question_freq_n_docs", _ensure_question_freq_n_docs),
     ("024_label_facts_orphaned", _ensure_label_facts_orphaned),
+    ("025_governed_snapshots", _ensure_governed_snapshots),
 ]
 
 
