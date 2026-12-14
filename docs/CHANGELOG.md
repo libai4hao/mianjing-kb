@@ -6,6 +6,16 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（T94 落地：孤儿金标可见 + 超阈值 WARN）
+
+- 新增 `verify_ledger._golden_orphan_hashes`：金标 hash 与 `questions` ∪ `labels_staging` 求差，
+  400 个一批避开 SQLite 变量上限。`--eval` 的 `detail` 增 `golden_orphan` / `golden_orphan_hashes` /
+  `golden_orphan_ratio` / `golden_orphan_note`，样本不足的 WARN 分支一并带出。
+- 判定语义不变：孤儿不进分母、不判对错；**占比 >5% 且 ≥5 条**时状态由 PASS 降 **WARN**
+  （不 FAIL——已判样本的对错没变，孤儿只说明金标池在跟库脱钩）。
+- 实测 `golden_orphan=2`（1.13%），未触发 WARN，`topic_acc 0.8114` 不变。
+- 新增用例 `test_g6b_counts_golden_orphan_and_warns_over_ratio`。
+
 ## 2026-12-15（T95 落地：同 hash 取行口径钉死 + 矛盾组进报告）
 
 - **取行口径统一为最小 qid**：`golden_load` 取题（原 `LIMIT 1`）、`g6b_golden` 的 staging/questions

@@ -759,6 +759,8 @@ G6B_MIN_N = 50          # 抽检样本小于 50 时点估计没有统计效力�
 G6B_WEAK_MIN_N = 5      # 主题样本 <5 不进 weak_topics，避免 1 条错就触发 --review
 G6B_WEAK_MIN_N_STRICT = 8   # 证据更硬的一档：只作参考，不驱动 --review（docs/68 §7.2 双报）
 G6B_BIAS_MIN_N = 10     # 盲标/三态样本都不到 10 条时不做锚定偏差校正（估计量噪声太大）
+G6B_ORPHAN_MAX_RATIO = 0.05   # 孤儿金标占比超过 5% 就 WARN：金标池开始与库脱钩（T94）
+G6B_ORPHAN_MIN_N = 5          # 少于 5 条不告警——小样本里 1 条孤儿就能顶到 5% 以上
 
 
 def _wilson_lower(k: int, n: int, z: float = 1.96) -> float:
@@ -806,6 +808,32 @@ def _hashes_with_conflicting_labels(conn, hashes) -> list[str]:
             "COALESCE(CAST(difficulty AS TEXT),'')) > 1", chunk).fetchall()
         out.extend(r[0] for r in rows)
     return sorted(out)
+
+
+def _golden_orphan_hashes(conn, staging_hashes=()) -> list[str]:
+    """金标里那些在 `questions`/`staging` 都找不到对应行的 hash（T94）。
+
+    这些金标不计入 `matched`/`n`，却也不是"标错了"——它们是换库、改切题或 hash 口径变动
+    留下的悬空引用。原本静默消失，分母被悄悄缩小而没人知道；现在单列计数，占比超阈值
+    就 WARN（不 FAIL：孤儿不改变已判样本的对错，只影响"这批金标还能用多久"。
+    """
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT q_norm_hash FROM golden_labels "
+            "WHERE q_norm_hash IS NOT NULL AND q_norm_hash != ''").fetchall()
+    except Exception:                      # 老库/无表：交给调用方的 SKIP 分支
+        return []
+    gold = [r[0] for r in rows]
+    if not gold:
+        return []
+    known = set(staging_hashes)
+    for i in range(0, len(gold), 400):     # 避开 SQLite 变量上限
+        chunk = gold[i:i + 400]
+        ph = ",".join("?" for _ in chunk)
+        known.update(r[0] for r in conn.execute(
+            f"SELECT DISTINCT q_norm_hash FROM questions WHERE q_norm_hash IN ({ph})",
+            chunk).fetchall())
+    return sorted(h for h in gold if h not in known)
 
 
 def g6b_golden(kb_conn) -> dict:
@@ -882,15 +910,21 @@ def g6b_golden(kb_conn) -> dict:
     # T95：同 hash 多行且标签互相矛盾时，"这道题的预测"本身没有唯一答案——
     # 门禁不因此改判（否则会变成"把不确定样本剔出分母换好看读数"），但必须可见。
     conflicted = _hashes_with_conflicting_labels(kb_conn, list(uniq))
+    # T94：金标里在 questions/staging 都找不到行的 hash——不进分母，但不能无声无息。
+    orphan = _golden_orphan_hashes(kb_conn, staging_hashes)
     n = len(rows)
     if n == 0:
         return _gate("G6b", "金标抽检", "硬", "WARN", [],
                      {"golden": n_gold, "matched": 0,
+                      "golden_orphan": len(orphan),
+                      "golden_orphan_hashes": orphan[:10],
                       "note": "金标与 staging/questions 均无交集——样本不足，未判"},
                      sql)
     if n < G6B_MIN_N:
         return _gate("G6b", "金标抽检", "硬", "WARN", [],
                      {"golden": n_gold, "matched": n, "source": source,
+                      "golden_orphan": len(orphan),
+                      "golden_orphan_hashes": orphan[:10],
                       "hash_conflict": len(conflicted),
                       "hash_conflict_qids": conflicted[:10],
                       "note": f"样本 {n} < {G6B_MIN_N} 不足以判准确率——样本不足，未判（不等于通过）"},
@@ -965,11 +999,15 @@ def g6b_golden(kb_conn) -> dict:
                 "note": f"盲标或三态样本不足 {G6B_BIAS_MIN_N} 条，不做锚定偏差校正"}
     topic_ub = _wilson_upper(n_exact, n)
     provisional = bool(topic_lb < 0.75 or bias["bias_detected"])
+    orphan_ratio = (len(orphan) / n_gold) if n_gold else 0.0
+    orphan_warn = len(orphan) >= G6B_ORPHAN_MIN_N and orphan_ratio > G6B_ORPHAN_MAX_RATIO
     fails, state = [], "PASS"
     if topic_acc < 0.8:
         state = "FAIL"
         fails.append({"kind": "golden_topic_acc", "topic_acc": round(topic_acc, 4),
                       "threshold": 0.8, "weak_topics": weak})
+    elif orphan_warn:
+        state = "WARN"          # 不阻断 merge：孤儿只说明金标池在脱钩，不改变已判样本的对错
     return _gate("G6b", "金标抽检", "硬", state, fails,
                  {"golden": n_gold, "matched": n, "source": source,
                   "n_staging": n_staging, "n_questions": n_questions,
@@ -991,6 +1029,11 @@ def g6b_golden(kb_conn) -> dict:
                   "hash_conflict_qids": conflicted[:10],
                   "hash_conflict_note": "同 hash 的多份拷贝标签互相矛盾：上面的预测取最小 qid 那行，"
                                         "这些题的准确率取决于取哪一行（docs/68 §9.3①/T95）",
+                  "golden_orphan": len(orphan),
+                  "golden_orphan_hashes": orphan[:10],
+                  "golden_orphan_ratio": round(orphan_ratio, 4),
+                  "golden_orphan_note": "这些金标在 questions/staging 里没有对应行，不计入 n 也不判对错——"
+                                        f"占比 >{G6B_ORPHAN_MAX_RATIO:.0%} 且 ≥{G6B_ORPHAN_MIN_N} 条时 WARN",
                   "bias": bias,
                   "matrix": matrix,
                   "matrix_family": matrix_family}, sql)

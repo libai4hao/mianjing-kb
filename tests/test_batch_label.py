@@ -2091,3 +2091,26 @@ def test_g6b_reports_hash_conflict_and_uses_min_qid(mini_db, monkeypatch):
     assert d["hash_conflict"] == 1 and d["hash_conflict_qids"]
     # 预测取 qid=1（JVM）→ 51/51；若取到 qid=99（Java基础）则是 50/51
     assert d["topic_acc"] == 1.0
+
+
+def test_g6b_counts_golden_orphan_and_warns_over_ratio(mini_db):
+    """T94：金标在 questions/staging 里找不到行时不计入 n——以前静默消失，现在要计数并 WARN。"""
+    from mianjing_kb import verify_ledger as vl
+    for qid in range(5, 55):
+        _add_question(mini_db, qid, f"题{qid}", "JVM")
+        mini_db.execute("INSERT INTO golden_labels (q_norm_hash, q_text, topic_gold, qtype_gold, "
+                        "difficulty_gold, annotator, created_at) VALUES (?,?,?,?,?,?,?)",
+                        (f"hash{qid}", "t", "JVM", "八股", 3, "t", "now"))
+    for i in range(5):          # 换库/改切题后留下的悬空引用：k 已经不在 questions 里
+        mini_db.execute("INSERT INTO golden_labels (q_norm_hash, q_text, topic_gold, qtype_gold, "
+                        "difficulty_gold, annotator, created_at) VALUES (?,?,?,?,?,?,?)",
+                        (f"gone{i}", "t", "JVM", "八股", 3, "t", "now"))
+    mini_db.commit()
+    g = vl.g6b_golden(mini_db)
+    d = g["detail"]
+    assert d["matched"] == 50                # 孤儿不进分母
+    assert d["golden_orphan"] == 5
+    assert sorted(d["golden_orphan_hashes"]) == [f"gone{i}" for i in range(5)]
+    assert d["golden_orphan_ratio"] == round(5 / 55, 4)
+    assert d["topic_acc"] == 1.0
+    assert g["state"] == "WARN"              # 9.1% > 5%：金标池在脱钩，但不阻断 merge
