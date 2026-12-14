@@ -2029,3 +2029,13 @@ def test_golden_load_all_agree_cannot_overwrite(mini_db, tmp_path):
     p.write_text(json.dumps(again, ensure_ascii=False), encoding="utf-8")
     out = bl.golden_load(mini_db, p, overwrite=True, reason="再确认一次")
     assert not out["ok"] and any("整行全 agree" in e for e in out["errors"])
+
+
+def test_system_prompt_declares_hr_priority_over_tech_words():
+    """T96：求职类问法必须压过题面里的技术名词，prompt 要显式说清优先级。"""
+    p = bl.build_system_prompt(("Java基础", "HR与求职", "软件测试", "其他"))
+    assert "HR与求职" in p
+    assert "一律选 HR与求职" in p and "只是修饰语" in p
+    assert "自我介绍" in p and "为什么选这个岗位" in p and "职业规划" in p
+    # 无词表（自由主题）时不强加封闭词表口径
+    assert "一律选 HR与求职" not in bl.build_system_prompt()
