@@ -1947,3 +1947,85 @@ def test_label_many_and_review_wrap_payload_in_data_block(monkeypatch):
     bl.review_one(CFG, {"qid": 1, "topic": "JVM", "qtype": "八股", "difficulty": 3,
                         "tags": "[]", "q_text": "什么是 JVM？", "a_text": "虚拟机。"})
     assert sent["user"].startswith("<data>") and sent["user"].rstrip().endswith("</data>")
+
+
+# ---- T97：维度级改判通道（docs/68 §9.3③）----
+
+def _seed_golden_row(conn, tmp_path, qid=1, topic="JVM", qtype="八股", diff=3):
+    """先落一条三维都 agree 的金标，作为后续"只改一维"的既有判定权威。"""
+    conn.execute("UPDATE questions SET topic=?, qtype=?, difficulty=? WHERE qid=?",
+                 (topic, qtype, diff, qid))
+    conn.commit()
+    todo = {"source": "questions_export", "items": [
+        {"q_norm_hash": f"hash{qid}", "topic_verdict": "agree", "qtype_verdict": "agree",
+         "difficulty_verdict": "agree"}]}
+    p = tmp_path / "seed.json"
+    p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
+    out = bl.golden_load(conn, p)
+    assert out["ok"], out
+    return p
+
+
+def test_golden_load_dim_verdict_fixes_one_dim_on_agree_row(mini_db, tmp_path):
+    """topic 判对、只有 qtype 判错的行：keep 其余两维 + qtype disagree 可以改判。"""
+    _seed_golden_row(mini_db, tmp_path)
+    fix = {"source": "questions_export", "items": [
+        {"q_norm_hash": "hash1", "topic_verdict": "keep", "qtype_verdict": "disagree",
+         "qtype_gold": "算法", "difficulty_verdict": "keep"}]}
+    p = tmp_path / "fix.json"
+    p.write_text(json.dumps(fix, ensure_ascii=False), encoding="utf-8")
+    out = bl.golden_load(mini_db, p, overwrite=True, reason="qtype 判错，topic/difficulty 不动")
+    assert out["ok"], out
+    assert out["overwritten"] == 1 and out["dim_disagree"]["qtype"] == 1
+    row = mini_db.execute("SELECT topic_gold, qtype_gold, difficulty_gold, verdict, "
+                          "topic_verdict, qtype_verdict, difficulty_verdict "
+                          "FROM golden_labels WHERE q_norm_hash='hash1'").fetchone()
+    assert row[0] == "JVM" and row[1] == "算法" and row[2] == 3      # 其余两维原样
+    assert row[3] == "disagree"                                     # 行级不再是 agree
+    assert (row[4], row[5], row[6]) == ("keep", "disagree", "keep")
+    hist = mini_db.execute("SELECT qtype_gold, qtype_verdict, reason "
+                           "FROM golden_labels_history WHERE q_norm_hash='hash1'").fetchone()
+    assert hist[0] == "八股" and hist[2]                       # 旧判断留档
+    assert "keep" not in (hist[1] or "")
+
+
+def test_golden_load_disagree_compares_stored_gold_not_live_prediction(mini_db, tmp_path):
+    """库重跑后预测已改好：gold 仍是旧错值，disagree 要能按既有 gold 改回来。"""
+    _seed_golden_row(mini_db, tmp_path)
+    mini_db.execute("UPDATE questions SET qtype='算法' WHERE qid=1")   # 预测被修好了
+    mini_db.commit()
+    fix = {"source": "questions_export", "items": [
+        {"q_norm_hash": "hash1", "topic_verdict": "keep", "qtype_verdict": "disagree",
+         "qtype_gold": "算法", "difficulty_verdict": "keep"}]}
+    p = tmp_path / "fix2.json"
+    p.write_text(json.dumps(fix, ensure_ascii=False), encoding="utf-8")
+    out = bl.golden_load(mini_db, p, overwrite=True, reason="gold 落后于修好的预测")
+    assert out["ok"], out
+    row = mini_db.execute("SELECT qtype_gold FROM golden_labels "
+                          "WHERE q_norm_hash='hash1'").fetchone()
+    assert row[0] == "算法"
+
+
+def test_golden_load_keep_requires_existing_gold(mini_db, tmp_path):
+    """keep 只能说"保留既有 gold"；没有既有金标时不得用它绕过填值。"""
+    mini_db.execute("UPDATE questions SET topic='JVM', qtype='八股', difficulty=3 "
+                    "WHERE qid=1")
+    mini_db.commit()
+    todo = {"source": "questions_export", "items": [
+        {"q_norm_hash": "hash1", "topic_verdict": "agree", "qtype_verdict": "keep"}]}
+    p = tmp_path / "keep.json"
+    p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
+    out = bl.golden_load(mini_db, p)
+    assert not out["ok"] and any("没有既有金标可保留" in e for e in out["errors"])
+
+
+def test_golden_load_all_agree_cannot_overwrite(mini_db, tmp_path):
+    """三维全 agree 仍不许覆盖——它不是人的改判。"""
+    _seed_golden_row(mini_db, tmp_path)
+    again = {"source": "questions_export", "items": [
+        {"q_norm_hash": "hash1", "topic_verdict": "agree", "qtype_verdict": "agree",
+         "difficulty_verdict": "agree"}]}
+    p = tmp_path / "again.json"
+    p.write_text(json.dumps(again, ensure_ascii=False), encoding="utf-8")
+    out = bl.golden_load(mini_db, p, overwrite=True, reason="再确认一次")
+    assert not out["ok"] and any("整行全 agree" in e for e in out["errors"])

@@ -1197,7 +1197,7 @@ def golden_export(conn, n: int, out=None, seed: int = 42, weighted: bool = True,
             "weighted": weighted, "blind": len(blind_idx), "items": items}
 
 
-GOLDEN_VERDICTS = ("agree", "disagree", "skip")
+GOLDEN_VERDICTS = ("agree", "disagree", "skip", "keep")
 GOLDEN_SAMPLE_SOURCES = ("staging_sample", "questions_export")
 GOLDEN_SKIP_MAX_RATIO = 0.10      # skip 超过这个比例整批拒绝——跳过难题会抬高准确率
 
@@ -1220,13 +1220,20 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
     三态标注（`docs/68` §1.3）：
     - `agree` → `topic_gold` 取**库内当前** topic（不是清单快照——实测旧清单有 10 条
       `current.topic` 已与库不一致，拿快照写金标等于把过期标签固化成权威）；
-    - `disagree` → 必须给 `topic_gold`，落在封闭词表内，且与当前预测不同；
-    - `skip` → 不入库、不进准确率分母；全批 skip 比例 >10% 整批拒绝。
-    盲标行（`blind: true`）不能 `agree`，只能直接填 gold——标注时不该看到预测。
+    - `disagree` → 必须给 `topic_gold`，落在封闭词表内，且与既有金标（无则库内预测）不同；
+    - `skip` → 不入库、不进准确率分母；全批 skip 比例 >10% 整批拒绝；
+    - `keep` → 覆盖时保留该维既有 gold（只改一维、不动其余两维）。
+    盲标行（`blind: true`）不能 `agree`——标注时不该看到预测。
     没有 `*_verdict` 字段的旧清单走原口径（`topic_gold` 必填），历史清单照常可回灌。
 
+    维度级判定（T97，`docs/68` §9.3③）：三个维度的 verdict 各存一列。`disagree` 的判据是
+    **"与既有判定权威不同"**——覆盖既有行时比既有 gold，新行才比库内预测。这是原实现的坑：
+    库重跑后预测改好了，`--golden-overwrite` 却因"disagree 但与当前预测相同"拒绝修正，
+    等于把错 gold 锁死。`keep`=覆盖时保留该维既有 gold，用来只改一维而不顺手把另外两维
+    按当前预测重写（否则一边修漂移、一边又制造漂移）。
+
     覆盖口径（`docs/68` §7.1 方案 C）：默认**拒绝覆盖**已存在的 hash。`overwrite=True`
-    才放行，且 `agree` 永远不允许覆盖（它不是人的判断）、必须给 `reason`、旧行整行进
+    才放行，且整行全 `agree` 不允许覆盖（它不是人的判断）、必须给 `reason`、旧行整行进
     `golden_labels_history`、`created_at` 保持首次值、改动时间进 `updated_at`。
     回灌成功后把清单文件改名 golden_todo.loaded-<ts>.json 留档（评审 Important#4）
     ——此后 --golden-sample 可自由重抽，不会撞覆盖守卫。
@@ -1277,6 +1284,15 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
                         "（陈旧清单/身份不符）")
             continue
         cur_topic, cur_qtype, cur_diff = (cur[0] or ""), (cur[1] or ""), cur[2]
+        # T97：`disagree`/`keep` 的比对对象是**既有判定权威**（已入库的 gold），没有才比预测。
+        old = conn.execute(
+            "SELECT topic_gold, qtype_gold, difficulty_gold, verdict FROM golden_labels "
+            "WHERE q_norm_hash=?", (hk,)).fetchone()
+        base_topic = (old[0] or "") if old else cur_topic
+        base_qtype = (old[1] or "") if old else cur_qtype
+        base_diff = old[2] if old else cur_diff
+        if old and base_diff == "":
+            base_diff = None
         blind = bool(it.get("blind"))
         tv = _verdict_field(it, "topic_verdict", i, errs)
         qv = _verdict_field(it, "qtype_verdict", i, errs)
@@ -1286,6 +1302,8 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
             if v and v not in GOLDEN_VERDICTS:
                 errs.append(f"items[{i}]: {name} 非法 {v!r}"
                             f"（允许 {'/'.join(GOLDEN_VERDICTS)}）")
+            if v == "keep" and old is None:
+                errs.append(f"items[{i}]: {name}=keep 但该 hash 没有既有金标可保留")
         if tv == "skip":
             counts["skip"] += 1
             continue                     # 不入库、不进分母（比例上限在循环后统一判）
@@ -1293,7 +1311,13 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
             errs.append(f"items[{i}]: 盲标行不能 agree（标注时不应看到预测）")
             continue
         # ---- topic ----
-        if tv == "agree":
+        if tv == "keep":
+            if not base_topic:
+                errs.append(f"items[{i}]: topic_verdict=keep 但既有金标没有 topic")
+                continue
+            tg = base_topic
+            verdict = old[3] if (old and old[3]) else "gold"
+        elif tv == "agree":
             if not cur_topic:
                 errs.append(f"items[{i}]: verdict=agree 但库内该题没有 topic——无法确认")
                 continue
@@ -1306,8 +1330,9 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
                             f"（verdict={tv or '未填'}）")
                 continue
             tg = tg_raw.strip()
-            if tv == "disagree" and tg == cur_topic:
-                errs.append(f"items[{i}]: verdict=disagree 但 topic_gold 与当前预测相同")
+            if tv == "disagree" and tg == base_topic:
+                errs.append(f"items[{i}]: verdict=disagree 但 topic_gold 与"
+                            f"{'既有金标' if old else '当前预测'}相同——没有改判")
                 continue
             verdict = "disagree" if tv == "disagree" else "gold"
         # 评审 T70：topic_gold 是 G6b 的判定权威——写成 `java基础` / `Java 基础` / 带尾空格的
@@ -1323,6 +1348,11 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
         # ---- qtype ----
         if qv == "skip":
             qg = None
+        elif qv == "keep":
+            if not base_qtype:
+                errs.append(f"items[{i}]: qtype_verdict=keep 但既有金标没有 qtype")
+                continue
+            qg = base_qtype
         elif qv == "agree":
             qg = cur_qtype or None
         else:
@@ -1334,13 +1364,19 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
             if qg and qg not in QTYPES:
                 errs.append(f"items[{i}]: qtype_gold 非法 {qg!r}（允许 {','.join(QTYPES)}）")
                 continue
-            if qv == "disagree" and (qg or None) == (cur_qtype or None):
-                errs.append(f"items[{i}]: qtype_verdict=disagree 但与当前预测相同")
+            if qv == "disagree" and (qg or None) == (base_qtype or None):
+                errs.append(f"items[{i}]: qtype_verdict=disagree 但与"
+                            f"{'既有金标' if old else '当前预测'}相同——没有改判")
                 continue
             qg = qg or None
         # ---- difficulty ----
         if dv == "skip":
             dg = None
+        elif dv == "keep":
+            if not base_diff:
+                errs.append(f"items[{i}]: difficulty_verdict=keep 但既有金标没有 difficulty")
+                continue
+            dg = base_diff
         elif dv == "agree":
             dg = cur_diff
         else:
@@ -1349,12 +1385,19 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
                                    or dg not in (1, 2, 3, 4, 5)):
                 errs.append(f"items[{i}]: difficulty_gold 非法 {dg!r}（允许 1-5 整数）")
                 continue
-            if dv == "disagree" and dg == cur_diff:
-                errs.append(f"items[{i}]: difficulty_verdict=disagree 但与当前预测相同")
+            if dv == "disagree" and dg == base_diff:
+                errs.append(f"items[{i}]: difficulty_verdict=disagree 但与"
+                            f"{'既有金标' if old else '当前预测'}相同——没有改判")
                 continue
+        # T97：行级 verdict 是三维的汇总——任一维改判过，这行就不再是"确认预测"，
+        # 否则锚定偏差里的 agree 率会把"改了 qtype 的行"算成完全同意。
+        if "disagree" in (tv, qv, dv):
+            verdict = "disagree"
         rows.append({"q_norm_hash": hk, "q_text": (it.get("q_text") or "")[:300],
                      "topic_gold": tg, "qtype_gold": qg, "difficulty_gold": dg,
-                     "verdict": verdict, "blind": 1 if blind else 0})
+                     "verdict": verdict, "blind": 1 if blind else 0,
+                     "topic_verdict": tv or None, "qtype_verdict": qv or None,
+                     "difficulty_verdict": dv or None})
         counts[verdict] += 1
     if errs:
         return {"ok": False, "errors": errs[:10], "rejected": len(errs),
@@ -1388,27 +1431,33 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
                 "note": "覆盖会改写判定权威，必须留痕"}
     if conflicts and any(r["verdict"] == "agree" for r, _ in conflicts):
         return {"ok": False, "rejected": len(conflicts),
-                "errors": ["agree 不能覆盖既有金标——它只是确认预测，不是人的改判"],
-                "note": "要改判就填 topic_gold 并标 disagree"}
+                "errors": ["整行全 agree 不能覆盖既有金标——它只是确认预测，不是人的改判"],
+                "note": "要改判就至少某一维填 gold 并标 disagree（或 keep 保留其余维度）"}
     for r, old in conflicts:
         conn.execute(
             "INSERT INTO golden_labels_history "
             "(q_norm_hash, q_text, topic_gold, qtype_gold, difficulty_gold, annotator, "
-            " created_at, sample_source, verdict, blind, replaced_at, replaced_by, reason) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " created_at, sample_source, verdict, blind, replaced_at, replaced_by, reason, "
+            " topic_verdict, qtype_verdict, difficulty_verdict) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (old[0], old[1], old[2], old[3], old[4], old[5], old[6], old[7], old[8],
-             old[9], now, annotator, reason))
+             old[9], now, annotator, reason,
+             *conn.execute("SELECT topic_verdict, qtype_verdict, difficulty_verdict "
+                           "FROM golden_labels WHERE q_norm_hash=?",
+                           (old[0],)).fetchone()))
     for r in rows:
         old_created = next((o[6] for rr, o in conflicts
                             if rr["q_norm_hash"] == r["q_norm_hash"]), None)
         conn.execute(
             "INSERT OR REPLACE INTO golden_labels "
             "(q_norm_hash, q_text, topic_gold, qtype_gold, difficulty_gold, annotator, "
-            " created_at, sample_source, verdict, blind, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            " created_at, sample_source, verdict, blind, updated_at, "
+            " topic_verdict, qtype_verdict, difficulty_verdict) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (r["q_norm_hash"], r["q_text"], r["topic_gold"], r["qtype_gold"],
              r["difficulty_gold"], annotator, old_created or now, source,
-             r["verdict"], r["blind"], now if old_created else None))
+             r["verdict"], r["blind"], now if old_created else None,
+             r["topic_verdict"], r["qtype_verdict"], r["difficulty_verdict"]))
     conn.commit()
     total = conn.execute("SELECT COUNT(*) FROM golden_labels").fetchone()[0]
     archived = None
@@ -1422,6 +1471,9 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
             "disagree": counts["disagree"], "gold": counts["gold"],
             "blind": sum(r["blind"] for r in rows),
             "overwritten": len(conflicts),
+            "dim_disagree": {d: sum(1 for r in rows
+                                    if r[f"{d}_verdict"] == "disagree")
+                             for d in ("topic", "qtype", "difficulty")},
             "archived_to": str(archived) if archived else None}
 
 

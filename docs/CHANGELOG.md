@@ -6,6 +6,25 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（T97 落地：维度级金标改判通道 + 迁移 027）
+
+- **迁移 `027_golden_label_dim_verdicts`**：`golden_labels` 与 `golden_labels_history` 各加
+  `topic_verdict` / `qtype_verdict` / `difficulty_verdict`（存量 NULL=未记录，读侧退回行级 `verdict`）。
+- **`golden_load` 改造**：① `disagree` 的比对对象从"库内预测"改为**既有 gold**（无既有行才比预测）
+  ——库重跑后预测改好了，仍能把落后于库的错 gold 改回来，原实现会以"与当前预测相同"拒绝；
+  ② 新增 `keep`：覆盖时保留该维既有 gold，只改一维而不顺手把另外两维按当前预测重写；
+  ③ 行级 `verdict` 改为三维汇总（任一维 `disagree` → `disagree`），锚定偏差的 agree 率
+  不再把"改了 qtype 的行"算作完全同意；④ 覆盖守卫从"新行 verdict=agree 就拒"改为
+  "三维全 `agree` 才拒"。CSV 通道（`scripts/golden_todo_csv.py`）同步接受 `keep`。
+- **修数**：按 `g` 的判读改回 6 格（`210319`/`204424`/`199869` 的 qtype、`199869` 的 difficulty、
+  `217260` 的 qtype、`217649` 的 topic），`loaded 5 / overwritten 5 / dim_disagree {topic 1, qtype 4, difficulty 1}`，
+  旧行连同原 gold 与 reason 进 `golden_labels_history`。
+- **读数**（`--eval`，门禁仍 PASS）：`topic_acc 0.8171 → 0.8114`（142/175，CI [0.7470, 0.8625]）、
+  `qtype 0.7826 → 0.7478`、`difficulty 0.7565 → 0.7478`、`acc_corrected 0.5839 → 0.6010`。
+  修前的偏低不是偏高：那 6 格 gold 停在旧快照上，一直被记成错误。
+- 新增 4 条用例（只改一维、按既有 gold 改判、`keep` 需既有行、三维全 agree 不可覆盖）；
+  全量 `pytest tests` 1,704 passed / 6 xfailed；`docs/33` 迁移区间 `001–027`。
+
 ## 2026-12-15（金标落库后复核：登记 T97 改判通道缺口）
 
 - **文档补全**：`docs/68` §9.3 由三项扩为四项、新增 ④；台账十五节由 T92–T96 扩为 T92–T97。

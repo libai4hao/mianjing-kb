@@ -58,7 +58,7 @@ DERIVED_FIELDS = {"qid", "q_norm_hash", "source_dir", "blind", "current_topic",
                   "current_qtype", "current_difficulty", "q_text"}
 GOLD_FIELDS = ("topic_gold", "qtype_gold", "difficulty_gold")
 VERDICT_FIELDS = ("topic_verdict", "qtype_verdict", "difficulty_verdict")
-VERDICTS = ("agree", "disagree", "skip")
+VERDICTS = ("agree", "disagree", "skip", "keep")   # keep：覆盖时保留该维既有 gold（T97）
 
 QTYPES = ("八股", "算法", "HR", "场景", "项目")   # 与 batch_label.QTYPES 同值，前置提示用
 
@@ -268,8 +268,9 @@ def to_json(csv_path: Path, src: Path, out: Path, *, allow_partial: bool = False
             tg = (row.get("topic_gold") or "").strip()
             qg = (row.get("qtype_gold") or "").strip()
             dg_raw = str(row.get("difficulty_gold") or "").strip()
-            # agree / skip 不需要填 gold：agree 的 gold 由回灌时按 hash 从库里取当前标签
-            if tv not in ("agree", "skip") and not tg:
+            # agree / skip / keep 不需要填 gold：agree 回灌时按 hash 取库内当前标签，
+            # keep 保留既有金标（T97：只改一维，其余两维不动）
+            if tv not in ("agree", "skip", "keep") and not tg:
                 if not allow_partial:
                     errs.append(f"{where}：topic_gold 为空（topic_verdict={tv or '未填'}）")
                 continue

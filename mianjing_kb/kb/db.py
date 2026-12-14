@@ -736,6 +736,24 @@ def _ensure_golden_labels_provenance(conn: sqlite3.Connection) -> None:
                  "ON golden_labels_history(q_norm_hash)")
 
 
+def _ensure_golden_label_dim_verdicts(conn: sqlite3.Connection) -> None:
+    """027：维度级判定列（`docs/68` §9.3③/T97）。
+
+    `verdict` 是**行级**且由 topic 决定，于是"topic 判对、只有 qtype/difficulty 判错"的行
+    既写不进去（`--golden-overwrite` 见新行 verdict=agree 就拒），也读不出来（库里只剩一个
+    字节的结论）。三列把每维的判断分开存：`agree` / `disagree` / `skip` / `keep`
+    （`keep`=覆盖时保留既有 gold，专门用来只改一维而不动其余两维）。
+
+    存量行为 NULL：含义是"未记录维度级判断"，读侧退回行级 `verdict`，不猜。
+    `golden_labels_history` 同样加三列，覆盖前的旧判断才有得比。
+    """
+    for col in ("topic_verdict", "qtype_verdict", "difficulty_verdict"):
+        if not _column_exists(conn, "golden_labels", col):
+            conn.execute(f"ALTER TABLE golden_labels ADD COLUMN {col} TEXT")
+        if not _column_exists(conn, "golden_labels_history", col):
+            conn.execute(f"ALTER TABLE golden_labels_history ADD COLUMN {col} TEXT")
+
+
 MIGRATIONS = [    ("001_init", _init_schema),
     ("002_parent_dir", _ensure_parent_dir),
     ("003_source_spans", _ensure_source_spans),
@@ -762,6 +780,7 @@ MIGRATIONS = [    ("001_init", _init_schema),
     ("024_label_facts_orphaned", _ensure_label_facts_orphaned),
     ("025_governed_snapshots", _ensure_governed_snapshots),
     ("026_golden_labels_provenance", _ensure_golden_labels_provenance),
+    ("027_golden_label_dim_verdicts", _ensure_golden_label_dim_verdicts),
 ]
 
 
