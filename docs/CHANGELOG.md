@@ -22,6 +22,10 @@
   `test_textmetrics.py` 三条、`test_chunker_defect_fixes.py` 一条）。
 - 验证：`ruff` 全绿、`pytest`（忽略 integration）全绿、`doc_audit` 71 份通过、
   `chunk_regress --fixtures` 题 24 = 基线 24（判据未受扰动）。
+- **代码 ↔ 文档一致性核查**（`docs/67` §六）：`doc_audit` 的 9 类检查之外，补核对"点名的落点
+  与用例是否真的存在"——26 个落点 0 缺、`docs/67` §五 22 条用例引用 0 缺；在台账里修掉 2 处
+  真漂移（T16 的 `test_refresh_*` 名字多带模块前缀、T60 的 `test_allow_marker_skipped_*` 实际是
+  `_rejected_*`）。历史文档里的 5 处旧用例名属"改名记录"，保留不改。
 
 ## 2026-12-14（评审第九批：T85 注入面护栏 / T60 豁免收窄 / T81② 显式开关）
 
