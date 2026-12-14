@@ -6,6 +6,26 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-14（T20 生产侧执行 + 配额分配修正）
+
+- **生产库 apply 025 + 026**：生产原为 `024_label_facts_orphaned`，持 `kb` 写锁（等 `kb refresh --reembed` 释放）
+  后 `db.connect` 一次性 apply；`schema_version` 26 条、`PRAGMA integrity_check = ok`、`golden_labels` 60 行不变，
+  新列回填 `staging_sample`/`gold`/`0`（60/60）、`annotator`/`created_at` 原值保留、`updated_at` 全 NULL。
+- **旧 500 条清单改名留档**：`golden_todo.json`/`.csv` → `*.prev500-20261214.*`、`golden_batches\` →
+  `golden_batches.prev500-20261214\`（内容未动、0 条已填；旧清单 10 条 `current.topic`、41 条 `qtype`、
+  15 条 `difficulty` 已与当前库漂移，走 `agree` 通道会把失效预测写成金标）。
+- **`_allocate_weighted` 修正（重要）**：原实现是"多轮按比例再补"，比例份额 <1 的长尾主题一轮也轮不到，
+  余量被反复倒给最大的主题——实测 120 条下 `Java基础` 拿 12 条（最大余数法是 7 条），合并 180 条后
+  n≥5 主题仅 9 个，与 `docs/68` §6.3⑦ 分配表和 §7.0 验收（n≥5 主题 12 个 / `Java基础` 9 / `其他` 9）全部对不上。
+  改为**单轮最大余数法**（`floor(理想份额)` + 小数部分从大到小逐条补，受各主题剩余容量封顶；`n` 比保底总和
+  还小时仍放弃保底）。新增 `test_allocate_weighted_uses_single_pass_largest_remainder`。
+- **重导 120 条并生成标注入口**：`--golden-export 120 --weighted` → `sampled=120`、`blind=24`、
+  与既有 60 条金标零重叠、hash 唯一；`golden_todo.csv`（120 行 × 14 列，gold/verdict 全空不预填，
+  盲标行 `current_*` 为空）+ `golden_batches\golden_todo-01.csv`(100) / `-02.csv`(20)。
+  合并 180 条后 n≥5 主题 12 个、n≥8 主题 2 个（`Java基础` 9、`其他` 9），与 §7.0 逐项吻合。
+  第一次导出的清单改名为 `golden_todo.weighted-iter-20261214.json` 留档。
+- 文档：`docs/68` §8.4–§8.6、`docs/29` §0.1、台账 T20、`docs/README`。
+
 ## 2026-12-14（T20 金标口径落地：总数 180 + 三态 + 覆盖口径 C）
 
 - **迁移 `026_golden_labels_provenance`**：`golden_labels` 增 `sample_source`（存量回填 `staging_sample`）/

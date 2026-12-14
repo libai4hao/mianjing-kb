@@ -755,6 +755,25 @@ def test_golden_load_rejects_blind_agree_and_skip_cap(mini_db, tmp_path):
                            "WHERE q_norm_hash='hash1'").fetchone()[:] == (1, "gold")
 
 
+def test_allocate_weighted_uses_single_pass_largest_remainder():
+    """余量按最大余数法**只分一轮**：长尾主题不会被多轮比例反复倒给大主题。
+
+    早先实现是"多轮按比例再补"：比例份额 <1 的主题一轮也轮不到，余量被反复倒给最大的
+    主题——生产 120 条实测 Java基础 拿 12 条（最大余数法是 7 条），与 `docs/68` §6.3⑦ 的
+    分配表、§7.0 的验收（合并后 n≥5 主题 12 个 / Java基础 9 / 其他 9）全部对不上。
+    """
+    counts = {"大": 1000, **{f"小{i}": 100 for i in range(1, 10)}}
+    q = bl._allocate_weighted(counts, 30)
+    assert sum(q.values()) == 30
+    assert q["大"] == 7                       # 2 保底 + 5 整份额；小数 0.31 排在小主题 0.52 之后
+    assert sorted(q[f"小{i}"] for i in range(1, 10)) == [2, 2, 2, 2, 3, 3, 3, 3, 3]
+    # 容量封顶：n 不小于总数时全给；不足保底的主题给全部
+    assert bl._allocate_weighted({"A": 5, "B": 1}, 20) == {"A": 5, "B": 1}
+    # n 比保底总和还小 → 放弃保底直接按比例，长尾也不超实际可抽条数
+    small = bl._allocate_weighted({"A": 100, "B": 100, "C": 1}, 3)
+    assert sum(small.values()) == 3 and small["C"] <= 1
+
+
 def test_golden_export_weighted_and_blind(mini_db, tmp_path):
     """加权抽样：每主题保底 2 条 + 余量按题量比例；盲标行不写 current。"""
     mini_db.execute("UPDATE questions SET topic='' WHERE qid <= 4")   # 夹具自带的题不进池

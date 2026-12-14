@@ -1041,32 +1041,45 @@ def golden_sample(conn, n: int) -> dict:
 def _allocate_weighted(counts: dict[str, int], n: int, floor: int = 2) -> dict[str, int]:
     """保底 + 按题量比例分配各主题配额（`docs/68` §1.3）。
 
-    每个主题先保底 `floor` 条（不足 `floor` 条的主题给全部），余量按题量比例用最大余数法
+    每个主题先保底 `floor` 条（不足 `floor` 条的主题给全部），余量按题量比例用**最大余数法**
     分给还有余量的主题。`n` 比保底总和还小时**放弃保底**直接按比例给——否则小样本会被
     保底吃光，长尾主题一条都轮不到。返回的配额不会超过各主题实际可抽条数。
+
+    最大余数法只做**一轮**：先给每个主题 `floor(理想份额)`，剩下的按小数部分从大到小逐条补。
+    （2026-12-14 修正：早先实现是"多轮按比例再补"，比例份额 <1 的长尾主题一轮也轮不到，
+    余量被反复倒给最大的几个主题——实测 120 条下 Java基础 拿 12 条，而最大余数法是 7 条，
+    且与 `docs/68` §6.3⑦ 的分配表、§7.0 的验收（合并后 n≥5 主题 12 个 / Java基础 9）全部对不上。）
     """
     total = sum(counts.values())
     if n >= total:
         return dict(counts)
     quota = {t: min(floor, c) for t, c in counts.items()}
     left = n - sum(quota.values())
-    if left < 0:
+    if left < 0:                      # n 比保底总和还小：放弃保底，整池按比例分
         quota = {t: 0 for t in counts}
+        weights = dict(counts)
         left = n
-    while left > 0:
-        spare = {t: counts[t] - quota[t] for t in counts}
-        pool = sum(spare.values())
-        if pool <= 0:
+    else:
+        weights = {t: c - quota[t] for t, c in counts.items()}
+    pool = sum(w for w in weights.values() if w > 0)
+    if left <= 0 or pool <= 0:
+        return quota
+    ideal = {t: left * w / pool for t, w in weights.items() if w > 0}
+    for t, v in ideal.items():
+        quota[t] += min(int(v), weights[t])          # 不超过该主题还能抽的条数
+    left -= sum(min(int(v), weights[t]) for t, v in ideal.items())
+    order = sorted(ideal, key=lambda t: (-(ideal[t] - int(ideal[t])), t))
+    while left > 0:                   # 小数部分从大到小逐条补；容量不够就跳过
+        progressed = False
+        for t in order:
+            if left <= 0:
+                break
+            if quota[t] < counts[t]:
+                quota[t] += 1
+                left -= 1
+                progressed = True
+        if not progressed:
             break
-        given = {t: min(spare[t], int(left * s / pool))
-                 for t, s in spare.items() if s > 0}
-        if sum(given.values()) == 0:        # 比例份额都 <1：按剩余容量降序逐条补
-            order = sorted((t for t in spare if spare[t] > 0),
-                           key=lambda k: (-spare[k], k))
-            given = {t: 1 for t in order[:left]}
-        for t, v in given.items():
-            quota[t] += v
-        left -= sum(given.values())
     return quota
 
 
