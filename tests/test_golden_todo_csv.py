@@ -180,6 +180,31 @@ def test_blind_agree_and_bad_verdict_rejected(gtc, tmp_path):
     assert any("盲标行不能 agree" in e for e in res["errors"])
 
 
+def test_qtype_enum_matches_batch_label(gtc, tmp_path):
+    """qtype 合法集必须与 `batch_label.QTYPES` 同值：两侧漂移会让合法 gold 被判非法。
+
+    2026-12-14：本文件曾写死 `八股/场景/项目/手撕`——`算法`/`HR` 被拒、语料里根本不存在的
+    `手撕` 反而放行，标注时 21 条 qtype 改判全部卡在 `--to-json` 这一关。
+    """
+    from mianjing_kb.batch_label import QTYPES as LOAD_QTYPES
+
+    assert tuple(gtc.QTYPES) == tuple(LOAD_QTYPES)
+    assert "手撕" not in gtc.QTYPES
+
+    src = tmp_path / "golden_todo.json"
+    src.write_text(json.dumps(_todo(1), ensure_ascii=False), encoding="utf-8")
+    sheet = tmp_path / "golden_todo.csv"
+    gtc.to_csv(src, sheet)
+    for qtype in ("算法", "HR"):            # 两条曾被误判非法的合法值
+        _fill(sheet, {"h0": ("JVM", qtype, "3")})
+        res = gtc.to_json(sheet, src, tmp_path / "o.json")
+        assert res["ok"] is True, res["errors"]
+
+    _fill(sheet, {"h0": ("JVM", "手撕", "3")})   # 只在前端提示集里存在的旧值 → 仍要拒
+    res = gtc.to_json(sheet, src, tmp_path / "o.json")
+    assert res["ok"] is False and "qtype_gold='手撕' 非法" in res["errors"][0]
+
+
 def test_bad_values_and_foreign_hash_rejected(gtc, tmp_path):
     src = tmp_path / "golden_todo.json"
     src.write_text(json.dumps(_todo(1), ensure_ascii=False), encoding="utf-8")

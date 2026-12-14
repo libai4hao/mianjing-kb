@@ -51,7 +51,7 @@ GOLD_FIELDS = ("topic_gold", "qtype_gold", "difficulty_gold")
 VERDICT_FIELDS = ("topic_verdict", "qtype_verdict", "difficulty_verdict")
 VERDICTS = ("agree", "disagree", "skip")
 
-QTYPES = ("八股", "场景", "项目", "手撕")   # 与 batch_label.QTYPES 同值，前置提示用
+QTYPES = ("八股", "算法", "HR", "场景", "项目")   # 与 batch_label.QTYPES 同值，前置提示用
 
 
 def _squash(text: str) -> str:
