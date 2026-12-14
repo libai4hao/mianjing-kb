@@ -957,6 +957,16 @@ def g6b_golden(kb_conn) -> dict:
             "same_family" if ok else "different")
     n_family = sum(1 for r in rows if _eq(r["topic_gold"], r["topic"]))
     family_acc = n_family / n
+    # docs/68 §9.9（C）：同 hash 分叉组的金标不进主读数（预测取最小 qid 那行本身没有唯一答案），
+    # 但**不能靠剔样本换好看数字**——所以主读数口径不变，另算一份"剔掉分叉组"的敏感性读数。
+    conflict_set = set(conflicted)
+    sens_rows = [r for r in rows if r["q_norm_hash"] not in conflict_set]
+    sensitivity = None
+    if conflict_set and sens_rows:
+        n_sens_ok = sum(1 for r in sens_rows if (r["topic"] or "") == r["topic_gold"])
+        sensitivity = {"excluded": n - len(sens_rows), "n": len(sens_rows),
+                       "topic_acc": round(n_sens_ok / len(sens_rows), 4),
+                       "note": "剔掉同 hash 分叉组后的敏感性读数，仅参考；门禁与主读数仍用全样本口径"}
     by_topic_fam: dict[str, list[bool]] = {}
     for r in rows:
         by_topic_fam.setdefault(r["topic_gold"], []).append(_eq(r["topic_gold"], r["topic"]))
@@ -1029,6 +1039,7 @@ def g6b_golden(kb_conn) -> dict:
                   "hash_conflict_qids": conflicted[:10],
                   "hash_conflict_note": "同 hash 的多份拷贝标签互相矛盾：上面的预测取最小 qid 那行，"
                                         "这些题的准确率取决于取哪一行（docs/68 §9.3①/T95）",
+                  "topic_acc_sensitivity": sensitivity,
                   "golden_orphan": len(orphan),
                   "golden_orphan_hashes": orphan[:10],
                   "golden_orphan_ratio": round(orphan_ratio, 4),

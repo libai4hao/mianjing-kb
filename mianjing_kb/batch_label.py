@@ -720,6 +720,31 @@ def _qids_note(requested: int, selected: int, skipped_code: int,
     return "指定 %d 条，选中 %d 条：%s" % (requested, selected, "，".join(parts) or "未定位到原因")
 
 
+def _dedup_by_hash(todo: list[dict]) -> tuple[list[dict], dict[int, list[dict]]]:
+    """同 hash 的多份拷贝只送一次 LLM（docs/68 §9.9 E）。
+
+    同一道题在语料里常以多篇来源出现，hash 相同而 qid 不同。逐 qid 各标一次既是重复付费，
+    也是 #37 那类"同 hash 标签互相矛盾"的成因：两次调用返回不同主题，回写后同一题在库里
+    有两种说法。这里按首次出现（todo 已按优先级/qid 排好）留一个代表去标，其余拷贝在
+    结果落 staging 时原样复制（qid/q_text 换成自己那行）。
+    返回 (代表行, {代表 qid: [拷贝行, ...]})。
+    """
+    reps: list[dict] = []
+    copies: dict[int, list[dict]] = {}
+    seen: dict[str, int] = {}
+    for q in todo:
+        h = q.get("q_norm_hash") or ""
+        if not h:                      # 老库无 hash 的行：无法判同题，只能各标各的
+            reps.append(q)
+            continue
+        if h in seen:
+            copies.setdefault(seen[h], []).append(q)
+        else:
+            seen[h] = q["qid"]
+            reps.append(q)
+    return reps, copies
+
+
 def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
               dry_run: bool = False, failed_path: Path | None = None,
               label_fn=None, qids: list[int] | None = None,
@@ -743,6 +768,10 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
     staged = {r[0] for r in conn.execute("SELECT qid FROM labels_staging").fetchall()}
     exhausted = exhausted_qids(conn, "label", max_attempts)
     todo = [q for q in targets if q["qid"] not in staged and q["qid"] not in exhausted]
+    n_candidates = len(todo)
+    # docs/68 §9.9 E：同 hash 的拷贝只标一次，结果复制回全部拷贝。
+    todo, hash_copies = _dedup_by_hash(todo)
+    n_copy_rows = sum(len(v) for v in hash_copies.values())
     skipped_exhausted = len([q for q in targets
                              if q["qid"] not in staged and q["qid"] in exhausted])
     failed_path = failed_path or (Path(config.BUILD_DIR) / "label_failed.jsonl")
@@ -777,6 +806,7 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
         return fn(cfg, q, tax) if want_tax else fn(cfg, q)
 
     done, failed, tokens_total, in_total, out_total = [], [], 0, 0, 0
+    copies_written = 0
     unaccounted_attempts = 0
     batch_fallbacks = 0
     issue_counts: dict[str, int] = {}
@@ -920,6 +950,13 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
                         in_total += add_in
                         out_total += add_out
                         tokens_total += add_in + add_out
+                    # E：同 hash 的拷贝直接复用这一行的结论——不再单独提交，token 记 0
+                    # （那笔钱本来就没花），qid 换回自己那行。
+                    for sib in hash_copies.get(row["qid"], []):
+                        done.append(dict(row, qid=sib["qid"], tokens=0,
+                                         prompt_tokens=0, completion_tokens=0,
+                                         latency_ms=0, hash_copy_of=row["qid"]))
+                        copies_written += 1
                     if not dry_run and len(done) % 20 == 0:
                         write_staging(conn, done[-20:])
                         _flush_trace()
@@ -935,7 +972,10 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
     # M15：dry-run 不写任何 sidecar（含 failed CSV）；只回预览，失败明细仍在内存里可查。
     failed_csv, failed_qids = ((write_failed_csv(failed_path) if failed else (None, 0))
                                if not dry_run else (None, 0))
-    return {"run_id": run_id, "todo": len(todo), "labeled": len(done), "failed": len(failed),
+    return {"run_id": run_id, "todo": n_candidates, "labeled": len(done), "failed": len(failed),
+            # E：同 hash 的拷贝不单独调用——labeled 里含复制行，labeled_unique 是真实调用数
+            "labeled_unique": len(done) - copies_written,
+            "hash_dedup": {"hashes": len(hash_copies), "copies": n_copy_rows},
             "skipped_code": skipped_code,
             "skipped_attempts_exhausted": skipped_exhausted,
             "max_attempts": max_attempts,

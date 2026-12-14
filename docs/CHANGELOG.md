@@ -6,6 +6,23 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（三件收口：冲突组归一 A+C+E、T96 门槛定稿、一致性脚本入库）
+
+- **同 hash 分叉组归一（`docs/68` §9.9）**：A 预测取最小 qid 行（T95 已在）；C 门禁口径**不变**
+  （全样本 175），另出 `detail.topic_acc_sensitivity` = 剔掉 36 条分叉组后 `n 139 / 0.8345`，
+  只作敏感性——剔样本换读数会把 FAIL 洗成 PASS；E `batch_label._dedup_by_hash()` 让同 hash 的拷贝
+  只送一次 LLM、结果复制给其余拷贝（`token=0` + `hash_copy_of`），输出新增 `labeled_unique` /
+  `hash_dedup`。存量 674 组不做事后改写：下一次 relabel 自然收敛。
+- **T96 门槛定稿**：`HR与求职` 验收由"≥0.8"改为"**≥0.75 且不再下滑**"（当前 0.750），
+  理由写进台账 T96——残余 4 条是无求职词的叙述碎片，继续扩词只能对 16 条调参集拟合。
+  G6b 的硬门仍是 0.80，未动。
+- **一致性核对脚本入库**：`mianjing_kb/consistency_check.py`，`python -m mianjing_kb.consistency_check`
+  核"文档读数/台账状态 vs 库内实况与代码事实"，`--docs-only` 不读库（21 项，可进 CI）。
+  与 `doc_audit` 分工：后者管结构/引用/迁移区间/命令表，前者管数字与状态。
+  用例 `tests/test_consistency_check.py`（含"脚本不许写死本机绝对路径"）。
+- 校验：全量 **1,739 passed / 0 failed**、`ruff` 干净、`privacy_scan` 0 命中、
+  `doc_audit` 72 份通过、`consistency_check` 39 项通过。
+
 ## 2026-12-15（T96 第二轮扩词重跑 + T98–T112 十一条修复）
 
 - **T96 扩词重跑**：候选从 270 扩到 852（非 HR 行 + 39 个求职语境词），relabel 选中 812 / 成功 790

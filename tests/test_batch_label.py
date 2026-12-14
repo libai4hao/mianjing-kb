@@ -133,6 +133,31 @@ def test_run_batch_qids_note_explains_empty_selection(mini_db, monkeypatch, tmp_
     assert "--relabel" in out["qids_note"]
 
 
+def test_run_batch_labels_duplicate_hash_once_and_copies(mini_db, monkeypatch, tmp_path):
+    """docs/68 §9.9 E：同 hash 的两份拷贝只送一次 LLM，结论复制给另一行。
+
+    逐 qid 各标一次既是重复付费，也是"同 hash 标签互相矛盾"的直接成因。
+    """
+    _add_question(mini_db, 11, "什么是 JVM 类加载？")
+    _add_question(mini_db, 12, "什么是 JVM 类加载？")
+    mini_db.execute("UPDATE questions SET q_norm_hash='dup-hash' WHERE qid IN (11,12)")
+    mini_db.commit()
+    calls, fake = [], _fake_label()
+
+    def counting(cfg, q):
+        calls.append(q["qid"])
+        return fake(cfg, q)
+
+    monkeypatch.setattr(bl, "label_one", counting)
+    out = bl.run_batch(CFG, mini_db, failed_path=tmp_path / "f.jsonl", qids=[11, 12])
+    assert calls == [11]                       # 代表取最小 qid，只调用一次
+    rows = mini_db.execute("SELECT qid, topic, tokens FROM labels_staging "
+                           "WHERE qid IN (11,12) ORDER BY qid").fetchall()
+    assert [tuple(r) for r in rows] == [(11, "Java基础", 100), (12, "Java基础", 0)]
+    assert out["hash_dedup"] == {"hashes": 1, "copies": 1}
+    assert out["labeled"] == 2 and out["labeled_unique"] == 1
+
+
 def test_facts_sync_aligns_label_facts_to_questions(mini_db):
     """T108：只改一列的合并会让 facts 落后于 questions，而 extract 会按 facts 把旧值重挂回来。"""
     mini_db.execute("UPDATE questions SET topic='HR与求职', qtype='八股', difficulty=2, "

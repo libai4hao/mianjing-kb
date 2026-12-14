@@ -565,6 +565,34 @@ def test_g6b_family_acc_is_reported_but_not_gated(tmp_path):
     conn.close()
 
 
+def test_g6b_conflict_sensitivity_is_separate_from_gate(tmp_path):
+    """docs/68 §9.9 C：同 hash 分叉组单报敏感性，不参与门禁判定。
+
+    分叉组里的金标"取哪份拷贝"决定对错，剔掉后的读数只作参考；
+    主读数与 PASS/FAIL 仍按全样本，避免用剔样本把 FAIL 洗成 PASS。
+    """
+    conn = _golden_db(tmp_path)
+    for i in range(50):
+        _pair(conn, i)                 # 50 条全对 → 主读数 1.0
+    # qid 3000/3001 同 hash：一份 JVM、一份 数据库 → 分叉组；金标只对最小 qid 那行成立
+    h = "conflict-hash"
+    conn.execute("INSERT INTO golden_labels(q_norm_hash, q_text, topic_gold, created_at) "
+                 "VALUES (?,?,?, 'now')", (h, "题x", "JVM"))
+    for qid, topic in ((3000, "数据库"), (3001, "JVM")):
+        conn.execute("INSERT INTO questions(qid, doc_hash, seq, q_text, q_norm, simhash, "
+                     "span_start, span_end, q_norm_hash, topic, extracted_at) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?, 'now')",
+                     (qid, "d" * 16, qid, "题x", "题x", 0, 0, 1, h, topic))
+    conn.commit()
+    g = vl.g6b_golden(conn)
+    d = g["detail"]
+    assert d["hash_conflict"] >= 1
+    assert d["matched"] == 51 and d["topic_acc"] == round(50 / 51, 4)   # 主读数含分叉组
+    sens = d["topic_acc_sensitivity"]
+    assert sens["excluded"] == 1 and sens["n"] == 50 and sens["topic_acc"] == 1.0
+    conn.close()
+
+
 def test_g6b_pass_and_fail(tmp_path):
     """50 matched：全对 PASS；12 题标错 → 0.76 FAIL + weak_topics + 混淆矩阵。"""
     conn = _golden_db(tmp_path)
