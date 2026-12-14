@@ -6,6 +6,22 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（外发审阅补第二家模型：SCNet-Max 交叉 + T109–T112）
+
+- `scripts/external_review.py`：`MODELS` 增 `"max"` 槽（`EXT_REVIEW_MAX_KEY/_BASE/_MODEL`）。DS
+  （`DeepSeek-V4.1-Flash-1017`）实测 HTTP 402 `Insufficient Balance`，本轮缺席，第二家用 SCNet-Max。
+- 交叉实跑：4 单元 × 1 模型 = 4 次调用、22 条候选、schema 0 错、~102s、in 24.8k / out 14.6k token。
+  `--merge` 后 35 条（13 GLM + 22 Max），**fingerprint 零重叠**，配对只能人工按语义做。
+- 定级结果：T103/T104 被第二家独立确认，T98 命中一半；4 条 Max-only 成立补记
+  **T109**（3xx 分支回显 `Location` query）、**T110**（`num_ctx` 门用 `provider` 而非实际端点）、
+  **T111**（`privacy_scan` 的 git 子进程继承 `GIT_*`）、**T112**（非 staged 分支跟随符号链接，
+  由 needs_validation 升级）；15 条判误报/设计取舍，理由逐条写入报告 §5.3。
+- 口径变化：GLM 的 13 条里只有 2 条被第二家背书，其余引用时须标"单模型 + 已复现"；
+  两家都漏 T99/T105，说明并集不等于覆盖。
+- 文档：新建 `docs/项目审核报告/外发只读审阅-2026-12-15.md` 的 §五（交叉结果），`docs/68` 新增 §8.8
+  并改写 §8.7 的 DS 待办（由"key 缺失"改为"余额 402"），台账新增 §十八（T109–T112）。
+- `docs/README.md`：`68` 与审阅报告两行同步。
+
 ## 2026-12-15（review 收口：CLI 异常出口 + 空选集提示 + `label_facts` 对齐 T108）
 
 - **`--relabel` 缺 `--qids-file` 的出口**：原来抛裸 traceback（exit 1），现在 `main()` 接 `ValueError`

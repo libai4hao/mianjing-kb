@@ -75,6 +75,9 @@ UNITS: list[dict] = [
 MODELS = {
     "ds": {"key": "EXT_REVIEW_DS_KEY", "base": "EXT_REVIEW_DS_BASE", "model": "EXT_REVIEW_DS_MODEL"},
     "glm": {"key": "EXT_REVIEW_GLM_KEY", "base": "EXT_REVIEW_GLM_BASE", "model": "EXT_REVIEW_GLM_MODEL"},
+    # 第三家：同一 provider 账户里的另一个独立模型。DS 那条路 2026-12-15 实测 402
+    # Insufficient Balance（id 本身存在，见 docs/68 §8.7），先用它代替跑交叉验证。
+    "max": {"key": "EXT_REVIEW_MAX_KEY", "base": "EXT_REVIEW_MAX_BASE", "model": "EXT_REVIEW_MAX_MODEL"},
 }
 
 ALLOW_UPLOAD_ENV = "EXT_REVIEW_ALLOW_UPLOAD"
