@@ -113,6 +113,18 @@ def test_pick_targets_only_empty_topic(mini_db):
     assert [t["qid"] for t in targets] == [1, 2, 3]      # qid=4 已有 MySQL 主题
 
 
+def test_pick_targets_relabel_includes_already_labeled_rows(mini_db):
+    """prompt 改了口径要重跑存量：relabel 时已打标的行也要能被选中（否则重打无从下手）。"""
+    targets = bl.pick_targets(mini_db, qids=[4], relabel=True)
+    assert [t["qid"] for t in targets] == [4]
+
+
+def test_pick_targets_relabel_requires_explicit_qids(mini_db):
+    """relabel 不给 qids 等于整库重刷，必须拒绝（一句命令行不该触发这种写库规模）。"""
+    with pytest.raises(ValueError):
+        bl.pick_targets(mini_db, relabel=True)
+
+
 def test_pick_targets_includes_source_and_neighbor_context_for_qid_subset(mini_db):
     _add_question(mini_db, 5, "前一道产品题？")
     _add_question(mini_db, 6, "后一道产品题？")

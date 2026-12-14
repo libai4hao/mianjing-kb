@@ -6,6 +6,23 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（T96 存量重跑落地：`--relabel` 通道 + 只取 topic 的合并口径）
+
+- **新增 `batch_label --relabel`**：`pick_targets` 的 `TODO_PREDICATE` 只挑"未打标"的题，prompt 改了
+  要重跑存量时已打标的行选不出来（实测 270 条候选只命中 16 条）。`--relabel` 放开该谓词，但必须同
+  时给 `--qids-file`，否则 `ValueError`——一句命令行不该触发整库重刷。用例：
+  `test_pick_targets_relabel_includes_already_labeled_rows`、
+  `test_pick_targets_relabel_requires_explicit_qids`。口径同步进 `docs/15` §3.5。
+- **实跑**：270 条候选 → `todo 249 / labeled 247 / failed 2 / skipped_code 5`，159 s / 324,606 token /
+  ¥0.2973；staging 累计 263 行。首跑 `--merge` 被 `pending_review=5`（全是 `position_invalid`）拦下，
+  `--review-resolve …:keep` 终审后放行。
+- **只取 topic**：整列 merge 会让 `difficulty_acc 0.7478 → 0.7304`（GLM 与本库生产标签不同源），
+  故把 qtype/difficulty/position/quality/tags/canonical_q 回退到合并前备份，只保留 topic 变更。
+  门禁：`topic_acc 0.8114 → 0.8171`（142→143/175）、CI [0.7533, 0.8674]、`qtype/difficulty` 不变、
+  `hash_conflict 35 → 37`；金标 `HR与求职` 6/16 → **8/16**。
+- **两条新发现的欠账**（记入台账 §十六）：新转 HR 的 64 条里约 1/3 是叙述碎句（T107）；
+  `label_facts` 与 `questions` 对同一 hash 的 qtype/difficulty 说法已不一致（T108）。
+
 ## 2026-12-15（T100/T104 修复；T96 prompt 收窄措辞）
 
 - **T100**：`probe_provider.post` 按 `is_local_endpoint(url)` 选 opener——回环探测改走 `_OPENER_NOPROXY`，

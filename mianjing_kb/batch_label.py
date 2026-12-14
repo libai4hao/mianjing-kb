@@ -193,7 +193,8 @@ TODO_PREDICATE = (f"(q.topic IS NULL OR q.topic = '' "
 
 
 def pick_targets(conn, limit: int = 0, qids: list[int] | None = None,
-                 skip_code: bool = True, stats: dict | None = None) -> list[dict]:
+                 skip_code: bool = True, stats: dict | None = None,
+                 relabel: bool = False) -> list[dict]:
     """待打标：题级 topic 为空/未分类的题（口径=TODO_PREDICATE，docs/15 §3.5 裁切口径）。
 
     优先级：文档级主题弱（空/综合/未分类）的题先打——价值最高（docs/15 §3.5 的
@@ -204,6 +205,11 @@ def pick_targets(conn, limit: int = 0, qids: list[int] | None = None,
     limit = int(limit)
     if limit < 0:
         raise ValueError("limit 必须大于等于 0（0 表示不限制）")
+    # 重打已打标行（prompt 改了要重跑存量时用）：默认口径只挑"未打标"，重打必须同时给 qids，
+    # 否则等于把整库重刷一遍——这种规模的写库操作不该由一句命令行顺手触发。
+    if relabel and not qids:
+        raise ValueError("重打已打标的行必须显式给 qids（--qids-file），不允许无边界重刷")
+    where = "1=1" if relabel else TODO_PREDICATE
     sql = ("SELECT q.qid, q.q_text, q.a_text, q.q_norm_hash, sd.file_name, "
            "sd.topic AS source_topic, "
            "(SELECT p.q_text FROM questions p WHERE p.doc_hash=q.doc_hash "
@@ -211,7 +217,7 @@ def pick_targets(conn, limit: int = 0, qids: list[int] | None = None,
            "(SELECT n.q_text FROM questions n WHERE n.doc_hash=q.doc_hash "
            " AND n.seq>q.seq ORDER BY n.seq LIMIT 1) AS next_q_text "
            "FROM questions q LEFT JOIN source_documents sd ON sd.doc_hash=q.doc_hash "
-           f"WHERE {TODO_PREDICATE} ")
+           f"WHERE {where} ")
     if qids:
         sql += "AND q.qid IN (" + ",".join(str(int(x)) for x in qids) + ") "
         sql += "ORDER BY q.qid"
@@ -623,7 +629,7 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
               label_fn=None, qids: list[int] | None = None,
               skip_code: bool = True,
               max_attempts: int = MAX_LLM_ATTEMPTS,
-              batch_size: int = 1) -> dict:
+              batch_size: int = 1, relabel: bool = False) -> dict:
     """并发打标 → staging。resume：staging 已有 qid 跳过；budget：估算成本超限即停。
 
     `label_fn` 可替换单题打标实现（离线规则/手动印入的测试用）；缺省走 LLM。
@@ -634,7 +640,8 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
     require_remote_budget(cfg, budget, tool="batch_label 打标")
     run_id = datetime.now().strftime("%Y%m%dT%H%M%S-%f")
     stats: dict = {}
-    targets = pick_targets(conn, limit, qids=qids, skip_code=skip_code, stats=stats)
+    targets = pick_targets(conn, limit, qids=qids, skip_code=skip_code, stats=stats,
+                          relabel=relabel)
     skipped_code = stats.get("skipped_code", 0)
     skipped_rows = stats.get("skipped_code_rows") or []
     staged = {r[0] for r in conn.execute("SELECT qid FROM labels_staging").fetchall()}
@@ -2121,7 +2128,9 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="打标但不写 staging（试输出）")
     ap.add_argument("--limit", type=int, default=0, help="最多打标 N 题（试跑）")
     ap.add_argument("--qids-file", default="",
-                    help="只打指定 qid 清单（每行一个；样本集回归用）")
+                    help="只打这批 qid（每行一个）；配 --relabel 时可重打已打标行")
+    ap.add_argument("--relabel", action="store_true",
+                    help="重打已打标的行（需同时给 --qids-file；prompt 改动后重跑存量用）")
     ap.add_argument("--include-code-fragments", action="store_true",
                     help="诊断用：不跳过代码行/代码碎片（默认跳过，防碎片进正常标注）")
     ap.add_argument("--budget", type=float, default=None,
@@ -2364,7 +2373,8 @@ def main(argv=None) -> int:
                             dry_run=args.dry_run, qids=qids,
                             skip_code=not args.include_code_fragments,
                             max_attempts=args.max_attempts,
-                            batch_size=max(1, args.batch_size))
+                            batch_size=max(1, args.batch_size),
+                            relabel=args.relabel)
         except ConfigError as ex:
             print(json.dumps({"fatal": str(ex)}, ensure_ascii=False, indent=1))
             return 2
