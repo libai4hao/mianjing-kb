@@ -254,6 +254,11 @@ def cmd_diag(args):
         "zero_items": sum(1 for r in rows if r["items"] == 0),
         "docs_lost_gt0": sum(1 for r in rows if r["lost"] > 0),
         "top_weak": sorted(rows, key=lambda r: -r.get("weak", 0))[:15],
+        # T79/T80 收口（2026-12-14）：可疑形态高度集中在少数"书籍/手册"体文档，
+        # 每次都把 top 15 打出来，省得人去 docs-*.json 里翻。
+        "top_suspect": [{"doc": r["doc"], "n": len(r["suspect_numbered"]), "items": r["items"]}
+                        for r in sorted(rows, key=lambda r: -len(r.get("suspect_numbered") or []))[:15]
+                        if r.get("suspect_numbered")],
     }
     (out / f"summary-{args.tag}.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1),
                                                  encoding="utf-8")

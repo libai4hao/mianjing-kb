@@ -130,7 +130,7 @@ def main(argv=None) -> int:
                 return 0 if out["ok"] else 2
             try:
                 with wlock.write_lock("kb", tool="review_cli",
-                                      build_dir=Path(config.DB_PATH).parent):
+                                      build_dir=Path(config.DB_PATH).parent, target=config.DB_PATH):
                     out = resolve(conn, args.resolve, args.status, args.note)
             except wlock.LockHeld as ex:
                 print(json.dumps({"ok": False, "err": str(ex)}, ensure_ascii=False, indent=1),

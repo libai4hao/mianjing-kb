@@ -307,7 +307,7 @@ def main(argv=None) -> int:
         return _run(args)
     try:
         with wlock.write_lock("kb", tool="reconvert",
-                              build_dir=Path(config.DB_PATH).parent):
+                              build_dir=Path(config.DB_PATH).parent, target=config.DB_PATH):
             return _run(args)
     except wlock.LockHeld as ex:
         print(json.dumps({"verdict": "ABORT", "why": str(ex),

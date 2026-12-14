@@ -313,7 +313,8 @@ def main(argv=None) -> int:
     # 本工具既是写盘（生成 .docx）也是写库（标 superseded），全程持写锁：
     # 与 intake / batch_label / review_cli 互斥，别让另一个写库工具读到半更新账本。
     try:
-        with wlock.write_lock("kb", tool="doc_convert", build_dir=Path(args.db).parent):
+        with wlock.write_lock("kb", tool="doc_convert", build_dir=Path(args.db).parent,
+                              target=args.db):
             return _apply(files, args)
     except wlock.LockHeld as ex:
         print(json.dumps({"verdict": "ABORT", "why": str(ex),

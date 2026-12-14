@@ -6,6 +6,21 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-14（T88 锁名统一 + T79/T80 诊断收口）
+
+- **T88 锁名统一**：`wlock.write_lock` 在给了 `target` 时一律用 `lock_name_for_target(target)` 覆盖
+  调用方写死的 `"kb"`/`"online"`——锁名只由"目标是哪个库"派生，两套命名不再可能并存
+  （原先同一在线库上 `extract` 拿 `kb.lock`、`refresh` 拿 `online.lock`，互不可见）。
+  `lock_name_for_target` 同时改成按文件名判定（`面经库.db` → `online`），不再跟 `config.DB_PATH`
+  比对（config/环境变量未初始化时比对会漂）。6 个只传 `build_dir` 的调用方补上 `target`。
+- **T79 / T80 收口（判据不改，诊断可观测）**：`chunk_diag.suspect_numbered()` 早已把两种形态单列，
+  本轮补 `summary.top_suspect`（按可疑行数排前 15 篇，带题数）。生产只读实测 1,455 篇 / 55,475 题：
+  T80 形态 1,506 行 / 45 篇、T79 形态 171 行 / 45 篇，合计 46 篇（3.2%）——全部是整本书/手册
+  （Java面试宝典、面经手册·小傅哥、LeetCode 101、ZooKeeper 书籍），属"该不该入库"而非"怎么切"，
+  与 `深入了解性能优化` 判 PDF 纯文章同型，故改在 gate 侧处理，不动 L3 判据。
+- 用例：新增 3 条（`test_lock_name_follows_target_not_call_site_literal`、
+  `test_online_database_writers_are_mutually_exclusive`、`top_suspect` 断言）。
+
 ## 2026-12-14（T43 方案 A：治理字段快照表 + 延迟重挂）
 
 - **迁移 `025_governed_snapshots`**：新表 `governed_snapshots(doc_hash, q_norm_hash, q_text, qid,

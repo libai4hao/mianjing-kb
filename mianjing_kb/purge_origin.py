@@ -183,7 +183,7 @@ def main(argv=None) -> int:
         return _main_locked(args)
     try:
         with wlock.write_lock("kb", tool="purge_origin",
-                              build_dir=Path(args.db).parent):
+                              build_dir=Path(args.db).parent, target=args.db):
             return _main_locked(args)
     except wlock.LockHeld as ex:
         print(json.dumps({"verdict": "ABORT", "why": str(ex),

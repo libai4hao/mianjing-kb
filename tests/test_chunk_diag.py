@@ -243,6 +243,8 @@ def test_cmd_diag_reports_suspect_numbered(tmp_path, monkeypatch):
     rows = json.loads((tmp_path / "out" / "docs-t.json").read_text(encoding="utf-8"))
     assert summary["suspect_numbered"] == 1
     assert rows[0]["suspect_numbered"][0]["why"].startswith("T80")
+    # 收口项：summary 直接给出最需要看的文档，省得去 docs-*.json 里翻。
+    assert summary["top_suspect"] == [{"doc": "a.md", "n": 1, "items": rows[0]["items"]}]
 
 
 def test_iter_docs_counts_unresolved(monkeypatch, tmp_path):

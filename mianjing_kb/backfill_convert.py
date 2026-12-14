@@ -443,7 +443,7 @@ def main(argv=None) -> int:
         abort = False
         try:
             with wlock.write_lock("kb", tool="backfill_convert",
-                                  build_dir=Path(config.DB_PATH).parent):
+                                  build_dir=Path(config.DB_PATH).parent, target=config.DB_PATH):
                 if args.convert:
                     convert(args.limit, args.only_pdf)
                 if args.rehash:

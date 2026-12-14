@@ -19,6 +19,8 @@ from pathlib import Path
 from . import config
 
 LOCK_DIR_NAME = "locks"
+# 在线库的固定文件名：锁名只按"目标是谁"派生，不按调用方写死的字符串。
+ONLINE_DB_NAME = "面经库.db"
 _LOCAL_GUARD = threading.Lock()
 _LOCAL_LOCKS: dict[str, threading.Lock] = {}
 
@@ -49,11 +51,13 @@ def lock_dir(build_dir: Path | str | None = None) -> Path:
 
 
 def lock_name_for_target(target: Path | str) -> str:
-    path = Path(target).resolve()
-    if path != Path(config.DB_PATH).resolve() and \
-            path == (Path(config.BUILD_DIR) / "面经库.db").resolve():
-        return "online"
-    return "kb"
+    """锁名唯一派生入口（评审 T88）：只看目标库是谁，不看调用方写死的名字。
+
+    在线库 `面经库.db` → `online`，其余一律 `kb`。按文件名判定而不是跟
+    `config.DB_PATH` 比对：config 与环境变量可能尚未初始化（那时比对结果会漂），
+    而文件名是调用方真正指向的对象。
+    """
+    return "online" if Path(target).name == ONLINE_DB_NAME else "kb"
 
 
 def _local_lock(path: Path) -> threading.Lock:
@@ -149,7 +153,13 @@ def write_lock(name: str = "kb", tool: str = "?", *, build_dir: Path | str | Non
 
     OS 锁是唯一所有权事实；PID/工具名只用于诊断。锁文件不删除，避免进程 A
     解锁/删除与进程 B 新建同名锁之间出现 inode/file-object 分裂。
+
+    锁名归一化（评审 T88）：给了 `target` 就由 `lock_name_for_target` 决定，
+    不再相信调用方写死的 "kb"/"online"。原先两套命名并存时，同一在线库上的
+    `extract`（"kb"）与 `refresh`（"online"）会各锁各的、互不排斥。
     """
+    if target is not None:
+        name = lock_name_for_target(target)
     d = lock_dir(build_dir)
     p = d / f"{name}.lock"
     local = _local_lock(p)

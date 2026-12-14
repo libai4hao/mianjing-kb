@@ -295,7 +295,8 @@ def main(argv=None) -> int:
     if not args.dry_run:
         try:
             stack.enter_context(wlock.write_lock("kb", tool="intake",
-                                                 build_dir=Path(args.db).parent))
+                                                 build_dir=Path(args.db).parent,
+                                                 target=args.db))
         except wlock.LockHeld as ex:
             print(json.dumps({"verdict": "ABORT", "why": str(ex),
                               "note": "另一个写库工具在跑；等它结束再重试，不要手工删锁"},

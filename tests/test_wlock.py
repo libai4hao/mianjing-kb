@@ -103,3 +103,28 @@ def test_lock_dir_rejects_relative_build_dir(tmp_path):
     with pytest.raises(ValueError, match="绝对路径"):
         wlock.lock_dir("21-面经数据库/build")
     assert wlock.lock_dir(tmp_path / "build").is_absolute()
+
+
+def test_lock_name_follows_target_not_call_site_literal(tmp_path):
+    """T88 收口：锁名由 target 派生，调用方写死的 "kb"/"online" 不再生效。
+
+    修复前 `write_lock("kb", target=在线库)` 会拿 `kb.lock`，而 `refresh`/`build_db`/`embed`
+    拿的是 `online.lock`——同一个在线库上两把锁互不可见，写入方不互斥。
+    """
+    online = tmp_path / "面经库.db"
+    with wlock.write_lock("kb", tool="pretend-legacy", build_dir=tmp_path, target=online) as p:
+        assert p.name == "online.lock", "目标是在线库时锁名必须归一到 online"
+    # 反过来也不被调用方的字面量带跑：目标是主库就是 kb.lock。
+    with wlock.write_lock("online", tool="pretend-legacy", build_dir=tmp_path,
+                          target=tmp_path / "kb.sqlite") as p:
+        assert p.name == "kb.lock"
+
+
+def test_online_database_writers_are_mutually_exclusive(tmp_path):
+    """T88 的行为层验证：两个"写在线库"的调用方即使名字写得不一致也必须互斥。"""
+    online = tmp_path / "面经库.db"
+    with wlock.write_lock("kb", tool="extract-like", build_dir=tmp_path, target=online):
+        with pytest.raises(wlock.LockHeld) as ei:
+            with wlock.write_lock("online", tool="refresh-like", build_dir=tmp_path, target=online):
+                pass
+    assert ei.value.holder.get("tool") == "extract-like"
