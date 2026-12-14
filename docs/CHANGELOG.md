@@ -6,6 +6,18 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（#64 主体第一步：句柄级 no-follow 原语）
+
+- `kb/paths.open_no_follow()`：POSIX `os.open(O_NOFOLLOW)`；Windows `CreateFileW(FILE_FLAG_OPEN_REPARSE_POINT)`
+  + `GetFileInformationByHandleEx(FileAttributeTagInfo)`——reparse 位一置位就关句柄抛 `UnsafePath`，
+  不再顺着链接去读目标。
+- `open_verified()` 给了 `root` 时默认 no-follow（清单路径），无 root 保持旧语义；新增 `no_follow=` 显式开关。
+  `kb/textio` 的 `read_bytes/read_text_info/read_text` 增 `root=`，`decode_bytes` 仍是唯一解码顺序。
+- 接线：`gate` 的题池与 `scan_dir` 读 md 传根、`extract.text_of` 对 `QUESTION_MD_DIR` 下的路径传根。
+- 回归 `tests/test_no_follow_handles.py` ×7（含 junction 祖先由 root 复核拦下、无 root 旧语义不变）。
+- **残余**（记台账 T44）：祖先级逐层 relative-open、外部进程/库交接的静态复核窗口、其余未接线的读取点。
+- 顺带：`docs/68` §2.2 六文件行数表更新到现值（paths 268 / hashing 110），外发时快照在表注里留痕。
+
 ## 2026-12-15（T44 第八轮：模型 artifact 身份 + 4 条复核关闭；T27 收口）
 
 - **#61 模型 artifact 身份**：`embed_questions` 钉住 HF revision + ONNX sha256，新增 `--verify-model`

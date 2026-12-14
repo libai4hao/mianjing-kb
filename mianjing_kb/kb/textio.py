@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from mianjing_kb.kb import paths
+
 
 def decode_bytes(raw: bytes) -> tuple[str, str]:
     """按与 `read_text_info` 相同的顺序解码**已读入**的字节，返回 (正文, 实际编码)。
@@ -24,10 +26,22 @@ def decode_bytes(raw: bytes) -> tuple[str, str]:
     return raw.decode("utf-8", errors="replace"), "utf-8-replace"
 
 
-def read_text_info(path: Path) -> tuple[str, str]:
+def read_bytes(path: Path, *, root: Path | None = None) -> bytes:
+    """读字节；给了 root 就走 `open_verified`（句柄级 no-follow + 打开后复核，T44 #64）。
+
+    不传 root 时保持旧行为（直接 `read_bytes`）——某些调用点读的是自己扫出来的路径，
+    没有"清单给的根"可比对，硬塞一个 root 只会制造假阳性。
+    """
+    if root is None:
+        return Path(path).read_bytes()
+    with paths.open_verified(path, root=root) as f:
+        return f.read()
+
+
+def read_text_info(path: Path, *, root: Path | None = None) -> tuple[str, str]:
     """返回 (正文, 实际编码)。"""
-    return decode_bytes(path.read_bytes())
+    return decode_bytes(read_bytes(path, root=root))
 
 
-def read_text(path: Path) -> str:
-    return read_text_info(path)[0]
+def read_text(path: Path, *, root: Path | None = None) -> str:
+    return read_text_info(path, root=root)[0]

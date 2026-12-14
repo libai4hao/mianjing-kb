@@ -85,7 +85,11 @@ def text_of(path: Path) -> str | None:
     """
     if path.suffix.lower() in (".md", ".txt"):
         try:
-            text = textio.read_text(path)
+            # 题干 md 在 QUESTION_MD_DIR 下 → 走句柄级 no-follow 读取（T44 #64）；
+            # 其他来源（tmp、探针）没有根可比对，保持旧读法。
+            root = (config.QUESTION_MD_DIR
+                    if path.is_relative_to(config.QUESTION_MD_DIR) else None)
+            text = textio.read_text(path, root=root)
         except OSError:
             return None
     else:

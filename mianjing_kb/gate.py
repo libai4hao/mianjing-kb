@@ -72,13 +72,17 @@ PAGE_MARK = re.compile(r"^[ \t]*=====[ \t]*page[ \t]+\d+[ \t]*=====[ \t]*$", re.
 CODE_FENCE = re.compile(r"```.*?```", re.S)
 
 
-def read_text_info(path: Path) -> tuple[str, str]:
-    """兼容入口：统一委托 kb/textio（utf-8-sig → gb18030 → replace）。"""
-    return textio.read_text_info(path)
+def read_text_info(path: Path, *, root: Path | None = None) -> tuple[str, str]:
+    """兼容入口：统一委托 kb/textio（utf-8-sig → gb18030 → replace）。
+
+    `root` 交给 textio 走 `open_verified`（句柄级 no-follow，T44 #64）：题干 md 是从清单里
+    取路径再打开的，根可比对；探针/临时文件没有根，保持旧行为。
+    """
+    return textio.read_text_info(path, root=root)
 
 
-def read_text(path: Path) -> str:
-    return textio.read_text(path)
+def read_text(path: Path, *, root: Path | None = None) -> str:
+    return textio.read_text(path, root=root)
 
 
 def safe(s: str) -> str:
@@ -332,7 +336,7 @@ def run_audit() -> dict:
             rows.append(dict(rel=l["rel"], md=str(p), doc_hash=doc_hash, exists=False,
                              md_hash=None, state="fail", reason="产物缺失", drift=False))
             continue
-        raw, enc = read_text_info(p)
+        raw, enc = read_text_info(p, root=config.QUESTION_MD_DIR)
         m = metrics(raw)
         state, why = judge(m)
         try:
@@ -541,7 +545,7 @@ def scan_dir(md_dir: Path) -> dict:
     files = sorted(md_dir.rglob("*.md"))
     rows = []
     for p in files:
-        raw, enc = read_text_info(p)
+        raw, enc = read_text_info(p, root=md_dir)
         m = metrics(raw)
         state, why = judge(m)
         try:

@@ -98,8 +98,85 @@ def stat_key(st) -> StatKey:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
+def open_no_follow(path, *, mode: str = "rb", encoding: str | None = None):
+    """按**不跟随最终组件**的方式打开文件（#64 的句柄级原语）。
+
+    为什么需要它：`safe_join` 校验的是"此刻的路径"，路径与打开之间若被换成 junction/符号链接，
+    裸 `open()` 会跟着链接读到别处（TOCTOU）。这里把"不跟随"下沉到句柄：
+
+    - POSIX：`os.open(..., O_NOFOLLOW)`，最终组件是链接时直接 `ELOOP`；
+    - Windows：`CreateFileW(..., FILE_FLAG_OPEN_REPARSE_POINT)` 打开**链接本身**，
+      再用 `GetFileInformationByHandleEx(FileAttributeTagInfo)` 看 reparse 位——
+      置位就关句柄并抛 `UnsafePath`，不会顺着链接去读目标。
+
+    仍然不做的是"祖先目录在某级被换成 junction"的拦截（Windows 的 `FILE_FLAG_OPEN_REPARSE_POINT`
+    只作用于最终组件，逐级打开需要 `NtCreateFile` 的 relative-open），这部分由调用方
+    `resolves_inside(root, ...)` + `ensure_no_link` 覆盖，见 `docs/63` §十二。
+    """
+    p = Path(path)
+    if os.name == "nt":                      # pragma: no cover - Windows 分支
+        fh = _open_no_follow_win(p)
+        try:
+            return os.fdopen(fh, mode, encoding=encoding)
+        except BaseException:
+            os.close(fh)
+            raise
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(str(p), flags)
+    except OSError as ex:
+        if ex.errno in (getattr(os, "ELOOP", 40), 40, 62):   # 符号链接 / Windows 重解析点
+            raise UnsafePath(f"最终组件是链接（拒绝跟随）: {p}") from ex
+        raise
+    return os.fdopen(fd, mode, encoding=encoding)
+
+
+def _open_no_follow_win(p: Path) -> int:
+    """CreateFileW + FILE_FLAG_OPEN_REPARSE_POINT，返回可被 `os.fdopen` 接管的 fd。"""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    FILE_READ_ATTRIBUTES = 0x0080
+    FILE_SHARE_ALL = 0x00000007
+    OPEN_EXISTING = 3
+    FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+    FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+    INVALID_HANDLE = ctypes.c_void_p(-1).value
+    FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
+    FileAttributeTagInfo = 9
+
+    class FILE_ATTRIBUTE_TAG_INFO(ctypes.Structure):
+        _fields_ = [("FileAttributes", wintypes.DWORD), ("ReparseTag", wintypes.DWORD)]
+
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                     wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                                     wintypes.HANDLE]
+    handle = kernel32.CreateFileW(
+        str(p), FILE_READ_ATTRIBUTES | 0x80000000,  # GENERIC_READ
+        FILE_SHARE_ALL, None, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, None)
+    if handle == INVALID_HANDLE:
+        raise OSError(ctypes.get_last_error(), f"CreateFileW 失败: {p}")
+    info = FILE_ATTRIBUTE_TAG_INFO()
+    ok = kernel32.GetFileInformationByHandleEx(
+        wintypes.HANDLE(handle), FileAttributeTagInfo,
+        ctypes.byref(info), ctypes.sizeof(info))
+    if not ok or info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT:
+        kernel32.CloseHandle(wintypes.HANDLE(handle))
+        raise UnsafePath(f"最终组件是重解析点（拒绝跟随）: {p}")
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except BaseException:
+        kernel32.CloseHandle(wintypes.HANDLE(handle))
+        raise
+
+
 def open_verified(path, *, root=None, expected: StatKey | None = None,
-                  mode: str = "rb", encoding: str | None = None):
+                  mode: str = "rb", encoding: str | None = None,
+                  no_follow: bool | None = None):
     """打开文件并复核"打开的就是校验过的那个对象"，收口 safe_join 之后的 TOCTOU 窗口。
 
     三道检查：
@@ -108,12 +185,15 @@ def open_verified(path, *, root=None, expected: StatKey | None = None,
     2. 给了 root 时路径 resolve 后仍在 root 内——打开后路径再被换成越界链接也拦得住；
     3. 给了 expected（safe_join 时的 stat_key）时逐字段比对——发现校验后内容被替换。
 
-    注意这是"打开后复核"，不是 Windows no-follow 句柄原语（#64）：Windows 不支持
-    O_NOFOLLOW，完整方案需要 CreateFileW + FILE_FLAG_OPEN_REPARSE_POINT 并按句柄读取，
-    见 docs/63。本函数把"校验路径 → 用原始路径打开"的裸窗口收窄到打开后复核。
+    注意打开本身在**给了 root 时**走 `open_no_follow`（#64）：清单给的路径，最终组件是
+    链接/reparse point 就根本打不开；打开后的 fstat/resolve 复核继续兜住"祖先目录被换"与
+    "内容被替换"。没给 root 的调用（探针、临时文件、用户显式指定的单个文件）保持旧语义——
+    这里的链接可能是有意的，硬拦会制造假阳性；需要的话显式传 `no_follow=True`。
     """
     p = Path(path)
-    fh = open(p, mode, encoding=encoding)
+    follow = no_follow is False or (no_follow is None and root is None)
+    fh = (open(p, mode, encoding=encoding) if follow
+          else open_no_follow(p, mode=mode, encoding=encoding))
     try:
         st_fd = os.fstat(fh.fileno())
         try:
