@@ -112,6 +112,27 @@ def _bad_name(dst: Path) -> Path:
     return bad
 
 
+def _publish(staged_out: Path, tmp: Path, dst: Path,
+             root: Path | None) -> tuple[bool, str]:
+    """把校验过的产物从私有临时目录发布到语料侧。
+
+    两步落地：先 `shutil.move` 到语料目录内的隐藏临时名（跨盘也能落），再同目录
+    `os.replace` 原子换名——中途崩了不会留下半截 `dst`，残留 `tmp` 由调用方收尸。
+    """
+    try:
+        paths.ensure_no_link(dst, root=root)      # 目标名被换成链接就拒发
+    except paths.UnsafePath as ex:
+        return False, f"unsafe_target:{ex}"
+    try:
+        if tmp.exists():
+            tmp.unlink()
+        shutil.move(str(staged_out), str(tmp))
+        os.replace(tmp, dst)
+    except OSError as ex:
+        return False, f"publish_failed:{ex}"
+    return True, "converted"
+
+
 def convert(word, src: Path, force: bool = False,
             root: Path | None = None) -> tuple[bool, str]:
     """把 `.doc` 转成 `.docx`。`root` 是语料根（#64：外部进程只拿私有副本）。
@@ -147,13 +168,7 @@ def convert(word, src: Path, force: bool = False,
                     except Exception:                     # noqa: BLE001
                         doc.SaveAs(str(staged_out), FileFormat=fmt)
                     if _valid_docx(staged_out):
-                        # 发布：目标在语料目录里，先拒掉"被换成链接"的目标名
-                        try:
-                            paths.ensure_no_link(dst, root=root)
-                        except paths.UnsafePath as ex:
-                            return False, f"unsafe_target:{ex}"
-                        shutil.move(str(staged_out), str(dst))   # 跨盘也能落
-                        return True, "converted"
+                        return _publish(staged_out, tmp, dst, root)
                 return False, "not_zip" if staged_out.exists() else "empty_output"
     finally:
         if doc is not None:

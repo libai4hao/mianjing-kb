@@ -181,6 +181,15 @@ def test_copy_verified_rejects_link_source(tmp_path):
         paths.copy_verified(link, tmp_path / "dst.md", root=md)
 
 
+def test_copy_verified_rejects_same_file(tmp_path):
+    """源=目标：先开 "wb" 会截断源再读，结果是空文件（copy_verified 必须拒绝）。"""
+    p = tmp_path / "same.md"
+    p.write_text("正文", encoding="utf-8")
+    with pytest.raises(paths.UnsafePath):
+        paths.copy_verified(p, p, root=tmp_path)
+    assert p.read_text(encoding="utf-8") == "正文"      # 源没被截断
+
+
 def test_gate_read_text_info_accepts_root(tmp_path):
     from mianjing_kb import gate
     p = tmp_path / "m.md"

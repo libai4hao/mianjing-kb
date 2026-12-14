@@ -1,10 +1,26 @@
 # 工程变更日志（CHANGELOG）
 
-> 状态：现行 · 最后更新：2026-12-14 · 适用版本：v2-R3
+> 状态：现行 · 最后更新：2026-12-15 · 适用版本：v2-R3
 >
 > 只记**工程变更**（代码、门禁、依赖、文档结构），不记数据快照——题数、库大小会随重建漂移，
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
+
+## 2026-12-15（#64 收口复查：发布原子性回退、`text_of` 契约修复、docs 对齐）
+
+- `doc_convert.convert()` 的发布段抽成 `_publish()`：`shutil.move(staged, tmp)`（tmp 在语料目录内）
+  + 同目录 `os.replace(tmp, dst)`。上一版直接 `shutil.move(staged, dst)`，跨盘（系统 temp 在 C:、
+  语料在 D:）会退化成非原子复制，崩在中途留半截 dst；失败记 `publish_failed:<ex>`，残留 tmp 仍由
+  `_cleanup_tmp` 收。
+- `extract.text_of()` 的 md/txt 分支改 `except (OSError, UnsafePath)`：`textio.read_text(root=)`
+  在被拒（链接/越界）时抛的是 `UnsafePath`（ValueError 子类），原来会冒到调用方，破坏"失败返回 None"。
+- `paths.copy_verified()`：源与目标同一文件时拒绝（先以 `wb` 打开会截断源再读到空文件）。
+- `paths._kernel32()`：`WinDLL("kernel32")` 与 `GetFinalPathNameByHandleW` 原型改模块级惰性缓存
+  （批量哈希 1500+ 文件时每次重建纯浪费）。
+- 文档：`docs/33` 路径边界条目补全原语与两个用例文件；`docs/63` §12.5 加注现为 14 例、§14.2 改
+  `_publish()` 描述；`docs/68` §2.2 记 410 行并给导出快照表加"快照不回填"注。
+- 用例：`test_handoff_staging` +3（`text_of` 被拒落 None、`_publish` 原子落地、发布失败报错不抛）、
+  `test_no_follow_handles` +1（源=目标拒绝且不截断），行数快照 paths 388→410。
 
 ## 2026-12-15（#64 收口：句柄真实路径判根内、交接改私有副本、读取点全部接线）
 

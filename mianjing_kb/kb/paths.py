@@ -173,10 +173,7 @@ def _handle_path_win(fd: int) -> Path | None:   # pragma: no cover - Windows 分
     import msvcrt
     from ctypes import wintypes
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.GetFinalPathNameByHandleW.restype = wintypes.DWORD
-    kernel32.GetFinalPathNameByHandleW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR,
-                                                   wintypes.DWORD, wintypes.DWORD]
+    kernel32 = _kernel32()
     handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
     size = 1024
     while size <= 32768:
@@ -193,6 +190,25 @@ def _handle_path_win(fd: int) -> Path | None:   # pragma: no cover - Windows 分
             return Path(text) if text else None
         size = n + 1
     return None
+
+
+_KERNEL32 = None
+
+
+def _kernel32():
+    """kernel32 句柄（首次调用时定原型）。每次开文件都会问一次真实路径，
+    反复 `WinDLL(...)` + 设 argtypes 是纯浪费。"""
+    global _KERNEL32
+    if _KERNEL32 is None:                    # pragma: no cover - Windows 分支
+        import ctypes
+        from ctypes import wintypes
+
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.GetFinalPathNameByHandleW.restype = wintypes.DWORD
+        k.GetFinalPathNameByHandleW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR,
+                                                wintypes.DWORD, wintypes.DWORD]
+        _KERNEL32 = k
+    return _KERNEL32
 
 
 def _open_no_follow_win(p: Path) -> int:
@@ -293,6 +309,12 @@ def copy_verified(src, dst, *, root: Path | None = None,
     这里是"我们自己复制一份存档/备份"（目标由调用方指定）。
     """
     src_p, dst_p = Path(src), Path(dst)
+    try:
+        if dst_p.exists() and os.path.samefile(src_p, dst_p):
+            # 目标就是源：先以 "wb" 打开会截断源，随后读到的就是空文件（数据丢失）
+            raise UnsafePath(f"源与目标指向同一文件，拒绝复制: {src_p}")
+    except OSError:
+        pass
     with open_verified(src_p, root=root, expected=expected) as fin, dst_p.open("wb") as fout:
         while True:
             block = fin.read(chunk)

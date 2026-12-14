@@ -96,3 +96,50 @@ def test_copy_verified_streams_without_follow(tmp_path):
     dst = tmp_path / "y.md"
     paths.copy_verified(src, dst, root=tmp_path)
     assert dst.read_bytes() == src.read_bytes()
+
+
+def test_text_of_returns_none_when_root_refuses(tmp_path):
+    """③：给根而被拒（链接/越界）要落回 `None`，不能把 UnsafePath 抛给调用方。"""
+    from mianjing_kb import extract
+
+    outside = tmp_path / "outside.md"
+    outside.write_text("越界正文", encoding="utf-8")
+    md = tmp_path / "md"
+    md.mkdir()
+    link = md / "q.md"
+    _link(outside, link)
+    assert extract.text_of(link, root=md) is None
+
+
+def test_publish_lands_atomically_and_drops_tmp(tmp_path):
+    """发布走"语料侧隐藏临时名 + os.replace"：内容到位、临时名不残留。"""
+    from mianjing_kb import doc_convert
+
+    staged = tmp_path / "priv" / "payload.docx"
+    staged.parent.mkdir()
+    staged.write_bytes(b"PK\x03\x04payload")
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    dst = corpus / "a.docx"
+    tmp = corpus / f".a.tmp-{os.getpid()}.docx"
+
+    ok, msg = doc_convert._publish(staged, tmp, dst, corpus)
+    assert (ok, msg) == (True, "converted")
+    assert dst.read_bytes() == b"PK\x03\x04payload"
+    assert not tmp.exists() and not staged.exists()
+
+
+def test_publish_failure_is_reported_not_raised(tmp_path):
+    """发布失败（目标名被占成目录）返回 `publish_failed:`，不抛异常、不留半截。"""
+    from mianjing_kb import doc_convert
+
+    staged = tmp_path / "priv" / "payload.docx"
+    staged.parent.mkdir()
+    staged.write_bytes(b"PK\x03\x04payload")
+    corpus = tmp_path / "corpus"
+    (corpus / "a.docx").mkdir(parents=True)          # 目标是个非空目录 → os.replace 必失败
+    (corpus / "a.docx" / "x").write_text("占位", encoding="utf-8")
+    tmp = corpus / f".a.tmp-{os.getpid()}.docx"
+
+    ok, msg = doc_convert._publish(staged, tmp, corpus / "a.docx", corpus)
+    assert ok is False and msg.startswith("publish_failed:")

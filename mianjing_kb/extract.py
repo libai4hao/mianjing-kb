@@ -36,6 +36,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mianjing_kb.kb import config, db, hashing, mdmap, paths, products, status, textio, wlock  # noqa: E402
+from mianjing_kb.kb.paths import UnsafePath  # noqa: E402
 from mianjing_kb.kb.qtext import clean_question_text  # noqa: E402
 from mianjing_kb.question_freq import close_word, extract, normalize, simhash  # noqa: E402
 from mianjing_kb.chunker import QTYPE_DEFAULT, chunk_v2  # noqa: E402
@@ -94,7 +95,9 @@ def text_of(path: Path, *, root: Path | None = None) -> str | None:
                 config.QUESTION_MD_DIR
                 if path.is_relative_to(config.QUESTION_MD_DIR) else None)
             text = textio.read_text(path, root=read_root)
-        except OSError:
+        except (OSError, UnsafePath):
+            # 契约是"读取/解析失败返回 None"：给了根而被拒（链接/越界）也算失败，
+            # 不能让 UnsafePath 冒到调用方那里变成"整个批次崩掉"。
             return None
     else:
         try:
