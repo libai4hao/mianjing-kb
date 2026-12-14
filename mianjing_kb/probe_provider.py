@@ -155,7 +155,11 @@ def post(url: str, payload: dict | None, key: str, timeout: float = 30.0) -> tup
     if key:
         req.add_header("Authorization", f"Bearer {key}")
     try:
-        with llm_client._OPENER.open(req, timeout=timeout) as resp:
+        # T100：探针打回环端点时也必须绕开系统代理——`llm_client` 在 2026-12-10 的 C4 里
+        # 专门加了 `_OPENER_NOPROXY`（回环走代理 = key 与正文整包进代理），探针路径漏了这一步。
+        opener = (llm_client._OPENER_NOPROXY if llm_client.is_local_endpoint(url)
+                  else llm_client._OPENER)
+        with opener.open(req, timeout=timeout) as resp:
             body = llm_client._read_capped(resp).decode("utf-8", "replace")
             try:
                 return getattr(resp, "status", None) or resp.getcode(), json.loads(body or "{}")

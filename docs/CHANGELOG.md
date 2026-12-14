@@ -6,6 +6,18 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（T100/T104 修复；T96 prompt 收窄措辞）
+
+- **T100**：`probe_provider.post` 按 `is_local_endpoint(url)` 选 opener——回环探测改走 `_OPENER_NOPROXY`，
+  与 `llm_client` 的 C4 口径一致（回环走代理 = key 与正文整包进代理）。
+- **T104**：`wlock.lock_name_for_target` 改用 `_same_name()`（`os.path.normcase`）比对文件名——
+  Windows 上 `面经库.DB` 与 `面经库.db` 是同一文件，原先会派生 `kb`/`online` 两个锁名、互斥失效。
+- 两条用例已摘掉 `xfail`；`tests/test_external_review.py` 的六文件行数表随修复同步（284→288、207→214），
+  `docs/68` §2.2/§2.6/§8.7 的行数、字符数与 token 估算一并重测（1,703→1,714 行、16,819→16,938 token）。
+- **T96 prompt 收窄**：去掉"学习路径"这个过宽触发词，补"问具体技术怎么做（怎样阅读源码/如何实现某功能/
+  某 API 怎么用）按技术主题判，不因出现『学习』『了解』字样改判"；用例
+  `test_system_prompt_declares_hr_priority_over_tech_words` 增加两条断言。
+
 ## 2026-12-15（T96 小批验证：28 条 × 3 组，条款本身有效但证据是 in-sample）
 
 - 方法：不写库、不碰 staging——把 `llm_client.chat` 换成直连实现（关思考），其余全走 `label_one`

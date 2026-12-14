@@ -57,7 +57,14 @@ def lock_name_for_target(target: Path | str) -> str:
     `config.DB_PATH` 比对：config 与环境变量可能尚未初始化（那时比对结果会漂），
     而文件名是调用方真正指向的对象。
     """
-    return "online" if Path(target).name == ONLINE_DB_NAME else "kb"
+    return "online" if _same_name(Path(target).name, ONLINE_DB_NAME) else "kb"
+
+
+def _same_name(a: str, b: str) -> bool:
+    """文件名比对按平台口径归一（T104）：Windows 上 `面经库.DB` 与 `面经库.db` 是同一个文件，
+    直接 `==` 会让同一在线库派生两个锁名（`online` / `kb`），互斥当场失效。
+    """
+    return os.path.normcase(a) == os.path.normcase(b)
 
 
 def _local_lock(path: Path) -> threading.Lock:

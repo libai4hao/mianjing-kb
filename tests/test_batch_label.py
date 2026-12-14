@@ -2037,6 +2037,9 @@ def test_system_prompt_declares_hr_priority_over_tech_words():
     assert "HR与求职" in p
     assert "一律选 HR与求职" in p and "只是修饰语" in p
     assert "自我介绍" in p and "为什么选这个岗位" in p and "职业规划" in p
+    # 收窄（2026-12-15 小批验证）：不把"学习路径"当触发词，并显式给技术问法留出口
+    assert "学习路径" not in p
+    assert "按技术主题判" in p
     # 无词表（自由主题）时不强加封闭词表口径
     assert "一律选 HR与求职" not in bl.build_system_prompt()
 

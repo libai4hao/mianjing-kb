@@ -75,8 +75,8 @@ def test_payload_roles_and_line_counts(er):
         "mianjing_kb/kb/paths.py": 168,
         "mianjing_kb/kb/hashing.py": 107,
         "mianjing_kb/llm_client.py": 701,
-        "mianjing_kb/probe_provider.py": 284,
-        "mianjing_kb/kb/wlock.py": 207,
+        "mianjing_kb/probe_provider.py": 288,
+        "mianjing_kb/kb/wlock.py": 214,
     }
 
 

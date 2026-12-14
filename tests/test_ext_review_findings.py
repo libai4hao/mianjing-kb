@@ -28,7 +28,6 @@ def test_require_remote_budget_ignores_stale_local_flag():
         llm_client.require_remote_budget({"base": REMOTE, "local_endpoint": True}, 0)
 
 
-@pytest.mark.xfail(reason="T100 probe_provider 对回环端点仍用带默认代理的 _OPENER", strict=False)
 def test_probe_uses_no_proxy_opener_for_loopback(monkeypatch):
     seen = {}
     monkeypatch.setattr(llm_client, "_OPENER", _boom("_OPENER"))
@@ -48,13 +47,21 @@ def _boom(name):
 
 def _fake_resp():
     class _Resp:
+        status = 200
+        headers: dict = {}
+
+        def __init__(self):
+            self._body = b'{"data": []}'
+
         def open(self, *a, **kw):                            # noqa: D102
             return self
 
-        status = 200
+        def read(self, *a):                                  # noqa: D102  模拟"读完即 EOF"
+            out, self._body = self._body, b""
+            return out
 
-        def read(self, *a):                                  # noqa: D102
-            return b'{"data": []}'
+        def getcode(self):                                   # noqa: D102
+            return self.status
 
         def __enter__(self):                                 # noqa: D102
             return self
@@ -85,7 +92,6 @@ def test_lock_dir_refuses_symlinked_locks_dir(tmp_path):
         wlock.lock_dir(build)
 
 
-@pytest.mark.xfail(reason="T104 锁名按文件名大小写敏感判定，同一在线库两种写法各锁各的", strict=False)
 def test_lock_name_case_insensitive_for_online_db():
     lower = wlock.lock_name_for_target(os.path.join("x", "面经库.db"))
     upper = wlock.lock_name_for_target(os.path.join("x", "面经库.DB"))
