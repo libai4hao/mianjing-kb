@@ -22,6 +22,13 @@
   `blind=1` 的行不输出参照列（标注时不应看到模型预测，docs/68 §6.3⑤）。
 - 三态口径：agree 不用填 gold（回灌时按 hash 取库内当前标签），
   disagree 必须填一个与当前预测不同的 gold，skip 不入库也不进分母。
+- 参照列取库内值，不取清单快照（docs/68 §9.3① 选 A）：`agree` 在回灌时比的是
+  `questions` 里的**当前**标签，而 `golden_todo.json` 的 `current` 是导出那一刻的快照，
+  题干重打标后两者会漂移（实测 120 条里 12 条）。表格里看到的必须等于回灌时比对的，
+  否则"预测 + agree"会被读成"确认了表上那个值"。
+  库路径默认 `$KB_BUILD_DIR/kb.sqlite`，也可 `--to-csv ... --db <路径>`；
+  找不到库时退回清单快照，并在输出的 `current_source` / `drift` 里写明。
+  漂移本身不吞掉：`drift` 给计数与 qid 明细，供回灌报告留证。
 - 合法性最终仍由 `batch_label.golden_load` 整批校验（空 topic_gold、
   qtype 不在 QTYPES、difficulty 非 1-5 整数、盲标 agree、skip 超 10% 都会整批拒绝）；
   本工具只做行级前置检查，把错误报在表格行号上，省得回灌时才炸。
@@ -32,6 +39,8 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -59,22 +68,73 @@ def _squash(text: str) -> str:
     return " ".join(str(text or "").split())
 
 
-def _rows(items: list) -> list[dict]:
-    rows = []
+def default_db_path() -> Path | None:
+    """`$KB_BUILD_DIR/kb.sqlite`——与 `mianjing_kb.kb.config` 同一口径，不存在则 None。"""
+    root = os.environ.get("KB_BUILD_DIR") or ""
+    if not root:
+        return None
+    p = Path(root) / "kb.sqlite"
+    return p if p.is_file() else None
+
+
+def load_current(db_path: Path) -> tuple[dict, dict]:
+    """库内当前标签：q_norm_hash → (topic, qtype, difficulty)，口径与 `golden_load` 一致。
+
+    `questions` 是**按文档**存的，同一 `q_norm_hash` 可能有多行（生产实测 21,436 行 / 12,162 个
+    hash，5,199 组重复），`golden_load` 用 `WHERE q_norm_hash=? LIMIT 1` 取到的就是扫描到的
+    第一行（= rowid 最小那行）。这里必须按同一口径取，否则表格里的参照列与回灌时比对的不是
+    同一行——那正是"表上看着对、回灌判错"的来源。
+    顺手把"同 hash 多行且标签不一致"的组数报出来（`conflict`）：这些行的金标天然不可判。
+    """
+    conn = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
+    try:
+        rows = conn.execute(
+            "SELECT q_norm_hash, topic, qtype, difficulty FROM questions"
+            " WHERE rowid IN (SELECT min(rowid) FROM questions GROUP BY q_norm_hash)"
+        ).fetchall()
+        multi = conn.execute(
+            "SELECT count(*) FROM (SELECT q_norm_hash FROM questions GROUP BY 1 HAVING count(*)>1)"
+        ).fetchone()[0]
+        conflict = {h: n for h, n in conn.execute(
+            "SELECT q_norm_hash, count(DISTINCT coalesce(topic,'') || '|' || coalesce(qtype,'')"
+            " || '|' || coalesce(difficulty,'')) FROM questions GROUP BY q_norm_hash"
+            " HAVING count(*)>1 AND count(DISTINCT coalesce(topic,'') || '|' ||"
+            " coalesce(qtype,'') || '|' || coalesce(difficulty,'')) > 1")}
+    finally:
+        conn.close()
+    labels = {h: (t or "", q or "", d) for h, t, q, d in rows}
+    return labels, {"dup_hash_groups": multi, "conflict_hash_groups": len(conflict),
+                    "conflict_hashes": sorted(conflict)[:20]}
+
+
+def _rows(items: list, db: dict | None = None, db_meta: dict | None = None) -> tuple[list[dict], dict]:
+    """摊平成表格行。db 给了就用库内值填 current_*，并把与快照的差异记进 drift。"""
+    rows, drifted, missing = [], [], []
     for it in items:
         blind = bool(it.get("blind"))
-        cur = it.get("current") or {}
+        snap = it.get("current") or {}
+        h = str(it.get("q_norm_hash") or "").strip()
+        live = db.get(h) if db is not None else None
+        cur_topic = live[0] if live else (snap.get("topic") or "")
+        cur_qtype = live[1] if live else (snap.get("qtype") or "")
+        cur_diff = (live[2] if live else snap.get("difficulty"))
+        if db is not None and live is None:
+            missing.append(it.get("qid"))
+        if db is not None and live is not None and not blind:
+            if (cur_topic, cur_qtype, cur_diff) != (snap.get("topic") or "",
+                                                    snap.get("qtype") or "",
+                                                    snap.get("difficulty")):
+                drifted.append(it.get("qid"))
         rows.append({
             "qid": it.get("qid", ""),
             "q_norm_hash": it.get("q_norm_hash", ""),
             "source_dir": it.get("source_dir", ""),
             "blind": "1" if blind else "",
             # 盲标行不给 current_*：标注时不能看到模型预测（docs/68 §6.3⑤）。
-            "current_topic": "" if blind else (cur.get("topic") or ""),
-            "current_qtype": "" if blind else (cur.get("qtype") or ""),
+            "current_topic": "" if blind else cur_topic,
+            "current_qtype": "" if blind else cur_qtype,
             "current_difficulty": ("" if blind else
-                                   (cur.get("difficulty") if cur.get("difficulty") is not None
-                                    else "")),
+                                   (cur_diff if cur_diff is not None else "")),
             "q_text": _squash(it.get("q_text")),
             "topic_verdict": it.get("topic_verdict") or "",
             "topic_gold": it.get("topic_gold") or "",
@@ -83,7 +143,12 @@ def _rows(items: list) -> list[dict]:
             "difficulty_verdict": it.get("difficulty_verdict") or "",
             "difficulty_gold": it.get("difficulty_gold") if it.get("difficulty_gold") is not None else "",
         })
-    return rows
+    meta = {"current_source": "db" if db is not None else "snapshot",
+            "drift": len(drifted), "drift_qids": drifted[:20],
+            "db_missing": len(missing), "db_missing_qids": missing[:20]}
+    if db_meta:
+        meta.update(db_meta)
+    return rows, meta
 
 
 def _write_sheet(rows: list[dict], out: Path) -> int:
@@ -95,16 +160,18 @@ def _write_sheet(rows: list[dict], out: Path) -> int:
     return len(rows)
 
 
-def to_csv(src: Path, out: Path) -> dict:
+def to_csv(src: Path, out: Path, db_path: Path | None = None) -> dict:
     data = json.loads(Path(src).read_text(encoding="utf-8"))
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list):
         raise ValueError(f"{src} 不是含 items 数组的 JSON 对象")
     out = Path(out)
-    return {"ok": True, "rows": _write_sheet(_rows(items), out), "out": str(out)}
+    labels, db_meta = load_current(db_path) if db_path else ({}, None)
+    rows, meta = _rows(items, labels if db_path else None, db_meta)
+    return {"ok": True, "rows": _write_sheet(rows, out), "out": str(out), **meta}
 
 
-def to_csv_batches(src: Path, out_dir: Path, size: int) -> dict:
+def to_csv_batches(src: Path, out_dir: Path, size: int, db_path: Path | None = None) -> dict:
     """把清单按原顺序切成 size 行一批的表格，落 out_dir（人工分批填用）。
 
     顺序不动、哈希不重复，每批都是可直接回灌的独立表格；填完用
@@ -116,7 +183,8 @@ def to_csv_batches(src: Path, out_dir: Path, size: int) -> dict:
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list):
         raise ValueError(f"{src} 不是含 items 数组的 JSON 对象")
-    rows = _rows(items)
+    db, db_meta = load_current(db_path) if db_path else ({}, None)
+    rows, meta = _rows(items, db if db_path else None, db_meta)
     out_dir = Path(out_dir)
     files = []
     for i in range(0, len(rows), size):
@@ -126,7 +194,7 @@ def to_csv_batches(src: Path, out_dir: Path, size: int) -> dict:
         n = _write_sheet(chunk, path)
         files.append({"file": name, "rows": n, "from": i + 1, "to": i + n})
     return {"ok": True, "rows": len(rows), "batches": len(files),
-            "dir": str(out_dir), "files": files}
+            "dir": str(out_dir), "files": files, **meta}
 
 
 def _read_csv(path: Path) -> list[dict]:
@@ -252,14 +320,22 @@ def main(argv: list[str] | None = None) -> int:
                     help="--to-json 时允许部分行未填（默认整批拒绝）")
     ap.add_argument("--split", type=int, metavar="N",
                     help="--to-csv 时按原顺序切成每批 N 行，落到 --out 目录（人工分批填）")
+    ap.add_argument("--db", metavar="PATH",
+                    help="--to-csv 时用库内当前标签填参照列（默认 $KB_BUILD_DIR/kb.sqlite）")
     args = ap.parse_args(argv)
 
     try:
         if args.to_csv:
+            db_path = Path(args.db) if args.db else default_db_path()
+            if db_path is not None and not Path(db_path).is_file():
+                raise ValueError(f"--db 指向的库不存在：{db_path}")
             if args.split:
-                res = to_csv_batches(Path(args.to_csv), Path(args.out), args.split)
+                res = to_csv_batches(Path(args.to_csv), Path(args.out), args.split, db_path)
             else:
-                res = to_csv(Path(args.to_csv), Path(args.out))
+                res = to_csv(Path(args.to_csv), Path(args.out), db_path)
+            if db_path is None:
+                res["note"] = ("没找到库（$KB_BUILD_DIR/kb.sqlite），参照列退回清单快照；"
+                               "agree 回灌时比的仍是库内值，两者可能已漂移")
         else:
             if not args.src:
                 ap.error("--to-json 需要 --src 原始清单 JSON")

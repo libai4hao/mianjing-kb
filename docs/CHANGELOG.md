@@ -17,6 +17,21 @@
 - 同轮记录项进 `docs/68` §九 与台账 **T92–T94**（T93：表格 `current_*` 快照与 `agree` 取库内值
   语义不一致，待拍板；T94：既有金标 2 条 hash 失配无告警）。
 
+## 2026-12-14（金标参照列改取库内值：T93 选 A 落地）
+
+- **`scripts/golden_todo_csv.py`**：`--to-csv` / `--to-csv --split` 的 `current_*` 参照列改为按库内
+  当前标签填（默认 `$KB_BUILD_DIR/kb.sqlite`，`--db` 可指定；显式路径不存在直接退出 2，不静默退回）。
+  找不到库时退回清单快照，并在结果里写明 `current_source` / `note`。漂移不吞：输出 `drift` /
+  `drift_qids` / `db_missing`，供回灌报告留证。
+- **取值口径与 `golden_load` 对齐**：`load_current` 走 `rowid IN (SELECT min(rowid) … GROUP BY
+  q_norm_hash)`，等价于 load 的 `WHERE q_norm_hash=? LIMIT 1`——参照列若取错行，会出现"表格里
+  看着对、回灌却判错"。
+- **新增输出 `dup_hash_groups` / `conflict_hash_groups` / `conflict_hashes`**：生产库 21,436 行
+  只有 12,162 个 `q_norm_hash`（5,199 组重复，674 组组内标签互相矛盾），一句话的"库内当前标签"
+  不唯一，登记为台账 **T95**（未做：`golden_load` / `g6b_golden` 应改用规范行并单列分叉告警）。
+- **新增用例 4 条**：库内值优先 + 漂移计数 + 默认库解析 + 无库退回、盲标行仍留空、`--db` 生效与
+  不存在的库退出 2、同 hash 多行时跟随 `LIMIT 1` 并报分叉。`tests/test_golden_todo_csv.py` 12 passed。
+
 ## 2026-12-14（外发只读审阅通道：方案定稿 + 代码落地，dry-run 通过）
 
 - **新增 `scripts/external_review.py`**（外发只读审阅通道，独立于 `llm_client`）：`--dry-run`（只打包+脱敏，

@@ -3,6 +3,7 @@
 import csv
 import importlib.util
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -203,6 +204,109 @@ def test_qtype_enum_matches_batch_label(gtc, tmp_path):
     _fill(sheet, {"h0": ("JVM", "手撕", "3")})   # 只在前端提示集里存在的旧值 → 仍要拒
     res = gtc.to_json(sheet, src, tmp_path / "o.json")
     assert res["ok"] is False and "qtype_gold='手撕' 非法" in res["errors"][0]
+
+
+def _make_db(path, labels):
+    """造一个只有 questions 表的最小库：hash → (topic, qtype, difficulty)。"""
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE questions (q_norm_hash TEXT PRIMARY KEY, topic TEXT,"
+                 " qtype TEXT, difficulty INTEGER)")
+    conn.executemany("INSERT INTO questions VALUES (?,?,?,?)",
+                     [(h, t, q, d) for h, (t, q, d) in labels.items()])
+    conn.commit()
+    conn.close()
+
+
+def test_to_csv_uses_live_db_labels_and_reports_drift(gtc, tmp_path, monkeypatch):
+    """参照列取库内值（docs/68 §9.3① 选 A）：表上看到的必须等于回灌时比对的。
+
+    清单快照（JVM/八股/3）与库内（网络安全/场景/4）不一致时以库为准，
+    漂移不吞掉——`drift` 给计数与 qid，供回灌报告留证。
+    """
+    db = tmp_path / "kb.sqlite"
+    _make_db(db, {"h0": ("网络安全", "场景", 4), "h1": ("JVM", "八股", 3)})
+    src = tmp_path / "golden_todo.json"
+    src.write_text(json.dumps(_todo(), ensure_ascii=False), encoding="utf-8")
+
+    out = tmp_path / "sheet.csv"
+    res = gtc.to_csv(src, out, db)
+    rows = list(csv.DictReader(out.open(encoding="utf-8-sig")))
+    assert res["current_source"] == "db" and res["drift"] == 1
+    assert res["drift_qids"] == [1]                    # 只有 h0 漂移
+    assert rows[0]["current_topic"] == "网络安全"       # 不是快照里的 JVM
+    assert rows[0]["current_qtype"] == "场景"
+    assert rows[0]["current_difficulty"] == "4"
+    assert rows[1]["current_topic"] == "JVM"           # 未漂移的照抄库内值
+
+    # 默认走 $KB_BUILD_DIR/kb.sqlite；库不存在时退回快照并写明
+    monkeypatch.setenv("KB_BUILD_DIR", str(tmp_path))
+    assert gtc.default_db_path() == db
+    monkeypatch.setenv("KB_BUILD_DIR", str(tmp_path / "nope"))
+    assert gtc.default_db_path() is None
+    snap = gtc.to_csv(src, tmp_path / "snap.csv")
+    assert snap["current_source"] == "snapshot" and snap["drift"] == 0
+    assert list(csv.DictReader((tmp_path / "snap.csv").open(encoding="utf-8-sig")))[0][
+        "current_topic"] == "JVM"
+
+
+def test_to_csv_keeps_blind_rows_blank_even_with_db(gtc, tmp_path):
+    """盲标行即使查得到库内值也不能写进表格（标注时不应看到预测）。"""
+    db = tmp_path / "kb.sqlite"
+    _make_db(db, {"h0": ("JVM", "八股", 3), "h1": ("Redis", "八股", 2)})
+    todo = _todo()
+    todo["items"][1]["blind"] = True
+    src = tmp_path / "golden_todo.json"
+    src.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
+    out = tmp_path / "sheet.csv"
+    gtc.to_csv(src, out, db)
+    rows = list(csv.DictReader(out.open(encoding="utf-8-sig")))
+    assert rows[1]["blind"] == "1" and rows[1]["current_topic"] == ""
+    assert rows[1]["current_qtype"] == "" and rows[1]["current_difficulty"] == ""
+
+
+def test_cli_to_csv_with_db_flag(gtc, tmp_path, capsys):
+    db = tmp_path / "kb.sqlite"
+    _make_db(db, {"h0": ("Kafka", "八股", 3), "h1": ("Kafka", "八股", 3)})
+    src = tmp_path / "golden_todo.json"
+    src.write_text(json.dumps(_todo(), ensure_ascii=False), encoding="utf-8")
+    rc = gtc.main(["--to-csv", str(src), "--out", str(tmp_path / "o.csv"), "--db", str(db)])
+    assert rc == 0
+    res = json.loads(capsys.readouterr().out)
+    assert res["current_source"] == "db" and res["db_missing"] == 0
+    rc = gtc.main(["--to-csv", str(src), "--out", str(tmp_path / "o2.csv"),
+                   "--db", str(tmp_path / "absent.sqlite")])
+    assert rc == 2                                     # 显式给的库不存在 → 直接报错，不静默退回
+
+
+def test_to_csv_follows_load_row_when_hash_duplicated(gtc, tmp_path):
+    """同 hash 多行时取"扫描到的第一行"（= golden_load 的 LIMIT 1），并把标签分叉报出来。
+
+    生产库 21,436 行只有 12,162 个 hash（5,199 组重复），同一句题在不同文档下可能标了
+    不同主题；参照列若取错行，表格里"看着对"、回灌却判错。
+    """
+    db = tmp_path / "kb.sqlite"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE questions (q_norm_hash TEXT, topic TEXT, qtype TEXT,"
+                 " difficulty INTEGER)")
+    conn.executemany("INSERT INTO questions VALUES (?,?,?,?)", [
+        ("h0", "网络安全", "场景", 3),      # 第一行 = LIMIT 1 取到的那行
+        ("h0", "安全性", "场景", 3),        # 同 hash 分叉
+        ("h0", "安全性", "场景", 3),
+        ("h1", "MySQL", "八股", 2),
+        ("h1", "数据库", "八股", 2),
+    ])
+    conn.commit()
+    conn.close()
+
+    src = tmp_path / "golden_todo.json"
+    src.write_text(json.dumps(_todo(), ensure_ascii=False), encoding="utf-8")
+    out = tmp_path / "sheet.csv"
+    res = gtc.to_csv(src, out, db)
+    rows = list(csv.DictReader(out.open(encoding="utf-8-sig")))
+    assert rows[0]["current_topic"] == "网络安全"          # 跟随 LIMIT 1，不是"最后一行"
+    assert res["dup_hash_groups"] == 2
+    assert res["conflict_hash_groups"] == 2               # 两组标签都分叉
+    assert res["conflict_hashes"] == ["h0", "h1"]
 
 
 def test_bad_values_and_foreign_hash_rejected(gtc, tmp_path):
