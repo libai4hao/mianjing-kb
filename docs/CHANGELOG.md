@@ -6,6 +6,19 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-14（T27 收口：疑似漏题按形态分桶）
+
+- `chunk_v2` 输出新增 `missed_spans`（疑似漏题的位置明细）。只加输出字段，**不改切题判据、
+  不动 coverage 口径**——`missed` 仍按原式参与净覆盖计算。
+- `chunk_diag` 新增 `missed_shapes()`：把每篇的疑似漏题按首行形态分四桶
+  `heading`（`#` 标题）/ `numbered_q`（`题048`、`第N题`、`Q12`）/ `question_like`（问号收尾或
+  疑问/任务词开头）/ `other`，进 `rows[*].missed_shapes` 与 `summary.missed_shapes`。
+- 起因：45 篇 0 题文档逐处抽检发现 **125 处疑似漏题里 121 处是噪声**（章节小标题、答案正文、
+  文章强调行），只有 4 处真漏且属"OCR 烂书该在 gate 拦"。全量 5,207 处分桶为
+  `heading 2,148 / other 3,039 / numbered_q 10 / question_like 10`——真正值得跟的只有 0.4%。
+- 用例：`test_missed_shapes_separates_real_misses_from_heading_noise`、
+  `test_qset_number_regex_accepts_common_forms`。
+
 ## 2026-12-14（T88 锁名统一 + T79/T80 诊断收口）
 
 - **T88 锁名统一**：`wlock.write_lock` 在给了 `target` 时一律用 `lock_name_for_target(target)` 覆盖

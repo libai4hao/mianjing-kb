@@ -2877,6 +2877,10 @@ def chunk_v2(md_text: str) -> Dict:
             # 评审 T66：疑似漏题给结构化字段——chunk_diag 原先从 note 文案里正则回捞，
             # 文案一改指标就静默变 0。note 文案保持原样不动。
             "missed": len(missed_iv), "missed_chars": missed,
+            # 2026-12-14：把疑似漏题的位置也透出。`missed` 只是计数，用它做"要不要修"的判断
+            # 会误判——实测 125 处里 121 处是章节小标题/答案正文（形态误报），只有 4 处是真漏。
+            # 这里给 span，评测侧才能按形态分桶（chunk_diag.missed_shapes）。
+            "missed_spans": [[s, e] for s, e in missed_iv],
             "leftovers": res["leftovers"], "dropped_qnos": res.get("dropped_qnos", []),
             "answer_head_dropped": len(head_drops),
             "deduct_suspect": suspect,

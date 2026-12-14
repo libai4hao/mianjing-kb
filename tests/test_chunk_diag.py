@@ -232,6 +232,32 @@ def test_suspect_numbered_flags_t80_and_t79_shapes():
     assert not any("用过哪些数据类型" in g["text"] for g in got)
 
 
+def test_missed_shapes_separates_real_misses_from_heading_noise():
+    """T27 抽检结论（2026-12-14）：`missed` 计数把章节小标题也算进来了，必须按形态分桶。
+
+    实测 45 篇 0 题文档的 125 处疑似漏题里 121 处是 `##` 小标题/答案正文，只有 4 处是真漏
+    （`题048 …` 这种题集编号）。若只看 `missed` 数字，会得出"漏了一大片题"的错误结论。
+    """
+    lines = ["## 底层是一个数组", "题048 将字符串转换为整数", "什么是闭包？", "随便一句正文"]
+    text = chr(10).join(lines)
+    spans, pos = [], 0
+    for ln in lines:
+        spans.append([pos, pos + len(ln)])
+        pos += len(ln) + 1
+    got = D.missed_shapes(text, spans)
+    assert got == {"heading": 1, "numbered_q": 1, "question_like": 1, "other": 1, "total": 4}
+    # 题集编号要能认出"题003"紧跟中文（无空格）的写法，这是《剑指Offer精选题》的实际形态。
+    assert got["numbered_q"] == 1
+
+
+def test_qset_number_regex_accepts_common_forms():
+    """`题048` / `第 48 题` / `Q12` 三种题集编号都要认；普通数字行不能被误认。"""
+    for s in ("题048 将字符串转换为整数", "题003二维数组中的查找", "第 48 题 最长回文子串", "Q12 两数之和"):
+        assert D.RE_QSET_NO.match(s), s
+    for s in ("3.14 什么是圆周率", "2024 年面经", "# 一、基础"):
+        assert not D.RE_QSET_NO.match(s), s
+
+
 def test_cmd_diag_reports_suspect_numbered(tmp_path, monkeypatch):
     """T79/T80：cmd_diag 的 rows 与 summary 带上可疑项计数（供人工抽检）。"""
     import json

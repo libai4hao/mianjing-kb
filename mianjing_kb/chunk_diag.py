@@ -38,6 +38,42 @@ RE_NARR = re.compile(r'(面试官|然后就|然后面试|接着(问|聊|说|又)
 RE_TWO_LEVEL = re.compile(r'^\s*(?:#{1,6}\s+)?(\d{1,3})\.(\d{1,3})\s+(\S.*)$')
 RE_QWORD = re.compile(r'^(?:什么|如何|怎么|为什么|为何|哪些|哪几|哪个|哪种|请|简述|说说|介绍|解释|描述'
                       r'|实现|编写|设计|给定|求)')
+# 题集自带的编号：`题048` / `第 48 题` / `Q12`。chunker 的编号规则不认这几种，
+# 实测《剑指Offer精选题》里 124 行 `题NNN` 一行没切、整篇 0 题——这是"真漏"的主要形态。
+RE_QSET_NO = re.compile(r'^(?:题\s*\d{1,4}|第\s*\d{1,4}\s*题|Q\s*\d{1,4})(?![0-9])')
+RE_Q_TAIL = re.compile(r'[？?]\s*$')
+
+
+def missed_shapes(text: str, spans: list) -> dict:
+    """把「疑似漏题」按形态分桶（2026-12-14，T27 抽检的结论沉淀）。
+
+    背景：`chunk_v2` 的 `missed` 计数把"未被任何题覆盖、且行能匹配 `_match_question`"的位置
+    都算进疑似漏题。实测 45 篇 0 题文档的 125 处里，121 处是 markdown 章节标题 / 答案区小标题 /
+    文章叙述（`_match_question` 对 `## 底层是一个数组…` 也会给结果，但并不代表漏了一道题），
+    只有 4 处是真漏（`题048 将字符串转换为整数` 这种题集编号）。
+
+    因此这个比例本身没有决策价值，需要按形态分开看：
+      - `heading`：markdown 标题行（`#`…）——结构残留，不是漏题；
+      - `numbered_q`：以题集编号开头（`题048` / `第N题` / `Q12`）——**真漏**的主要形态；
+      - `question_like`：问号收尾或以疑问/任务词开头——可能真漏，值得抽检；
+      - `other`：其余（答案正文、叙述）——多为误报。
+    只统计，不改切题结果，也不动 coverage 口径。
+    """
+    out = {"heading": 0, "numbered_q": 0, "question_like": 0, "other": 0, "total": len(spans)}
+    for s, e in spans:
+        seg = text[s:e].splitlines()
+        head = seg[0].strip() if seg else ""
+        if not head:
+            out["other"] += 1
+        elif head.lstrip().startswith("#"):
+            out["heading"] += 1
+        elif RE_QSET_NO.match(head):
+            out["numbered_q"] += 1
+        elif RE_Q_TAIL.match(head) or RE_QWORD.match(head):
+            out["question_like"] += 1
+        else:
+            out["other"] += 1
+    return out
 
 
 def suspect_numbered(text: str) -> list[dict]:
@@ -233,6 +269,8 @@ def cmd_diag(args):
                      "probe": len(v2["probe"]),
                      # 评审 T66：改读 chunk_v2 的结构化字段，不再从 note 文案正则回捞
                      "missed": int(v2.get("missed") or 0),
+                     # 2026-12-14：疑似漏题按形态分桶——`missed` 计数会混进章节标题等形态误报
+                     "missed_shapes": missed_shapes(text, v2.get("missed_spans") or []),
                      # 评审 T79/T80：两级编号可疑形态（只诊断，不改切题结果）
                      "suspect_numbered": suspect_numbered(text),
                      **f})
@@ -246,6 +284,10 @@ def cmd_diag(args):
     summary = {
         "tag": args.tag, "docs": len(rows), "items": n, "unresolved": unresolved,
         "suspect_numbered": sum(len(r.get("suspect_numbered") or []) for r in rows),
+        # 疑似漏题按形态拆分：`missed` 单看数字会吓人（实测 125 处里 121 处是标题/正文误报），
+        # 真正该跟的是 `numbered_q`（题集编号形态）与 `question_like`（问句形态）。
+        "missed_shapes": {k: sum((r.get("missed_shapes") or {}).get(k, 0) for r in rows)
+                          for k in ("heading", "numbered_q", "question_like", "other", "total")},
         "counts": dict(tot), "ratio": {k: round(v / n, 4) for k, v in tot.items()} if n else {},
         "conf": dict(Counter(i["conf"] for i in all_items)),
         "qtype": dict(Counter(i["qtype"] for i in all_items)),
