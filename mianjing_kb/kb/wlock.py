@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import threading
@@ -17,12 +18,18 @@ from datetime import datetime
 from pathlib import Path
 
 from . import config
+from .paths import is_link
 
 LOCK_DIR_NAME = "locks"
 # 在线库的固定文件名：锁名只按"目标是谁"派生，不按调用方写死的字符串。
 ONLINE_DB_NAME = "面经库.db"
 _LOCAL_GUARD = threading.Lock()
-_LOCAL_LOCKS: dict[str, threading.Lock] = {}
+# T105：同线程嵌套获取同一把锁必须可重入（原先用 threading.Lock，嵌套即自锁并误报他人持有）。
+_LOCAL_LOCKS: dict[str, threading.RLock] = {}
+# 本线程已持有的锁键 → 重入深度；深度 >0 时不再重复加 OS 锁（同一进程第二个 fd 会自阻塞）。
+_LOCAL_HELD = threading.local()
+# T106：锁名只允许安全字符，杜绝 `../evil` 这类把锁文件写出锁目录的名字。
+_LOCK_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 class LockHeld(RuntimeError):
@@ -46,8 +53,36 @@ def lock_dir(build_dir: Path | str | None = None) -> Path:
     if not root.is_absolute():
         raise ValueError(f"锁目录必须来自绝对路径（疑似未设环境变量）：{root}")
     d = root / LOCK_DIR_NAME
+    # T103：mkdir(parents=True) 会顺着已存在的链接/reparse 组件走，锁文件就落到 build 之外。
+    # 先逐级查已有部分（root 自身是配置给定的，不查），建好后再用解析结果兜底复核。
+    _reject_links_below(root, d)
     d.mkdir(parents=True, exist_ok=True)
+    if d.resolve() != root.resolve() / LOCK_DIR_NAME:
+        raise ValueError(f"锁目录被链接到别处（拒绝把锁写到 build 之外）：{d}")
     return d
+
+
+def _reject_links_below(root: Path, target: Path) -> None:
+    """T103：target 到 root 之间（不含 root 自身）不得有链接/reparse point。
+
+    root 自身不查：它是配置给定的根，Windows 上工程目录常本身是 junction，
+    连它一起查会让所有正常调用直接失败。
+    """
+    cur = target
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
+    while cur != root and cur != cur.parent:
+        if is_link(cur):
+            raise ValueError(f"锁路径上有链接/reparse point（拒绝跟随）：{cur}")
+        cur = cur.parent
+
+
+def _check_lock_name(name: str) -> str:
+    """T106：锁名只能是安全字符；分隔符/`..`/空名一律拒绝。"""
+    text = str(name)
+    if not text or text in (".", "..") or not _LOCK_NAME_RE.fullmatch(text):
+        raise ValueError(f"锁名非法（只允许字母数字与 . _ -）：{text!r}")
+    return text
 
 
 def lock_name_for_target(target: Path | str) -> str:
@@ -67,10 +102,30 @@ def _same_name(a: str, b: str) -> bool:
     return os.path.normcase(a) == os.path.normcase(b)
 
 
-def _local_lock(path: Path) -> threading.Lock:
+def _local_lock(path: Path) -> threading.RLock:
     key = str(path.resolve())
     with _LOCAL_GUARD:
-        return _LOCAL_LOCKS.setdefault(key, threading.Lock())
+        return _LOCAL_LOCKS.setdefault(key, threading.RLock())
+
+
+def _held_depth(key: str) -> int:
+    return getattr(_LOCAL_HELD, "depth", {}).get(key, 0)
+
+
+def _lock_is_busy(lock: threading.RLock) -> bool:
+    """RLock 没有 `locked()`（T105 换成 RLock 后此处要跟着改）：能立刻拿到就是空闲。"""
+    if lock.acquire(blocking=False):
+        lock.release()
+        return False
+    return True
+
+
+def _set_depth(key: str, value: int) -> None:
+    depth = getattr(_LOCAL_HELD, "depth", None)
+    if depth is None:
+        depth = {}
+        _LOCAL_HELD.depth = depth
+    depth[key] = value
 
 
 def _read_holder(p: Path) -> dict | None:
@@ -121,7 +176,7 @@ def inspect_lock(path: Path | str) -> tuple[bool | None, dict | None]:
     if not p.exists():
         return False, None
     local = _local_lock(p)
-    if local.locked():
+    if _held_depth(str(p.resolve())) or _lock_is_busy(local):
         return True, _read_holder(p)
 
     fd = None
@@ -167,9 +222,20 @@ def write_lock(name: str = "kb", tool: str = "?", *, build_dir: Path | str | Non
     """
     if target is not None:
         name = lock_name_for_target(target)
+    name = _check_lock_name(name)
     d = lock_dir(build_dir)
     p = d / f"{name}.lock"
+    key = str(p.resolve())
     local = _local_lock(p)
+    depth = _held_depth(key)
+    if depth:
+        # T105：本线程已持有这把锁——只加深重入计数，不再碰 OS 锁（同进程第二个 fd 会自阻塞）。
+        _set_depth(key, depth + 1)
+        try:
+            yield p
+        finally:
+            _set_depth(key, _held_depth(key) - 1)
+        return
     deadline = time.monotonic() + max(0.0, wait_sec)
     local_wait = max(0.0, deadline - time.monotonic())
     if not local.acquire(timeout=local_wait):
@@ -191,6 +257,7 @@ def write_lock(name: str = "kb", tool: str = "?", *, build_dir: Path | str | Non
                 raise LockHeld(p, _read_holder(p))
             time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
         acquired = True
+        _set_depth(key, 1)
 
         metadata = {
             "pid": os.getpid(), "tool": tool,
@@ -204,6 +271,7 @@ def write_lock(name: str = "kb", tool: str = "?", *, build_dir: Path | str | Non
         os.fsync(fd)
         yield p
     finally:
+        _set_depth(key, 0)
         if fd is not None:
             if acquired:
                 try:

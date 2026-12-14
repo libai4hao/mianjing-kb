@@ -477,14 +477,13 @@ def test_sidecar_cleanup_failure_aborts_before_swap(mini_env, monkeypatch, capsy
     assert (mini_env["build"] / rf.SHADOW_NAME).exists()
 
 
-def test_refuses_when_kb_lock_held_by_other_writer(mini_env, monkeypatch, capsys):
+def test_refuses_when_kb_lock_held_by_other_writer(mini_env, monkeypatch, capsys, held_lock):
     """T15：refresh 与 intake/batch_label 共用写锁；别人持锁就别重建影子库。
 
     否则 refresh 在切换窗口内别人往线上库写的行会被覆盖掉。
     """
-    from mianjing_kb.kb import wlock
     monkeypatch.setattr(rf, "KB_LOCK_WAIT_SEC", 0)
-    with wlock.write_lock("kb", tool="intake", build_dir=mini_env["build"]):
+    with held_lock(mini_env["build"], tool="intake"):
         assert rf.main([]) == 2
     out = capsys.readouterr().out
     assert "ABORT" in out and "intake" in out

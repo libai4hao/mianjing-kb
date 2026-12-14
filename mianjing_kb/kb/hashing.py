@@ -19,10 +19,12 @@ from mianjing_kb.kb.paths import open_verified
 CHUNK = 1 << 20
 
 
-def sha256_file(path: Path | str) -> str:
+def sha256_file(path: Path | str, *, root: Path | str | None = None) -> str:
     h = hashlib.sha256()
     # P2：打开后复核句柄与路径指向同一对象，收口"校验后按原始路径打开"的竞态窗口。
-    with open_verified(path) as f:
+    # T102：给了 root 才做越界复核——路径来自清单/台账时必须传，否则指向语料外的链接
+    # 会被当成本地合法文件读进来（fstat 与 p.stat() 都跟随链接，两边一致就拦不住）。
+    with open_verified(path, root=root) as f:
         while True:
             b = f.read(CHUNK)
             if not b:
@@ -31,7 +33,8 @@ def sha256_file(path: Path | str) -> str:
     return h.hexdigest()
 
 
-def sha256_file_sized(path: Path | str) -> tuple[str, int]:
+def sha256_file_sized(path: Path | str, *,
+                      root: Path | str | None = None) -> tuple[str, int]:
     """一次读取同时返回 (sha256, 字节数)。
 
     intake 之前用 stat() 取 size、再读一遍算 hash；文件在两次调用之间被改写时
@@ -40,7 +43,7 @@ def sha256_file_sized(path: Path | str) -> tuple[str, int]:
     """
     h = hashlib.sha256()
     size = 0
-    with open_verified(path) as f:
+    with open_verified(path, root=root) as f:
         while True:
             b = f.read(CHUNK)
             if not b:
@@ -50,9 +53,9 @@ def sha256_file_sized(path: Path | str) -> tuple[str, int]:
     return h.hexdigest(), size
 
 
-def doc_hash(path: Path | str) -> str:
+def doc_hash(path: Path | str, *, root: Path | str | None = None) -> str:
     """主键用的短指纹：sha256 前 16 位（碰撞概率在 1e5 量级文件下可忽略）。"""
-    return sha256_file(path)[:16]
+    return sha256_file(path, root=root)[:16]
 
 
 def normalize_text(text: str, strip_punct: bool = True) -> str:

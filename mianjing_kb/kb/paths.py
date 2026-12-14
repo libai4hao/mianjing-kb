@@ -18,6 +18,22 @@ class UnsafePath(ValueError):
     """路径越界/非法；调用方应拒绝处理并记失败，而不是继续打开文件。"""
 
 
+# T101：Windows 保留设备名。清单来自 Windows 抓取，`CON`/`NUL.txt` 这类相对路径在 POSIX
+# 上只是普通文件名，交给 Win32 打开时却会指到设备；结尾点/空格同理会静默被系统裁掉，
+# 造成"写入的文件名与清单不一致"。冲突时宁可拒，不猜。
+_WIN_RESERVED = ({"CON", "PRN", "AUX", "NUL"}
+                 | {f"COM{i}" for i in range(10)} | {f"LPT{i}" for i in range(10)})
+
+
+def _win_unsafe_segment(seg: str) -> str | None:
+    """返回该段在 Windows 下的非法原因，合法则 None。"""
+    if seg.endswith((".", " ")):
+        return "结尾点/空格"
+    if seg.split(".", 1)[0].strip().upper() in _WIN_RESERVED:
+        return "Windows 保留设备名"
+    return None
+
+
 def _check_rel(rel: str | Path) -> Path:
     raw = str(rel)
     if not raw or "\x00" in raw:
@@ -31,6 +47,10 @@ def _check_rel(rel: str | Path) -> Path:
         raise UnsafePath(f"相对路径含绝对路径、.. 或空段: {raw}")
     if any(":" in part for part in p.parts):  # Windows NTFS alternate data stream
         raise UnsafePath(f"路径段不允许包含冒号/ADS: {raw}")
+    for part in p.parts:
+        why = _win_unsafe_segment(part)
+        if why:
+            raise UnsafePath(f"路径段{why}（{part!r}）: {raw}")
     return Path(*p.parts)
 
 

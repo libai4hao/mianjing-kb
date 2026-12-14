@@ -237,20 +237,31 @@ def resolve_config(env: dict | None = None) -> dict:
     return cfg
 
 
+def cfg_is_local(cfg: dict) -> bool:
+    """配置是否指向本机回环——**唯一判据**（T99）。
+
+    有 `base` 一律以 `base` 为准：缓存字段 `local_endpoint` 只是 `load_config` 的产物，
+    复用本地 cfg 换掉 `base` 后它仍是 True，守卫与 `chat()` 若各用各的判据就会互相打脸。
+    没有 `base` 时看显式 `local_endpoint`：`False` 按远程（fail-closed），缺省按离线。
+    """
+    base = (cfg.get("base") or "").strip()
+    if base:
+        return is_local_endpoint(base)
+    # 没有 base：显式 local_endpoint=False 仍按远程（fail-closed，整库补答这类入口靠它拦）；
+    # 缺省则视为纯规则/离线配置（没有端点可外发）。
+    flag = cfg.get("local_endpoint")
+    return True if flag is None else bool(flag)
+
+
 def require_remote_budget(cfg: dict, budget: float | None, *, tool: str = "LLM 批量调用") -> None:
     """远程端点费用守卫：非回环 endpoint 必须有有效单价与非零预算上限。
 
     fail-closed：只要内容会离开本机，就不能因为"provider 写的是 local""LLM_PRICE 没配"
     "价格配成 0/NaN"等原因让 --budget 静默失效。所有会累计费用的批量入口都必须调用。
     本地回环（以及显式 local_endpoint=True 的离线规则调用）不产生 API 费用，不做限制。
+    判据统一走 `cfg_is_local`：有 `base` 就只看 `base`，缓存标志顶不掉守卫。
     """
-    local = cfg.get("local_endpoint")
-    if local is None:
-        # 手工构造的 cfg（脚本/测试替身）没有 local_endpoint：按真实 base 推断；
-        # 连 base 都没有的纯离线配置按本地处理。
-        base = cfg.get("base") or ""
-        local = is_local_endpoint(base) if base else True
-    if local:
+    if cfg_is_local(cfg):
         return
     price = cfg.get("price") or (0.0, 0.0)
     if (len(price) != 2
@@ -315,11 +326,55 @@ _RE_URL = re.compile(r"https?://[^\s，。；）)】]+", re.I)
 _RE_SENSITIVE_QUERY = re.compile(
     r"(?i)^(?:access[_-]?token|oauth[_-]?token|id[_-]?token|refresh[_-]?token|"
     r"client[_-]?secret|token|api[_-]?key|apikey|key|secret|sign|signature|"
-    r"auth|authorization|password|passwd|pwd|session|sessionid|sig|x-amz-signature)$"
+    r"auth|authorization|password|passwd|pwd|session|sessionid|sig|x-amz-signature|"
+    # T98：云厂商预签名/OAuth 的凭据参数名（列不全，故另有"值形状"兜底）
+    r"x-amz-credential|x-amz-security-token|x-amz-signedheaders|"
+    r"x-goog-credential|x-goog-signature|x-goog-security-token|googleaccessid|"
+    r"x-oss-credential|x-oss-signature|x-oss-security-token|ossaccesskeyid|"
+    r"x-cos-security-token|q-ak|q-signature|key-pair-id|policy|code|ticket|"
+    r"sessiontoken|session[_-]token|credential|accesskeyid|awsaccesskeyid)$"
 )
+_RE_TOKEN_VALUE = re.compile(r"[A-Za-z0-9+/=_\-]{16,}")
+
+
+def _looks_like_secret(value: str) -> bool:
+    """参数名不在名单里时按**值形状**兜底（T98）。
+
+    预签名/临时凭据的参数名每个云都在变，名单永远漏；但这类值有共性：够长、
+    无空白、由 base64/hex/URL-safe 字符组成、同时含字母与数字。分页/排序/枚举
+    这类正常参数的值都很短（`page=2`、`x=a%2Fb`），不会误伤。
+    """
+    text = unquote_plus(value or "")
+    if len(text) < 16 or not _RE_TOKEN_VALUE.fullmatch(text):
+        return False
+    return any(c.isdigit() for c in text) and any(c.isalpha() for c in text)
 _RE_URL_PARAM = re.compile(r"(?i)(^|&amp;|[&;])([^=&#;]+)=([^&#;]*)")
 _RE_ADJACENT_URL = re.compile(r"(?<=[,;])(?=https?://)", re.I)
 _URL_SECRET_MARK = "REDACTED"
+_MAX_LOCATION_CHARS = 120
+
+
+def _short_location(raw: str) -> str:
+    """重定向地址只保留 scheme://host[:port]/path（T109）。
+
+    3xx 响应头由对端控制，可以塞预签名 query（`X-Amz-Signature=…`）或任意长度内容；
+    原文进错误串会同时污染日志与 `--budget` 报告，`scrub_secret` 只认本机 key，认不出这些。
+    故先剥 query/fragment 再截断。
+    """
+    loc = (raw or "").strip()
+    if not loc:
+        return "未知地址"
+    try:
+        parts = urlsplit(loc)
+    except ValueError:
+        text = loc
+    else:
+        text = (urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+                if parts.scheme and parts.netloc
+                else loc.split("#", 1)[0].split("?", 1)[0])
+    if len(text) > _MAX_LOCATION_CHARS:
+        return text[:_MAX_LOCATION_CHARS] + "…"
+    return text
 
 
 def _sanitize_params(raw: str) -> tuple[str, bool]:
@@ -327,10 +382,19 @@ def _sanitize_params(raw: str) -> tuple[str, bool]:
 
     def _replace(match: re.Match) -> str:
         nonlocal changed
-        if not _RE_SENSITIVE_QUERY.match(unquote_plus(match.group(2))):
+        # 参数名可能被多层百分号编码（`%256Bey` 解一层仍是 `%6Bey`），最多解 3 层再判（T98）
+        name = match.group(2)
+        decoded = name
+        for _ in range(3):
+            nxt = unquote_plus(decoded)
+            if nxt == decoded:
+                break
+            decoded = nxt
+        if (not _RE_SENSITIVE_QUERY.match(decoded.strip())
+                and not _looks_like_secret(match.group(3))):
             return match.group(0)
         changed = True
-        return f"{match.group(1)}{match.group(2)}={_URL_SECRET_MARK}"
+        return f"{match.group(1)}{name}={_URL_SECRET_MARK}"
 
     return _RE_URL_PARAM.sub(_replace, raw), changed
 
@@ -534,7 +598,7 @@ def _post(cfg: dict, payload: dict) -> tuple[int, dict]:
                     f"响应体不是 JSON（{type(ex).__name__}）", cfg)}
     except urllib.error.HTTPError as e:
         if 300 <= e.code < 400:
-            loc = (e.headers.get("Location", "") if e.headers else "") or "未知地址"
+            loc = _short_location(e.headers.get("Location", "") if e.headers else "")
             return e.code, {"error": scrub_secret(
                 f"HTTP {e.code} 重定向被拒绝（禁止把请求与凭据转发到 {loc}）", cfg)}
         try:
@@ -643,8 +707,9 @@ def chat(cfg: dict, system: str, user: str, *, json_mode: bool = False,
             payload["reasoning_effort"] = "none"
         # R4：num_ctx 设置时透传（Ollama 上下文窗口）；keep_alive 是服务端部署项
         # （OLLAMA_KEEP_ALIVE），客户端不实现——docs/13:76
-        # options 是 Ollama 原生字段，OpenAI 兼容端点遇未知键可能直接 400 → 只对 local 透传
-        if cfg.get("num_ctx") and cfg.get("provider", "local") == "local":
+        # options 是 Ollama 原生字段，OpenAI 兼容端点遇未知键可能直接 400 → 只对回环端点透传。
+        # 判据与其余外发判断一致：看实际地址（T110），不看 LLM_PROVIDER 标签。
+        if cfg.get("num_ctx") and not remote:
             payload["options"] = {"num_ctx": cfg["num_ctx"]}
         t0 = time.perf_counter()
         _rate_wait(cfg)

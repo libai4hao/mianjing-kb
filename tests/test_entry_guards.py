@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 
 import pytest
 
@@ -21,8 +22,22 @@ def test_build_db_refuses_direct_run(capsys):
 
 def test_extract_refuses_when_kb_lock_held(tmp_path, capsys):
     db_path = tmp_path / "kb.sqlite"
-    with wlock.write_lock("kb", tool="pytest", build_dir=tmp_path, target=db_path):
+    # T105 之后同线程可重入：锁要由另一个线程持着才算"别人在写"
+    ready, release = threading.Event(), threading.Event()
+
+    def _hold():
+        with wlock.write_lock("kb", tool="pytest", build_dir=tmp_path, target=db_path):
+            ready.set()
+            release.wait(10)
+
+    thread = threading.Thread(target=_hold, daemon=True)
+    thread.start()
+    try:
+        assert ready.wait(8)
         rc = extract.main(["--db", str(db_path)])
+    finally:
+        release.set()
+        thread.join(8)
     assert rc == 2
     out = json.loads(capsys.readouterr().out)
     assert out["verdict"] == "ABORT"
@@ -30,9 +45,25 @@ def test_extract_refuses_when_kb_lock_held(tmp_path, capsys):
 
 def test_lock_holder_message_names_target(tmp_path):
     with wlock.write_lock("online", tool="pytest", build_dir=tmp_path, target="面经库.db"):
+        pass
+    # T105 之后同线程可重入，互斥只能用另一个线程表示；消息仍要指认持有者与目标库。
+    ready, release = threading.Event(), threading.Event()
+
+    def _hold():
+        with wlock.write_lock("online", tool="pytest", build_dir=tmp_path, target="面经库.db"):
+            ready.set()
+            release.wait(10)
+
+    thread = threading.Thread(target=_hold, daemon=True)
+    thread.start()
+    try:
+        assert ready.wait(8)
         with pytest.raises(wlock.LockHeld, match="目标库=面经库.db"):
             with wlock.write_lock("online", tool="other", build_dir=tmp_path):
                 pass
+    finally:
+        release.set()
+        thread.join(8)
 
 
 def test_rehearse_copies_and_migrates(tmp_path):

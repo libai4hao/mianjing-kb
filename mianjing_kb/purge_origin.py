@@ -227,9 +227,9 @@ def _main_locked(args) -> int:
     # 扫描期间不改语料，缓存到本次运行结束（删除前只重算待删件本身）。
     keep_hashes: dict[Path, str] = {}
 
-    def keep_hash(p: Path) -> str:
+    def keep_hash(p: Path, root: Path) -> str:
         if p not in keep_hashes:
-            keep_hashes[p] = hashing.sha256_file(p)
+            keep_hashes[p] = hashing.sha256_file(p, root=root)
         return keep_hashes[p]
     for root in roots:
         for p in _walk_skip(root, forbidden, _onerror):
@@ -242,7 +242,7 @@ def _main_locked(args) -> int:
                 kept.append((str(p), "空文件"))
                 continue
             try:
-                digest = hashing.sha256_file(p)
+                digest = hashing.sha256_file(p, root=root)
             except OSError as ex:
                 kept.append((str(p), f"读失败:{type(ex).__name__}"))
                 continue
@@ -289,7 +289,7 @@ def _main_locked(args) -> int:
                 except OSError:
                     reason = "保留副本不存在"
                     continue
-                if keep_hash(cand) != digest:
+                if keep_hash(cand, corpus) != digest:
                     reason = "keep copy content mismatch"
                     continue
                 keep = cand

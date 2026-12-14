@@ -2,11 +2,40 @@
 """跨进程 OS 写锁：互斥、持有者可见、进程崩溃自动释放。"""
 import json
 import multiprocessing
+import threading
 import time
+from contextlib import contextmanager
 
 import pytest
 
 from mianjing_kb.kb import config, wlock
+
+
+@contextmanager
+def _held_in_other_thread(build_dir, name="kb", tool="holder", target=None):
+    """T105 之后同线程重入是允许的，互斥只能用另一个线程来表示。"""
+    ready, release = threading.Event(), threading.Event()
+    box: dict = {}
+
+    def _run():
+        try:
+            with wlock.write_lock(name, tool=tool, build_dir=build_dir, target=target):
+                ready.set()
+                release.wait(10)
+        except BaseException as ex:            # noqa: BLE001  子线程异常要带回主线程
+            box["error"] = ex
+            ready.set()
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+    assert ready.wait(8), "持锁线程未能及时拿到锁"
+    if "error" in box:
+        raise box["error"]
+    try:
+        yield
+    finally:
+        release.set()
+        thread.join(8)
 
 
 def _hold_lock(build_dir, ready, release):
@@ -35,7 +64,7 @@ def test_lock_roundtrip_keeps_lock_file_and_metadata(tmp_path):
 
 
 def test_second_writer_is_rejected_with_holder_info(tmp_path):
-    with wlock.write_lock("kb", tool="intake", build_dir=tmp_path):
+    with _held_in_other_thread(tmp_path, tool="intake"):
         with pytest.raises(wlock.LockHeld) as ei:
             with wlock.write_lock("kb", tool="purge", build_dir=tmp_path):
                 pass
@@ -54,7 +83,9 @@ def test_dead_pid_metadata_does_not_require_rename_takeover(tmp_path):
 
 
 def test_unreadable_or_half_written_metadata_does_not_steal_active_lock(tmp_path):
-    with wlock.write_lock("kb", tool="owner", build_dir=tmp_path) as p:
+    d = wlock.lock_dir(tmp_path)
+    with _held_in_other_thread(tmp_path, tool="owner"):
+        p = d / "kb.lock"
         # 破坏诊断元数据不会释放 OS 锁，也不会让其他写者接管。
         with p.open("r+b") as f:
             f.seek(1)
@@ -86,7 +117,7 @@ def test_cross_process_writer_is_rejected(tmp_path):
 
 
 def test_wait_then_timeout_raises(tmp_path):
-    with wlock.write_lock("kb", tool="a", build_dir=tmp_path):
+    with _held_in_other_thread(tmp_path, tool="a"):
         started = time.monotonic()
         with pytest.raises(wlock.LockHeld):
             with wlock.write_lock("kb", tool="b", build_dir=tmp_path, wait_sec=0.2):
@@ -123,7 +154,7 @@ def test_lock_name_follows_target_not_call_site_literal(tmp_path):
 def test_online_database_writers_are_mutually_exclusive(tmp_path):
     """T88 的行为层验证：两个"写在线库"的调用方即使名字写得不一致也必须互斥。"""
     online = tmp_path / "面经库.db"
-    with wlock.write_lock("kb", tool="extract-like", build_dir=tmp_path, target=online):
+    with _held_in_other_thread(tmp_path, tool="extract-like", target=online):
         with pytest.raises(wlock.LockHeld) as ei:
             with wlock.write_lock("online", tool="refresh-like", build_dir=tmp_path, target=online):
                 pass

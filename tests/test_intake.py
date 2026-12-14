@@ -8,7 +8,6 @@ import pytest
 
 from mianjing_kb import intake
 from mianjing_kb.intake import main
-from kb import wlock
 
 
 @pytest.fixture()
@@ -561,9 +560,9 @@ def test_crash_midway_keeps_committed_chunk_and_marks_batch_failed(corpus, tmp_p
     assert len(rows(db_path)) == 3                 # 重扫按 hash 幂等续上
 
 
-def test_intake_refuses_when_another_writer_holds_lock(corpus, tmp_path, capsys):
+def test_intake_refuses_when_another_writer_holds_lock(corpus, tmp_path, capsys, held_lock):
     db_path = tmp_path / "kb.sqlite"
-    with wlock.write_lock("kb", tool="batch_label", build_dir=db_path.parent):
+    with held_lock(db_path.parent, tool="batch_label"):
         assert main(["--root", str(corpus), "--db", str(db_path)]) == 2
     err = capsys.readouterr().err
     assert "batch_label" in err and "ABORT" in err

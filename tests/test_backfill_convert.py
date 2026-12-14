@@ -2,6 +2,7 @@
 """backfill_convert 回归（第六轮审查 R6-23/24）：
 续跑不得删除上一次崩溃留下的唯一备份；转换日志必须原子落盘。"""
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -106,7 +107,23 @@ def test_write_actions_refuse_when_kb_lock_held(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(bc, "convert", lambda *a, **k: called.append("convert"))
 
     with wlock.write_lock("kb", tool="intake", build_dir=build):
+        pass
+    # T105 之后同线程可重入，必须换另一个线程持锁才能验证"别人持锁就拒跑"
+    ready, release = threading.Event(), threading.Event()
+
+    def _hold():
+        with wlock.write_lock("kb", tool="intake", build_dir=build):
+            ready.set()
+            release.wait(10)
+
+    thread = threading.Thread(target=_hold, daemon=True)
+    thread.start()
+    try:
+        assert ready.wait(8)
         assert bc.main(["--convert"]) == 2
+    finally:
+        release.set()
+        thread.join(8)
     assert called == []                      # 修复前直接开跑
     assert "ABORT" in capsys.readouterr().err
 

@@ -224,12 +224,12 @@ def test_rehash_detects_content_swapped_between_scan_and_delete(env, monkeypatch
     _add(env, p, src=_keep(env))
     real = hashing.sha256_file
 
-    def fake(path):
+    def fake(path, **kw):
         if Path(path) == p and fake.calls:
             return "0" * 64
         if Path(path) == p:
             fake.calls += 1
-        return real(path)
+        return real(path, **kw)
 
     fake.calls = 0
     monkeypatch.setattr(po.hashing, "sha256_file", fake)
@@ -244,12 +244,12 @@ def test_no_rehash_flag_skips_the_second_hash(env, monkeypatch):
     _add(env, p, src=_keep(env))
     real = hashing.sha256_file
 
-    def fake(path):
+    def fake(path, **kw):
         if Path(path) == p and fake.calls:
             return "0" * 64
         if Path(path) == p:
             fake.calls += 1
-        return real(path)
+        return real(path, **kw)
 
     fake.calls = 0
     monkeypatch.setattr(po.hashing, "sha256_file", fake)
@@ -325,16 +325,16 @@ def test_keep_copy_swapped_after_plan_is_refused(env, monkeypatch):
     real = hashing.sha256_file
     state = {"planned": False}
 
-    def fake(path):
+    def fake(path, **kw):
         # 第一次对 keep 的哈希是计划期；之后 keep 已被换内容
         if Path(path) == keep and state["planned"]:
-            return real(path)
+            return real(path, **kw)
         if Path(path) == keep:
             state["planned"] = True
-            digest = real(path)
+            digest = real(path, **kw)
             keep.write_bytes(b"swapped-after-plan")   # 计划落定后立刻换内容
             return digest
-        return real(path)
+        return real(path, **kw)
 
     monkeypatch.setattr(po.hashing, "sha256_file", fake)
     assert _run(env, p.parent, "--apply", "--yes", "--no-backup") == 1
@@ -352,8 +352,8 @@ def test_keep_copy_replaced_by_symlink_is_refused(env, monkeypatch):
     outside.write_bytes(b"victim-bytes")
     real = hashing.sha256_file
 
-    def fake(path):
-        digest = real(path)
+    def fake(path, **kw):
+        digest = real(path, **kw)
         if Path(path) == keep and not fake.done:
             fake.done = True
             keep.unlink()
@@ -377,8 +377,8 @@ def test_origin_replaced_by_symlink_is_refused(env, monkeypatch):
     outside.write_bytes(b"outside-sentinel")
     real = hashing.sha256_file
 
-    def fake(path):
-        digest = real(path)
+    def fake(path, **kw):
+        digest = real(path, **kw)
         if Path(path) == p and fake.calls == 1:
             p.unlink()
             try:

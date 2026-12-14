@@ -6,6 +6,33 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（T96 第二轮扩词重跑 + T98–T112 十一条修复）
+
+- **T96 扩词重跑**：候选从 270 扩到 852（非 HR 行 + 39 个求职语境词），relabel 选中 812 / 成功 790
+  （`LLM_THINKING=disabled` 才跑得动——GLM-5.3-Flash 关思考前 15 分钟只能出 20 条且大量
+  `finish_reason=length`）；`--merge` 被 `pending_review=29`（全 `position_invalid`）拦一次，终审后合入 809 行；
+  只保 topic（其余列按合并前备份回退）+ `--facts-sync`。读数 `topic_acc 0.8171 → 0.8286`、
+  `family 0.8457 → 0.8629`、金标 `HR与求职` **8/16 → 12/16（0.750）**、`hash_conflict 37 → 36`。
+- **外发审阅 13 条 confirmed 全修**（T98/T99/T101/T102/T103/T105/T106/T109/T110/T111/T112）：
+  - `llm_client`：`redact` 补云/OAuth 凭据参数名 + 参数名 3 层解码 + "值形状"兜底（T98）；
+    新增 `cfg_is_local()` 作费用守卫与 `chat()` 的唯一判据（T99）；`_short_location` 剥 query/fragment
+    并截断（T109）；`num_ctx` 透传判 `not remote`（T110）。
+  - `paths`/`hashing`：`_check_rel` 拦 Windows 保留设备名与结尾点/空格（T101）；
+    `sha256_file/_sized/doc_hash` 增 `root=`，`gate`/`extract`/`purge_origin` 传根（T102）。
+  - `wlock`：`lock_dir` 建前逐级查链接、建后用 `resolve()` 复核（T103）；进程内锁换 `RLock` + 线程级
+    重入计数（T105）；锁名限 `[A-Za-z0-9][A-Za-z0-9._-]*`（T106）。
+  - `privacy_scan`：三处 `git` 子进程显式传 `env`，剔 `GIT_DIR` 类变量、保 `GIT_INDEX_FILE`（T111）；
+    工作区分支不跟随符号链接（T112）。
+- **连带修复**：`db.backup_db` 保留策略只清文件——`backups/` 里一个被误建成目录的同名条目会让
+  `unlink` 抛 `PermissionError`，把 `--merge` 整条带崩（本次实测踩到）。`--review-resolve` 对
+  `topic_out_of_vocab` 的行用 `drop` 而不是 `keep`，避免把词表外的主题写进库。
+- **用例**：`test_ext_review_findings.py` 去掉全部 `xfail`（12 例，含新增 T102/T109–T112）；6 个靠
+  "自己占锁再调一次"模拟互斥的旧用例改走 `held_lock`（另一线程持锁）夹具；涉及行数快照的
+  `test_external_review` 与 `docs/68` §2.2 同步。全量 **1,728 passed / 0 failed**。
+- 文档：`docs/68` 新增 §9.8（第二轮实跑与残余 4 条）与 §8.8（Max 交叉），`docs/29` §0.2 读数换到
+  0.8286，台账 T96 改【已完成】、T98–T112 十一条改【已完成】并新增「第二批修复落地」表，
+  README 两行状态同步。
+
 ## 2026-12-15（外发审阅补第二家模型：SCNet-Max 交叉 + T109–T112）
 
 - `scripts/external_review.py`：`MODELS` 增 `"max"` 槽（`EXT_REVIEW_MAX_KEY/_BASE/_MODEL`）。DS

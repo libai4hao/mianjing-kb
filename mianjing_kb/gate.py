@@ -247,7 +247,7 @@ def _doc_hash_for(rel: str, e: dict) -> str | None:
         src = paths.safe_join(config.CORPUS_ROOT, rel, must_exist=True)
     except paths.UnsafePath:
         return None
-    return hashing.sha256_file(src)[:16]
+    return hashing.sha256_file(src, root=config.CORPUS_ROOT)[:16]
 
 
 def _source_identity() -> dict[str, str] | None:
@@ -336,7 +336,7 @@ def run_audit() -> dict:
         m = metrics(raw)
         state, why = judge(m)
         try:
-            md_hash = hashing.sha256_file(p)
+            md_hash = hashing.sha256_file(p, root=config.QUESTION_MD_DIR)
         except OSError:
             md_hash = None
         rows.append(dict(rel=l["rel"], md=str(p), doc_hash=doc_hash, exists=True, drift=drift,
@@ -545,7 +545,7 @@ def scan_dir(md_dir: Path) -> dict:
         m = metrics(raw)
         state, why = judge(m)
         try:
-            md_hash = hashing.sha256_file(p)
+            md_hash = hashing.sha256_file(p, root=md_dir)
         except OSError:
             md_hash = None
         rows.append(dict(rel=p.relative_to(md_dir).as_posix(), md=str(p), doc_hash=None,

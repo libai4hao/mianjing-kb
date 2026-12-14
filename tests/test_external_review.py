@@ -71,12 +71,12 @@ def test_payload_roles_and_line_counts(er):
     # 行数与 docs/68 §2.2 的六文件表一致（单元化后依赖只随主模块发一次）
     lines = {f["path"]: f["lines"] for p in payloads.values() for f in p["files"]}
     assert lines == {
-        "mianjing_kb/privacy_scan.py": 236,
-        "mianjing_kb/kb/paths.py": 168,
-        "mianjing_kb/kb/hashing.py": 107,
-        "mianjing_kb/llm_client.py": 701,
+        "mianjing_kb/privacy_scan.py": 257,
+        "mianjing_kb/kb/paths.py": 188,
+        "mianjing_kb/kb/hashing.py": 110,
+        "mianjing_kb/llm_client.py": 766,
         "mianjing_kb/probe_provider.py": 288,
-        "mianjing_kb/kb/wlock.py": 214,
+        "mianjing_kb/kb/wlock.py": 282,
     }
 
 

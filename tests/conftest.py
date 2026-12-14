@@ -62,6 +62,46 @@ import pytest  # noqa: E402
 
 
 @pytest.fixture
+def held_lock():
+    """在**另一个线程**里持锁，用于验证"别人持锁时拒跑"。
+
+    T105 起同线程嵌套获取同一把锁是允许的（重入），所以测试里"自己占着锁再调一次"
+    不再会抛 `LockHeld`；要模拟"另一个写者"只能换线程。
+    """
+    import threading
+    from contextlib import contextmanager
+
+    from mianjing_kb.kb import wlock
+
+    @contextmanager
+    def _held(build_dir, name="kb", tool="holder", target=None):
+        ready, release = threading.Event(), threading.Event()
+        box: dict = {}
+
+        def _run():
+            try:
+                with wlock.write_lock(name, tool=tool, build_dir=build_dir, target=target):
+                    ready.set()
+                    release.wait(10)
+            except BaseException as ex:        # noqa: BLE001  子线程异常带回主线程
+                box["error"] = ex
+                ready.set()
+
+        thread = threading.Thread(target=_run, daemon=True)
+        thread.start()
+        assert ready.wait(8), "持锁线程未能及时拿到锁"
+        if "error" in box:
+            raise box["error"]
+        try:
+            yield
+        finally:
+            release.set()
+            thread.join(8)
+
+    return _held
+
+
+@pytest.fixture
 def empty_kb_db(tmp_path, monkeypatch):
     """一套完整迁移过的空 kb.sqlite（不碰真实台账）。返回 (conn, path)。"""
     from mianjing_kb.kb import config as kbconfig

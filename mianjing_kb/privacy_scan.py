@@ -28,12 +28,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
+from mianjing_kb.kb.paths import is_link
+
 REPO = Path(__file__).resolve().parents[1]
+
+# T111：这几个变量会把 git 指向**另一个** 仓库/工作区/对象库，让 `list_files` 给出的清单
+# 与随后 `REPO / rel` 读到的内容不同源（扫错集合、漏扫）。`GIT_INDEX_FILE` 故意保留——
+# pre-commit 场景依赖"按当前 index 判"的语义。
+_GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR",
+                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE")
 
 TEXT_EXT = {".py", ".md", ".txt", ".toml", ".yaml", ".yml", ".json", ".jsonl", ".csv",
             ".sql", ".ps1", ".bat", ".cfg", ".ini", ".html", ".js", ".ts", ".css",
@@ -75,9 +84,15 @@ ALLOW_PREFIXES = ("tests/", "docs/", "eval/")
 ALLOW_SUFFIXES = (".md",)
 
 
+def _git_env() -> dict[str, str]:
+    """剔掉会改写"扫描哪个仓库"的环境变量（T111）。"""
+    return {k: v for k, v in os.environ.items() if k not in _GIT_ENV_DROP}
+
+
 def _git(*args: str) -> str:
     out = subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=REPO,
-                         capture_output=True, text=True, encoding="utf-8")
+                         capture_output=True, text=True, encoding="utf-8",
+                         env=_git_env())
     if out.returncode != 0:
         raise RuntimeError(out.stderr.strip() or "git 失败")
     return out.stdout
@@ -97,7 +112,7 @@ def _staged_text(rel: str) -> str | None:
     路径同口径；U+FFFD 单字符替换，ASCII 密钥连段不会因此断开。
     """
     out = subprocess.run(["git", "-c", "core.quotepath=false", "show", f":{rel}"],
-                         cwd=REPO, capture_output=True)
+                         cwd=REPO, capture_output=True, env=_git_env())
     if out.returncode != 0:
         return None
     return out.stdout.decode("utf-8", "replace")
@@ -111,7 +126,7 @@ def _staged_size(rel: str) -> int | None:
     git 不可用/路径不在 index 里时返回 None，调用方退回"读完再判"的老口径。
     """
     out = subprocess.run(["git", "-c", "core.quotepath=false", "cat-file", "-s", f":{rel}"],
-                         cwd=REPO, capture_output=True)
+                         cwd=REPO, capture_output=True, env=_git_env())
     if out.returncode != 0:
         return None
     try:
@@ -157,6 +172,12 @@ def scan(files: list[str], *, staged: bool = False, stats: dict | None = None) -
                              "text": f"blob {len(text)} chars"})
                 continue
         else:
+            # T112：工作区分支不能跟随链接——staged 分支读的是 blob（不跟随），
+            # 这里若用 p.is_file() 解引用，仓库内一条指向仓库外的链接就能把外部内容读进来，
+            # 同一门禁变成两套口径。链接一律跳过并留痕。
+            if is_link(p):
+                _skip(rel, "工作区文件是符号链接/reparse point（不跟随；--staged 按 blob 判）")
+                continue
             if not p.is_file():
                 _skip(rel, "工作区文件不存在（--staged 按 blob 判定）")
                 continue

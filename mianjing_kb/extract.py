@@ -209,10 +209,10 @@ def _product_loc(conn, doc_hash: str, mapping) -> tuple[str | None, str | None, 
     prod = products.get(conn, doc_hash)
     if doc_hash in mapping.by_doc:
         rel, path = mapping.by_doc[doc_hash]
-        return rel, hashing.doc_hash(path), "md"
+        return rel, hashing.doc_hash(path, root=config.QUESTION_MD_DIR), "md"
     if doc_hash in mapping.orphans:
         rel, path = mapping.orphans[doc_hash]
-        return rel, hashing.doc_hash(path), "orphan"
+        return rel, hashing.doc_hash(path, root=config.QUESTION_MD_DIR), "orphan"
     return None, prod["md_hash"] if prod else None, "source"
 
 
@@ -629,7 +629,7 @@ def _filter_by_gate(pool, statuses, require_gate: bool):
         if gate == "pass" and require_gate:
             bound = hashes.get(doc_hash)
             try:
-                current = hashing.sha256_file(p)
+                current = hashing.sha256_file(p, root=config.QUESTION_MD_DIR if p.is_relative_to(config.QUESTION_MD_DIR) else None)
             except OSError:
                 current = None
             if not bound or current != bound:

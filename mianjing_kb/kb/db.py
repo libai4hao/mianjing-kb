@@ -1116,6 +1116,10 @@ def backup_db(db_path: Path | str, backup_dir: Path | str | None = None,
         raise
     finally:
         src.close()
-    for old in sorted(bdir.glob(f"{src_path.stem}-*.db"))[:-keep] if keep > 0 else []:
-        old.unlink(missing_ok=True)
+    # 保留策略只清"文件"：目录（历史上有人误把备份建成同名目录）一律跳过，
+# 否则 unlink 抛 PermissionError（WinError 5）把整条写库链路带崩。
+    survivors = [p for p in sorted(bdir.glob(f"{src_path.stem}-*.db")) if p.is_file()]
+    if keep > 0:
+        for old in survivors[:-keep]:
+            old.unlink(missing_ok=True)
     return dst
