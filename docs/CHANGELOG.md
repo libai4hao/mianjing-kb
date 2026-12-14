@@ -6,6 +6,18 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（T43 机制在真实数据上演练；T41 定向重切范围收敛）
+
+- 演练在 `kb.sqlite` 的 `backup_db` 热备份副本（`build/drill-t43-20261215/`）上做，生产库零改动
+  （21,436 题 / `governed_snapshots` 仍 0）。
+- 批次 A：12-10 的 43 篇拦截清单 + `--snapshot-state` → 39 篇无变化、4 篇重切（+24 题），只丢 1 条
+  不带 `label_facts` 的旧题。**该批拦截已不复现**（L3 修法把被吞子题救回，题文又能对齐）。
+- 批次 B：12-11 全量 `rebuild` 真正带事实的 10 篇 → 4 篇替换、6 篇仍拦（卡在"`label_facts` 失去最后
+  引用"，机制明确不覆盖）；落快照 10 条。
+- `remap_state --reattach --apply`：matched 1 / unmatched 9，`pending` 10→9，`applied_how=ratio`、
+  `applied_score=0.8696`，字段补回新题。未匹配形状为"截断半句 / 两题粘连 / 带答案尾巴"，不调阈值硬挂。
+- 文档：`docs/67 §三 T43` 加演练段（含两批数字与限制），台账 T43/T41 段同步。
+
 ## 2026-12-15（#64 收口复查：发布原子性回退、`text_of` 契约修复、docs 对齐）
 
 - `doc_convert.convert()` 的发布段抽成 `_publish()`：`shutil.move(staged, tmp)`（tmp 在语料目录内）
