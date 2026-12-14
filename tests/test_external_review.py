@@ -288,6 +288,26 @@ def test_send_keeps_key_out_of_record_and_disk(er, monkeypatch, tmp_path):
     assert rec["findings"] == [] and rec["errors"] == []
 
 
+def test_send_no_thinking_option_is_opt_in(er, monkeypatch):
+    """思考型模型（GLM-5.x）会把输出预算烧在 reasoning 上：默认不发该参数，=1 才带。"""
+    cfg = _cfg(er, monkeypatch)
+    seen = []
+
+    def fake_open(req, timeout=None):
+        seen.append(json.loads(req.data.decode("utf-8")))
+        return _Resp({"choices": [{"message": {"content": "[]"}}], "usage": {}})
+
+    monkeypatch.setattr(er, "_opener", lambda: types.SimpleNamespace(open=fake_open))
+    payload = er.build_payload(er.UNITS[0])
+    rec = er.send_payload(payload, "ds", cfg)
+    assert "thinking" not in seen[-1] and rec["request_options"] == {}
+
+    monkeypatch.setenv("EXT_REVIEW_NO_THINKING", "1")
+    rec = er.send_payload(payload, "ds", cfg)
+    assert seen[-1]["thinking"] == {"type": "disabled"}
+    assert rec["request_options"] == {"thinking": {"type": "disabled"}}
+
+
 def test_send_error_body_is_capped_and_scrubbed(er, monkeypatch):
     cfg = _cfg(er, monkeypatch)
 

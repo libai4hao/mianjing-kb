@@ -78,6 +78,10 @@ MODELS = {
 }
 
 ALLOW_UPLOAD_ENV = "EXT_REVIEW_ALLOW_UPLOAD"
+# 思考型模型（GLM-5.x 一类）会把输出预算先烧在 reasoning_content 上：小 max_tokens 时
+# content 直接是空串，大载荷时单次调用可能跑过默认超时。两条都走环境变量，不写死在协议里。
+NO_THINKING_ENV = "EXT_REVIEW_NO_THINKING"      # =1 → 请求体带 thinking.type=disabled（服务端不支持就报 400，不静默）
+TIMEOUT_ENV = "EXT_REVIEW_TIMEOUT_S"            # 单次调用超时秒数，默认 180
 
 # 载荷专用的两条保守规则（privacy_scan.RULES 之外的补充，不替代它）
 EXTRA_PAYLOAD_RULES = [
@@ -347,8 +351,12 @@ def send_payload(payload: dict, model: str, cfg: dict, timeout: float = 180.0) -
     key 只出现在请求头里，不进返回值、不进异常消息、不落盘。
     """
     url = cfg["base"].rstrip("/") + "/chat/completions"
+    opts: dict = {}
+    if os.environ.get(NO_THINKING_ENV, "") == "1":
+        opts["thinking"] = {"type": "disabled"}
     body = json.dumps({"model": cfg["model"], "messages": payload["messages"],
-                       "temperature": 0, "stream": False}, ensure_ascii=False).encode("utf-8")
+                       "temperature": 0, "stream": False, **opts},
+                      ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=body, method="POST", headers={
         "Content-Type": "application/json",
         "Authorization": f"Bearer {cfg['key']}",
@@ -381,6 +389,7 @@ def send_payload(payload: dict, model: str, cfg: dict, timeout: float = 180.0) -
         for e in validate_finding(f, allowed):
             errors.append({"index": i, "error": e})
     return {"model": model, "model_id": cfg["model"], "unit": payload["unit"],
+            "request_options": opts,
             "content": content, "findings": findings, "errors": errors,
             "usage": data.get("usage") or {}, "latency_ms": latency_ms}
 
@@ -464,9 +473,13 @@ def cmd_send(out_dir: Path, model: str, unit_ids: list[str], allow_upload: bool)
     if not units:
         raise RuntimeError(f"没有匹配的审阅单元：{unit_ids}")
     results = []
+    try:
+        timeout = float(os.environ.get(TIMEOUT_ENV, "") or 180.0)
+    except ValueError:
+        raise RuntimeError(f"{TIMEOUT_ENV} 必须是数字（秒）") from None
     for u in units:
         payload = build_payload(u)
-        rec = send_payload(payload, model, cfg)
+        rec = send_payload(payload, model, cfg, timeout=timeout)
         _write_json(out_dir / "raw" / model / f"{u['id']}.json", rec)
         results.append({"unit": u["id"], "findings": len(rec["findings"]),
                         "invalid": len(rec["errors"]), "latency_ms": rec["latency_ms"]})

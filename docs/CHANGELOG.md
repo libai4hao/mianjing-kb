@@ -6,6 +6,18 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（外发审阅真发跑通：思考型模型两个可选参数）
+
+- `scripts/external_review.py` 新增 `EXT_REVIEW_NO_THINKING=1`（请求体带 `thinking: {type: disabled}`）与
+  `EXT_REVIEW_TIMEOUT_S`（单次超时，默认 180）。原因是 GLM-5.3-Flash 属思考型：`max_tokens` 小时
+  `content` 为空、`reasoning_content` 吃满预算；不加限制时单个单元会跑过 180s 超时。两个参数都只在
+  显式开启时发，服务端不支持就 400，不静默降级；返回记录里带 `request_options` 便于事后对账。
+- 实跑（GLM 单模型）：4 单元 4 次调用、13 条候选、schema 0 错，耗时 80s/102s/170s/79s。
+- 快速筛查：`secret` 规则对 `{"api_key": "sk-…"}` 命中 → "JSON 键值漏检"证伪；`write_lock` 的 `name`
+  直接拼 `f"{name}.lock"` → 锁名拼路径成立；`threading.Lock` 非 `RLock` → 同线程重入自锁成立；
+  `_check_rel` 不拦 Windows 保留设备名/结尾点空格 → 成立但低危。其余 9 条待复现。
+- 新增用例 `test_send_no_thinking_option_is_opt_in`；`tests/test_external_review.py` 32 passed。
+
 ## 2026-12-15（T94 落地：孤儿金标可见 + 超阈值 WARN）
 
 - 新增 `verify_ledger._golden_orphan_hashes`：金标 hash 与 `questions` ∪ `labels_staging` 求差，
