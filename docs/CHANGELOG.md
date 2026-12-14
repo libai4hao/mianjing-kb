@@ -6,6 +6,17 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（外发审阅定级：13 条候选 → 9 confirmed，新增报告与复现用例）
+
+- 新建 `docs/项目审核报告/外发只读审阅-2026-12-15.md`（一次性报告），并对 13 条候选逐条复现：
+  **9 confirmed / 2 needs_validation / 2 rejected**。证伪两条：`secret` 规则漏检 JSON 键值（实测命中）、
+  `ensure_no_link` 跳过叶级悬空链接（`resolves_inside(root)` 已先拦，11 个调用点都传 root）。
+- confirmed 8 条的断言钉在 `tests/test_ext_review_findings.py`（`xfail(strict=False)`，修好自动 `xpass`）；
+  T102（`open_verified` 从不带 root）用命令复现。
+- 台账新增 §十六 T98–T106，全部【未做】；`docs/README.md` 索引同步。
+- 影响面最大的是 T100（回环探测走代理，与 2026-12-10 C4 的加固结论不一致）与 T104（锁名大小写敏感，
+  同一在线库两种写法互斥失效，与 T88 同类）。
+
 ## 2026-12-15（外发审阅真发跑通：思考型模型两个可选参数）
 
 - `scripts/external_review.py` 新增 `EXT_REVIEW_NO_THINKING=1`（请求体带 `thinking: {type: disabled}`）与
