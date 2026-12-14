@@ -6,6 +6,19 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（T41 首批定向重切落生产：53 篇，台账 21,436 → 21,539）
+
+- 批次 A：12-10 的 43 篇拦截清单 `--snapshot-state` → 退出 0，`state_loss_blocked 0`、`label_facts_lost 0`；
+  台账 21,436 → 21,460（SpringMVC 6→21 等）。
+- 批次 B：12-11 带事实的 10 篇 `--snapshot-state --allow-state-loss` → 落快照 27 条（9 篇）、丢 14 条事实；
+  台账 → 21,539。
+- `remap_state --reattach --apply`：matched 1 / unmatched 26，`pending` 27 → 26；`batch_label
+  --mark-orphan-facts-apply` 新标 14 行（孤儿 34 → 48，只标不删）。
+- `kb refresh --reembed`：G1–G5/G8 PASS（G9 软告警），检索库 19,689 题 / 19,689 向量 / 205.5 MB，
+  原子切换，快照 `rollback/面经库-20261215-054739.db`；`verify_ledger` 0 fail。
+- 口径：存量与当前切题器的 2.4 倍差（21,539 vs 51,467）**未消除**，本轮只吃定向受益的 53 篇；
+  `docs/29 §0.0.1` 记现测值，`docs/67 §三 T43` 记落地序列与热备份路径。
+
 ## 2026-12-15（T43 机制在真实数据上演练；T41 定向重切范围收敛）
 
 - 演练在 `kb.sqlite` 的 `backup_db` 热备份副本（`build/drill-t43-20261215/`）上做，生产库零改动
