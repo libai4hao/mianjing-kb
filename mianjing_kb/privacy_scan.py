@@ -69,6 +69,10 @@ RULES = [
 BLOCKED_FILES = {"meta/skip_log.json"}
 # 自身含有规则字面量（正则与说明里必然出现本机路径样式），扫描时跳过自己，避免自我误报
 SELF = "mianjing_kb/privacy_scan.py"
+# 行内豁免（`privacy-scan: allow`）的允许范围（评审 T60）：只给测试、文档与评测数据用。
+# 产品代码（mianjing_kb/、scripts/）一律不许靠注释放行——那样等于"加一行注释就让门禁变绿"。
+ALLOW_PREFIXES = ("tests/", "docs/", "eval/")
+ALLOW_SUFFIXES = (".md",)
 
 
 def _git(*args: str) -> str:
@@ -166,10 +170,14 @@ def scan(files: list[str], *, staged: bool = False, stats: dict | None = None) -
                 _skip(rel, f"读取失败: {ex}")
                 continue
         for lineno, line in enumerate(text.splitlines(), 1):
-            if "privacy-scan: allow" in line:      # 合成测试数据可显式豁免（逐行标注，不整文件放行）
-                # 评审 T60：豁免行计数进 stats，供 --json / CI 断言（"加一行注释就让门禁变绿"
-                # 至少要留下可审计的计数）。豁免**范围**是否收窄到 tests/ 与 docs/ 仍待拍板
-                # （会改 README 口径，并与既有 test_allow_marker_skips_line 冲突）。
+            if "privacy-scan: allow" in line:
+                # 评审 T60：豁免只给测试/文档/评测数据；产品代码里出现即判命中——
+                # 否则"加一行注释就让门禁变绿"，且没有任何审计痕迹。
+                if not _allow_scope_ok(rel):
+                    hits.append({"file": rel, "line": lineno, "rule": "allow_outside_scope",
+                                 "text": "只允许在 tests/、docs/、eval/ 或 .md 中使用行内豁免"})
+                    continue
+                # 豁免行计数进 stats，供 --json / CI 断言（防止豁免行悄悄增长）。
                 if stats is not None:
                     stats["allow_lines"] = stats.get("allow_lines", 0) + 1
                 continue
@@ -180,6 +188,13 @@ def scan(files: list[str], *, staged: bool = False, stats: dict | None = None) -
                                  "text": _mask(m.group(0))})
                     break
     return hits
+
+
+def _allow_scope_ok(rel: str) -> bool:
+    """行内豁免的适用范围（评审 T60）：测试 / 文档 / 评测数据，或任何 .md。"""
+    if rel.startswith(ALLOW_PREFIXES):
+        return True
+    return Path(rel).suffix.lower() in ALLOW_SUFFIXES
 
 
 def _mask(s: str) -> str:

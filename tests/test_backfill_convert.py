@@ -189,3 +189,37 @@ def test_merge_ocr_aborts_on_relative_root(tmp_path, monkeypatch, capsys):
     assert bc.merge_ocr() is None
     assert bc.main(["--merge-ocr"]) == 2
     assert "ABORT" in capsys.readouterr().err
+
+def test_merge_ocr_allow_unverified_is_explicit(tmp_path, monkeypatch):
+    """T81②：缺侧车默认 fail-closed；显式开启才放行，并单独计 unverified。
+
+    这样"历史 OCR 件能不能补录"不再是一个必须拍板的口径取舍——两种行为都在，
+    由命令行显式选择，且放行的那批始终有独立计数可查。
+    """
+    from mianjing_kb import backfill_convert as bc
+
+    build = tmp_path / "build"
+    ocr_root = build / "ocr_text"
+    ocr_root.mkdir(parents=True)
+    corpus = tmp_path / "corpus"
+    (corpus / "02-Java").mkdir(parents=True)
+    (corpus / "02-Java" / "甲.pdf").write_bytes(b"%PDF-1.4 fake")
+    (ocr_root / "02-Java").mkdir()
+    (ocr_root / "02-Java" / "甲.pdf.txt").write_text("甲" * 40, encoding="utf-8")   # 有正文、无侧车
+    md_root = tmp_path / "20-题库MD"
+    md_root.mkdir()
+    monkeypatch.setattr(bc, "BUILD", build)
+    monkeypatch.setattr(bc, "MD_ROOT", md_root)
+    monkeypatch.setattr(bc, "CORPUS", corpus)
+    monkeypatch.setattr(bc, "PLAN_FILE", build / "backfill_plan.json")
+
+    off = bc.merge_ocr()
+    assert off["new_md"] == 0 and off["skip_by_reason"]["no_sidecar"] == 1
+    assert off["skip_by_reason"]["unverified"] == 0
+    assert list(md_root.rglob("*.md")) == []
+
+    on = bc.merge_ocr(allow_unverified=True)
+    assert on["new_md"] == 1 and on["skip_by_reason"]["unverified"] == 1
+    assert on["skip_by_reason"]["no_sidecar"] == 0
+    made = list(md_root.rglob("*.md"))
+    assert len(made) == 1 and made[0].read_text(encoding="utf-8") == "甲" * 40

@@ -76,7 +76,10 @@ pwsh -File scripts/hooks/install.ps1 -Python <PYTHON_HOME>\python.exe
 ```
 
 钩子命中即阻断推送（`exit 1`），确需临时跳过用 `git push --no-verify`。合成测试数据确有需要时，
-可在该行末尾标 `privacy-scan: allow` 逐行豁免，不要整文件放行。
+可在该行末尾标 `privacy-scan: allow` 逐行豁免，不要整文件放行。**豁免只在 `tests/`、`docs/`、
+`eval/` 或 `.md` 文件中生效**：产品代码（`mianjing_kb/`、`scripts/`）里出现该标记直接判命中
+（`allow_outside_scope`），避免"加一行注释就让门禁变绿"；豁免行总数计入 `--json` 的
+`allow_lines`，CI 可据此设上限。
 
 ## 文档
 

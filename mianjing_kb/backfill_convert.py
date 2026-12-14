@@ -293,7 +293,7 @@ def write_ocr_list() -> None:
     print(json.dumps({"ocr_list": str(OCR_LIST_FILE), "count": len(ocr)}, ensure_ascii=False))
 
 
-def merge_ocr() -> dict | None:
+def merge_ocr(*, allow_unverified: bool = False) -> dict | None:
     """把 build/ocr_text/<rel>.txt 落成 20-题库MD/<category>/<topic>/<stem>.md（无 md 的件）。
 
     K13 修正（2026-11-17）：同名不同件（多份「投资分析.docx」分属百度/美团/迅雷）原按
@@ -302,6 +302,10 @@ def merge_ocr() -> dict | None:
     hash 后缀 md 是否已存在判幂等。
 
     返回 None 表示前置条件不成立（根不是绝对路径），调用方应退出 2。
+
+    `allow_unverified`（评审 T81②）：缺 `.meta.json` 侧车的历史 OCR 文本默认 fail-closed
+    跳过（无法证明"属于当前 PDF 且覆盖全页"）；显式开启时放行，但单独计 `unverified`——
+    两种口径都留着，靠命令行显式选择，不靠猜。
     """
     import hashlib as _h
     # 评审 T81：根必须是绝对路径。未设环境变量时 config 留着相对占位，safe_join 会把它落到 cwd、
@@ -334,7 +338,7 @@ def merge_ocr() -> dict | None:
     # 评审 T81：跳过原因分桶。原实现把"已有 md / 空文本 / 完整性未过 / 同名冲突"共用一个
     # skipped，输出 {"new_md","skipped"} 无法解释"缺口在哪一类"——而这正是 T59 要解决的问题。
     skip = dict.fromkeys(("has_md", "empty", "lowcjk", "no_sidecar", "incomplete",
-                          "ambiguous"), 0)
+                          "ambiguous", "unverified"), 0)
     for txt in sorted(ocr_root.rglob("*.txt")):
         rel = txt.relative_to(ocr_root).as_posix()
         src_rel = rel[:-4] if rel.endswith(".txt") else rel   # 去掉 ".pdf.txt" 里的 .txt
@@ -363,9 +367,13 @@ def merge_ocr() -> dict | None:
             # 评审 T81：缺侧车（历史 OCR 件 / 未传 source_pdf 的调用）与"侧车说未完成"分开计——
             # 两者处置口径可以不同，混在一个 skipped 里就再也分不出来（docs/67 §3 T81）。
             if not text_meta_path_for(src_rel, ocr_root).is_file():
-                skip["no_sidecar"] += 1
-                continue
-            if not is_complete_text(src_rel, src_pdf, ocr_root):
+                if not allow_unverified:
+                    skip["no_sidecar"] += 1
+                    continue
+                # 显式放行 = 回落旧口径（仅非空 + CJK + 源件存在），不再要求完整性；
+                # 单独计数，供人工复核这批"无法证明完整"的件。
+                skip["unverified"] += 1
+            elif not is_complete_text(src_rel, src_pdf, ocr_root):
                 skip["incomplete"] += 1
                 continue
         p = plan.get(src_rel) or plan.get(rel)
@@ -418,6 +426,8 @@ def main(argv=None) -> int:
     ap.add_argument("--only-pdf", action="store_true")
     ap.add_argument("--ocr-list", action="store_true")
     ap.add_argument("--merge-ocr", action="store_true")
+    ap.add_argument("--allow-unverified-ocr", action="store_true",
+                    help="评审 T81②：放行缺 .meta.json 侧车的 OCR 文本（单独计 unverified）")
     ap.add_argument("--rehash", action="store_true", help="给已完成但没带 hash 后缀的 md 补改名")
     args = ap.parse_args(argv)
     if args.limit < 0:
@@ -439,7 +449,8 @@ def main(argv=None) -> int:
                 if args.rehash:
                     rehash_existing()
                 # 评审 T81：merge_ocr 前置条件不成立（根不是绝对路径）时返回 None → 退出 2
-                if args.merge_ocr and merge_ocr() is None:
+                if args.merge_ocr and merge_ocr(
+                        allow_unverified=args.allow_unverified_ocr) is None:
                     abort = True
         except wlock.LockHeld as ex:
             print(json.dumps({"verdict": "ABORT", "why": str(ex),

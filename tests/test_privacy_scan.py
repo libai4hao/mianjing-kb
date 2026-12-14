@@ -19,9 +19,27 @@ def test_abs_path_and_secret_are_flagged(tmp_path, monkeypatch):
 
 
 def test_allow_marker_skips_line(tmp_path, monkeypatch):
-    hits = _hits(tmp_path, monkeypatch, "b.py",
+    """评审 T60：豁免只在测试/文档/评测数据内有效，这里用 tests/ 下的路径。"""
+    hits = _hits(tmp_path, monkeypatch, "tests/b.py",
                  'phone = "13812345678"  # privacy-scan: allow 合成\n')
     assert hits == []
+
+
+def test_allow_marker_rejected_in_product_code(tmp_path, monkeypatch):
+    """评审 T60：产品代码里不许靠行内豁免放行——否则"加一行注释就让门禁变绿"。
+
+    修复前 `mianjing_kb/`、`scripts/` 里同样能用 allow 跳过规则。
+    """
+    hits = _hits(tmp_path, monkeypatch, "mianjing_kb/x.py",
+                 'phone = "13812345678"  # privacy-scan: allow 想混过去\n')
+    assert [h["rule"] for h in hits] == ["allow_outside_scope"]
+
+
+def test_allow_marker_allowed_in_docs_markdown(tmp_path, monkeypatch):
+    assert _hits(tmp_path, monkeypatch, "docs/x.md",
+                 '电话 13812345678  # privacy-scan: allow 文档示例\n') == []
+    assert _hits(tmp_path, monkeypatch, "README.md",
+                 '电话 13812345678  # privacy-scan: allow 根级说明\n') == []
 
 
 def test_noreply_github_mail_is_fine(tmp_path, monkeypatch):
@@ -161,10 +179,11 @@ def test_new_secret_shapes_are_flagged(tmp_path, monkeypatch):
 
 def test_allow_lines_are_counted(tmp_path, monkeypatch):
     """T60：豁免行计数进 stats（--json / CI 可断言），不再"无审计痕迹"。"""
-    p = tmp_path / "g.py"
+    rel = "tests/g.py"                       # T60 收窄后豁免只在 tests/docs/eval/.md 内有效
+    p = tmp_path / rel
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text('phone = "13812345678"  # privacy-scan: allow 合成' + chr(10), encoding="utf-8")
     monkeypatch.setattr(ps, "REPO", tmp_path)
     stats: dict = {}
-    assert ps.scan(["g.py"], stats=stats) == []
+    assert ps.scan([rel], stats=stats) == []
     assert stats.get("allow_lines") == 1
