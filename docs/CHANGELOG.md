@@ -6,6 +6,23 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（review 收口：CLI 异常出口 + 空选集提示 + `label_facts` 对齐 T108）
+
+- **`--relabel` 缺 `--qids-file` 的出口**：原来抛裸 traceback（exit 1），现在 `main()` 接 `ValueError`
+  走 `{"fatal": …}` + `exit 2`，与 `ConfigError` 同口径。
+- **空选集不再静默**：指定 `--qids-file` 却没选中任何行时（多半是已打标、需要 `--relabel`），
+  `run_batch` 输出增 `qids_requested` / `qids_selected` / `qids_note`；qids 文件解析抽成
+  `read_qids_file`，打标与维护两条入口共用同一套校验。
+- **T108 修**：新增 `--facts-sync-qids <清单> [--facts-sync-apply]`——按最小 qid 那行（T95 口径）把
+  `label_facts` 的 topic/qtype/difficulty/tags 抹到 `questions` 现况，`source` 记 `resync`。
+  动因不只是统计偏差：`extract.store()` 会按 facts 把四列重挂回 `questions`，facts 落后时"只取 topic"的
+  回退会在任何一次重抽被顶回去。实跑 262/270 个 hash 改写（qtype 66 / difficulty 101 / tags 262），
+  重跑幂等；残差 8/13/77 行来自同 hash 多拷贝互相矛盾（归 674 组分叉组的决定）。
+- 用例：`test_run_batch_qids_note_explains_empty_selection`、
+  `test_facts_sync_aligns_label_facts_to_questions`（dry-run/apply/幂等）。
+- 文档：`docs/15` 新增 §3.9（relabel 通道 + 整列覆盖 + facts 对齐 + 已 staged 坏行的唯一出口），
+  `docs/33` 的 `batch_label.py`/`label_facts` 两行同步，`docs/68` §9.7 补 T108 修法与残差口径。
+
 ## 2026-12-15（T96 存量重跑落地：`--relabel` 通道 + 只取 topic 的合并口径）
 
 - **新增 `batch_label --relabel`**：`pick_targets` 的 `TODO_PREDICATE` 只挑"未打标"的题，prompt 改了

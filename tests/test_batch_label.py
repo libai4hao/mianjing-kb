@@ -125,6 +125,34 @@ def test_pick_targets_relabel_requires_explicit_qids(mini_db):
         bl.pick_targets(mini_db, relabel=True)
 
 
+def test_run_batch_qids_note_explains_empty_selection(mini_db, monkeypatch, tmp_path):
+    """指定了 qids 却一条没选中时要说清原因（多半是已打标、需要 --relabel），不能静默 todo=0。"""
+    monkeypatch.setattr(bl, "label_one", _fake_label())
+    out = bl.run_batch(CFG, mini_db, failed_path=tmp_path / "f.jsonl", qids=[4])
+    assert out["qids_requested"] == 1 and out["qids_selected"] == 0
+    assert "--relabel" in out["qids_note"]
+
+
+def test_facts_sync_aligns_label_facts_to_questions(mini_db):
+    """T108：只改一列的合并会让 facts 落后于 questions，而 extract 会按 facts 把旧值重挂回来。"""
+    mini_db.execute("UPDATE questions SET topic='HR与求职', qtype='八股', difficulty=2, "
+                    "tags='[\"HashMap\"]' WHERE qid=4")
+    mini_db.execute("INSERT INTO label_facts (q_norm_hash, topic, qtype, difficulty, tags, "
+                    "normalizer_version, q_norm_sample, source, labeled_at, merged_at) "
+                    "VALUES ('hash4','HR与求职','场景',3,'[]','v1','x','model','now','now')")
+    mini_db.commit()
+    dry = bl.facts_sync(mini_db, [4])
+    assert dry["hashes_changed"] == 1 and dry["diffs"]["qtype"] == 1 and dry["applied"] is False
+    assert mini_db.execute("SELECT qtype FROM label_facts WHERE q_norm_hash='hash4'"
+                           ).fetchone()[0] == "场景"      # dry-run 不写库
+    out = bl.facts_sync(mini_db, [4], apply=True)
+    assert out["applied"] is True
+    row = mini_db.execute("SELECT qtype, difficulty, tags, source FROM label_facts "
+                          "WHERE q_norm_hash='hash4'").fetchone()
+    assert tuple(row) == ("八股", 2, '["HashMap"]', "resync")
+    assert bl.facts_sync(mini_db, [4])["hashes_changed"] == 0      # 幂等
+
+
 def test_pick_targets_includes_source_and_neighbor_context_for_qid_subset(mini_db):
     _add_question(mini_db, 5, "前一道产品题？")
     _add_question(mini_db, 6, "后一道产品题？")

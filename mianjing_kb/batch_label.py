@@ -195,11 +195,13 @@ TODO_PREDICATE = (f"(q.topic IS NULL OR q.topic = '' "
 def pick_targets(conn, limit: int = 0, qids: list[int] | None = None,
                  skip_code: bool = True, stats: dict | None = None,
                  relabel: bool = False) -> list[dict]:
-    """待打标：题级 topic 为空/未分类的题（口径=TODO_PREDICATE，docs/15 §3.5 裁切口径）。
+    """选靶：默认只挑题级 topic 为空/未分类的题（口径=TODO_PREDICATE，见 `docs/15` §3.9）。
 
     优先级：文档级主题弱（空/综合/未分类）的题先打——价值最高（docs/15 §3.5 的
     "先做 4,011 综合级"精神）；文档级主题强的靠后（题级打标是锦上添花）。
     qids 指定时只打这批题（样本集回归用），按 qid 稳定排序。
+    relabel=True 时放开 TODO_PREDICATE，把**已打标**的行也纳入（prompt 改了口径要重跑存量），
+    但必须同时给 qids——无边界整库重刷不该由一句命令行触发。
     skip_code：默认跳过代码行/代码碎片及确定性残缺/错配/多题混杂，防坏样本送进 LLM。
     """
     limit = int(limit)
@@ -624,6 +626,100 @@ def write_failed_csv(failed_path: Path) -> tuple[Path, int]:
     return path, len(agg)
 
 
+def read_qids_file(path) -> tuple[list[int] | None, str | None]:
+    """读 qid 清单（每行一个，逗号/空格分隔均可）。返回 (qids, 错误文案)。"""
+    p = Path(path)
+    if not p.exists():
+        return None, f"qids 文件不存在: {p}"
+    try:
+        qids = [int(x) for x in p.read_text(encoding="utf-8").replace(",", " ").split()]
+    except ValueError:
+        return None, "qids 文件必须是整数 qid，每行一个"
+    if not qids:
+        return None, "qids 文件为空"
+    return qids, None
+
+
+def facts_sync(conn, qids: list[int], apply: bool = False) -> dict:
+    """把 `label_facts` 对齐到 `questions` 现况（T108）。
+
+    为什么需要：merge 是把 staging 整行写进 facts 的，而"只想改一列"的合并（`docs/68` §9.7
+    只取 topic）是把其余列从备份回退到 questions 上的——facts 仍留着另一家模型的值。后果不是
+    "统计偏一点"：`extract.store()` 结尾会按 facts 把 topic/qtype/difficulty/tags 重挂回
+    questions，那份回退会在任何一次重抽时被顶回去。所以要按库内现况把 facts 抹平，
+    回退才是持久的。
+
+    口径：按 `q_norm_hash` 取**最小 qid** 那行的四列（与 T95 的取行口径一致），写回 facts 的
+    同名 hash 行，`source` 记 `resync` 保留"这条不是模型新打的"这一事实。
+    """
+    hashes = [str(r[0]) for r in conn.execute(
+        "SELECT DISTINCT q_norm_hash FROM questions WHERE qid IN (%s) AND q_norm_hash IS NOT NULL"
+        % ",".join(str(int(q)) for q in qids))]
+    cols = ("topic", "qtype", "difficulty", "tags")
+    diffs = {c: 0 for c in cols}
+    changed, missing, sample = [], 0, []
+    for h in hashes:
+        row = conn.execute(
+            "SELECT topic, qtype, difficulty, tags FROM questions "
+            "WHERE q_norm_hash=? ORDER BY qid LIMIT 1", (h,)).fetchone()
+        if row is None:
+            continue
+        fact = conn.execute(
+            "SELECT topic, qtype, difficulty, tags FROM label_facts WHERE q_norm_hash=?",
+            (h,)).fetchone()
+        if fact is None:
+            missing += 1
+            continue
+        hit = [c for i, c in enumerate(cols) if (row[i] if row[i] is not None else None)
+               != (fact[i] if fact[i] is not None else None)]
+        if not hit:
+            continue
+        changed.append(h)
+        for c in hit:
+            diffs[c] += 1
+        if len(sample) < 10:
+            sample.append({"hash": h, "cols": hit})
+    out = {"ok": True, "applied": False, "qids": len(qids), "hashes": len(hashes),
+           "hashes_changed": len(changed), "missing_facts": missing,
+           "diffs": diffs, "sample": sample}
+    if not apply:
+        out["note"] = "dry-run，加 --facts-sync-apply 才写库"
+        return out
+    now = datetime.now().strftime(NOW_FMT)
+    for h in changed:
+        row = conn.execute(
+            "SELECT topic, qtype, difficulty, tags FROM questions "
+            "WHERE q_norm_hash=? ORDER BY qid LIMIT 1", (h,)).fetchone()
+        conn.execute(
+            "UPDATE label_facts SET topic=?, qtype=?, difficulty=?, tags=?, "
+            "source='resync', merged_at=? WHERE q_norm_hash=?",
+            (row[0], row[1], row[2], row[3], now, h))
+    conn.commit()
+    out["applied"] = True
+    return out
+
+
+def _qids_note(requested: int, selected: int, skipped_code: int,
+               skipped_exhausted: int, relabel: bool) -> str | None:
+    """指定了 qids 但没选中全部时，说清楚少的那部分去哪了（静默丢行是本轮踩过的坑）。"""
+    if selected >= requested:
+        return None
+    if selected == 0 and not relabel and not skipped_code and not skipped_exhausted:
+        return ("指定 %d 条，选中 0 条：这批行都已经有 topic 了，默认口径只挑未打标行——"
+                "要重打请加 --relabel" % requested)
+    parts = []
+    if skipped_code:
+        parts.append("代码碎片/残缺 %d 条" % skipped_code)
+    if skipped_exhausted:
+        parts.append("重试次数用尽 %d 条" % skipped_exhausted)
+    rest = requested - selected - skipped_code - skipped_exhausted
+    if rest > 0 and not relabel:
+        parts.append("已有 topic %d 条（要重打请加 --relabel）" % rest)
+    elif rest > 0:
+        parts.append("库中不存在 %d 条" % rest)
+    return "指定 %d 条，选中 %d 条：%s" % (requested, selected, "，".join(parts) or "未定位到原因")
+
+
 def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
               dry_run: bool = False, failed_path: Path | None = None,
               label_fn=None, qids: list[int] | None = None,
@@ -859,7 +955,13 @@ def run_batch(cfg: dict, conn, *, limit: int = 0, budget: float = 10.0,
             "elapsed_sec": round(time.perf_counter() - started, 1),
             "failed_log": str(failed_path) if (failed and not dry_run) else None,
             "failed_csv": str(failed_csv) if failed_csv else None,
-            "failed_qids": failed_qids}
+            "failed_qids": failed_qids,
+            # 指定了 qids 却一条没选中是个静默陷阱：多半是这批行已经打过标、需要 --relabel，
+            # 或者全被代码碎片/重试上限过滤掉了。给一句人话，别让人对着 todo=0 猜。
+            "qids_requested": (len(qids) if qids else None),
+            "qids_selected": (len(targets) if qids else None),
+            "qids_note": (_qids_note(len(qids), len(targets), skipped_code,
+                                     skipped_exhausted, relabel) if qids else None)}
 
 
 def sample_staging(conn, n: int) -> list[dict]:
@@ -2204,6 +2306,11 @@ def main(argv=None) -> int:
                     help="预览 label_facts 里题干已不在 questions 的行（只读）")
     ap.add_argument("--mark-orphan-facts-apply", action="store_true",
                     help="真写：把上述行标 orphaned_at；题干重新出现的行清回 NULL")
+    ap.add_argument("--facts-sync-qids", default="", metavar="PATH",
+                    help="把 label_facts 对齐到 questions 现况（T108：只改一列的合并会被 extract 顶回）；"
+                         "默认 dry-run")
+    ap.add_argument("--facts-sync-apply", action="store_true",
+                    help="配合 --facts-sync-qids：真写 label_facts（source 记 resync）")
     args = ap.parse_args(argv)
     if args.limit < 0:
         ap.error("--limit 必须大于等于 0（0 表示不限制）")
@@ -2274,6 +2381,16 @@ def main(argv=None) -> int:
                                 dry_run=args.manual_dry_run)
             print(json.dumps(out, ensure_ascii=False, indent=1))
             return 0 if out.get("ok") else 1
+        if args.facts_sync_qids:
+            qids, err = read_qids_file(args.facts_sync_qids)
+            if err:
+                print(json.dumps({"ok": False, "error": err}, ensure_ascii=False, indent=1))
+                return 2
+            if args.facts_sync_apply:
+                db.backup_db(args.db)      # 写事实源前先热备份，与 merge 同口径
+            out = facts_sync(conn, qids, apply=args.facts_sync_apply)
+            print(json.dumps(out, ensure_ascii=False, indent=1))
+            return 0
         if args.offline:
             cfg = {"provider": "offline", "model": "rules-v1", "base": "", "key": "",
                    "concurrency": 4, "timeout": 1, "json_mode": False, "price": (0.0, 0.0),
@@ -2352,20 +2469,9 @@ def main(argv=None) -> int:
             return 0 if out["ok"] else 1
         qids = None
         if args.qids_file:
-            p = Path(args.qids_file)
-            if not p.exists():
-                print(json.dumps({"ok": False, "error": f"qids 文件不存在: {p}"},
-                                 ensure_ascii=False, indent=1))
-                return 2
-            raw = p.read_text(encoding="utf-8")
-            try:
-                qids = [int(x) for x in raw.replace(",", " ").split()]
-            except ValueError:
-                print(json.dumps({"ok": False, "error": "qids 文件必须是整数 qid，每行一个"},
-                                 ensure_ascii=False, indent=1))
-                return 2
-            if not qids:
-                print(json.dumps({"ok": False, "error": "qids 文件为空"},
+            qids, err = read_qids_file(args.qids_file)
+            if err:
+                print(json.dumps({"ok": False, "error": err},
                                  ensure_ascii=False, indent=1))
                 return 2
         try:
@@ -2376,6 +2482,11 @@ def main(argv=None) -> int:
                             batch_size=max(1, args.batch_size),
                             relabel=args.relabel)
         except ConfigError as ex:
+            print(json.dumps({"fatal": str(ex)}, ensure_ascii=False, indent=1))
+            return 2
+        except ValueError as ex:
+            # 选靶口径的拒绝（如 --relabel 没给 --qids-file）要走 CLI 的 JSON 出口，
+            # 不能把 traceback 甩给用户——原实现以 exit 1 + 栈收场，与其余错误不一致。
             print(json.dumps({"fatal": str(ex)}, ensure_ascii=False, indent=1))
             return 2
         print(json.dumps(out, ensure_ascii=False, indent=1))
