@@ -124,8 +124,60 @@ def test_unfilled_row_rejects_whole_batch(gtc, tmp_path):
 
     res = gtc.to_json(sheet, src, tmp_path / "o.json")
     assert res["ok"] is False
-    assert "第 3 行：topic_gold 为空" in res["errors"]   # Excel 行号（表头第 1 行）
+    assert any("第 3 行：topic_gold 为空" in e for e in res["errors"])  # Excel 行号（表头第 1 行）
     assert gtc.to_json(sheet, src, tmp_path / "o.json", allow_partial=True)["filled"] == 1
+
+
+def test_verdict_columns_round_trip_and_blind_hides_current(gtc, tmp_path):
+    """三态列往返；盲标行不输出 current_*（标注时不应看到模型预测）。"""
+    todo = _todo(3)
+    todo["items"][2]["blind"] = True
+    todo["items"][2]["current"] = None
+    src = tmp_path / "golden_todo.json"
+    src.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
+    sheet = tmp_path / "golden_todo.csv"
+    gtc.to_csv(src, sheet)
+    rows = list(csv.DictReader(sheet.open(encoding="utf-8-sig")))
+    assert rows[0]["blind"] == "" and rows[2]["blind"] == "1"
+    assert rows[0]["current_topic"] == "JVM"           # 非盲标给参照列
+    assert rows[2]["current_topic"] == "" and rows[2]["current_qtype"] == ""
+
+    rows[0]["topic_verdict"] = "agree"                 # agree 不用填 gold
+    rows[1]["topic_verdict"] = "disagree"
+    rows[1]["topic_gold"] = "Java基础"
+    rows[2]["topic_gold"] = "Redis"                    # 盲标直接填 gold
+    with sheet.open("w", encoding="utf-8-sig", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        w.writerows(rows)
+    res = gtc.to_json(sheet, src, tmp_path / "filled.json")
+    assert res["ok"] and res["filled"] == 3
+    items = json.loads((tmp_path / "filled.json").read_text(encoding="utf-8"))["items"]
+    assert items[0]["topic_verdict"] == "agree" and items[0]["topic_gold"] == ""
+    assert items[1]["topic_verdict"] == "disagree" and items[1]["topic_gold"] == "Java基础"
+    assert items[2]["topic_verdict"] == "" and items[2]["topic_gold"] == "Redis"
+    assert items[2]["blind"] is True
+
+
+def test_blind_agree_and_bad_verdict_rejected(gtc, tmp_path):
+    """盲标行 agree、verdict 取值非法 → 行级报错（回灌前拦住）。"""
+    todo = _todo(2)
+    todo["items"][1]["blind"] = True
+    src = tmp_path / "golden_todo.json"
+    src.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
+    sheet = tmp_path / "golden_todo.csv"
+    gtc.to_csv(src, sheet)
+    rows = list(csv.DictReader(sheet.open(encoding="utf-8-sig")))
+    rows[0]["topic_verdict"] = "yes"                   # 非法取值
+    rows[1]["topic_verdict"] = "agree"                 # 盲标不能 agree
+    with sheet.open("w", encoding="utf-8-sig", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        w.writerows(rows)
+    res = gtc.to_json(sheet, src, tmp_path / "o.json")
+    assert res["ok"] is False
+    assert any("topic_verdict 非法" in e for e in res["errors"])
+    assert any("盲标行不能 agree" in e for e in res["errors"])
 
 
 def test_bad_values_and_foreign_hash_rejected(gtc, tmp_path):

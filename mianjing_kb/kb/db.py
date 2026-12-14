@@ -685,6 +685,57 @@ def _ensure_label_facts_orphaned(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE label_facts ADD COLUMN orphaned_at TEXT")
 
 
+def _ensure_golden_labels_provenance(conn: sqlite3.Connection) -> None:
+    """026：金标的抽样框、标注方式与覆盖留档（`docs/68` §五/§六/§七）。
+
+    三态标注（agree/disagree/skip）把"这条金标是怎么来的"变成了门禁输入：
+    `agree` 是人确认了模型预测，`disagree` 是人改判，盲标是没见过预测直接填——
+    三者的可信度不同，混在一起算一个 `topic_acc` 会系统性偏高。原先表里没有这些列，
+    门禁只能吃一个无从拆解的数字。
+
+    - `sample_source`：抽样框。`staging_sample`（早期从 `labels_staging` 抽）与
+      `questions_export`（从 `questions` 导出）总体不同，合并统计有选择偏差。
+    - `verdict`：`agree` / `disagree` / `gold`（直接填 gold，含盲标与全部历史行）。
+    - `blind`：1=标注时未见模型预测（首轮即盲的随机子集），用于估计锚定偏差。
+    - `updated_at`：覆盖回灌的改动时间；`created_at` 保持**首次**标注时间——
+      原 `INSERT OR REPLACE` 每次重灌都会把 `created_at` 重置成当前时间。
+    - `golden_labels_history`：覆盖前把旧行整行留档，纠错可回溯（`docs/68` §7.1 方案 C）。
+
+    存量行按事实回填：早期 60 条出自 `--golden-sample`（staging 抽样）、人工直接填 gold，
+    不猜 agree/disagree——CSV 通道把 `current_*` 只当参照列，人并没有"确认预测"这个动作。
+    三列都带 NOT NULL DEFAULT，存量行由 SQLite 直接填默认值，不需要额外 UPDATE，
+    也不给"忘记写这三列"的插入留 NULL 口子（`g6b_golden` 不必再兜 NULL）。
+    """
+    for col, decl in (("sample_source", "TEXT NOT NULL DEFAULT 'staging_sample'"),
+                      ("verdict", "TEXT NOT NULL DEFAULT 'gold'"),
+                      ("blind", "INTEGER NOT NULL DEFAULT 0"),
+                      ("updated_at", "TEXT")):
+        if not _column_exists(conn, "golden_labels", col):
+            conn.execute(f"ALTER TABLE golden_labels ADD COLUMN {col} {decl}")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS golden_labels_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            q_norm_hash TEXT NOT NULL,
+            q_text TEXT,
+            topic_gold TEXT,
+            qtype_gold TEXT,
+            difficulty_gold INTEGER,
+            annotator TEXT,
+            created_at TEXT,
+            sample_source TEXT,
+            verdict TEXT,
+            blind INTEGER,
+            replaced_at TEXT NOT NULL,
+            replaced_by TEXT,
+            reason TEXT
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_glh_hash "
+                 "ON golden_labels_history(q_norm_hash)")
+
+
 MIGRATIONS = [    ("001_init", _init_schema),
     ("002_parent_dir", _ensure_parent_dir),
     ("003_source_spans", _ensure_source_spans),
@@ -710,6 +761,7 @@ MIGRATIONS = [    ("001_init", _init_schema),
     ("023_question_freq_n_docs", _ensure_question_freq_n_docs),
     ("024_label_facts_orphaned", _ensure_label_facts_orphaned),
     ("025_governed_snapshots", _ensure_governed_snapshots),
+    ("026_golden_labels_provenance", _ensure_golden_labels_provenance),
 ]
 
 

@@ -32,11 +32,12 @@ def test_golden_export_stratifies_and_skips_existing(tmp_path):
     conn = kbdb.connect(tmp_path / "kb.sqlite")
     _seed(conn)
     out = tmp_path / "golden_todo.json"
-    r = bl.golden_export(conn, 3, out=out)
+    r = bl.golden_export(conn, 3, out=out, blind_ratio=0)   # 本例只验分层，盲标另有用例
     assert r["sampled"] == 3 and r["strata"] == 2      # 数据库那条已在金标里，整层被跳过
     items = json.loads(out.read_text(encoding="utf-8"))["items"]
     assert all(it["topic_gold"] == "" for it in items)
     assert "h3" not in {it["q_norm_hash"] for it in items}      # 已在金标里的跳过
+    assert r["blind"] == 0 and not any(it["blind"] for it in items)
     assert {it["current"]["topic"] for it in items} == {"Java基础", "HR与求职"}
     assert "h5" not in {it["q_norm_hash"] for it in items}      # 没 topic 的行不进金标
     conn.close()

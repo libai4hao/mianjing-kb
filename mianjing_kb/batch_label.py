@@ -984,7 +984,12 @@ def golden_sample(conn, n: int) -> dict:
         "SELECT s.qid, s.q_norm_hash, s.topic, s.qtype, s.difficulty, s.tags, "
         "       q.q_text, q.a_text "
         "FROM labels_staging s JOIN questions q ON q.qid=s.qid "
-        "WHERE s.q_norm_hash IS NOT NULL AND s.q_norm_hash != ''").fetchall()
+        "WHERE s.q_norm_hash IS NOT NULL AND s.q_norm_hash != '' "
+        # 没打过 topic 的行进了金标也评不了（g6b 比的是 topic）；已在金标的行不重抽——
+        # golden_load 默认拒绝覆盖，重抽到旧题只会让整批回灌被拒（docs/68 §6.6）。
+        "  AND s.topic IS NOT NULL AND s.topic != '' "
+        "  AND NOT EXISTS (SELECT 1 FROM golden_labels g "
+        "                  WHERE g.q_norm_hash = s.q_norm_hash)").fetchall()
     strata: dict[str, list[dict]] = {}
     for r in rows:
         strata.setdefault(r["topic"] or "", []).append(dict(r))
@@ -1006,8 +1011,11 @@ def golden_sample(conn, n: int) -> dict:
         i += 1
     items = [{"qid": it["qid"], "q_norm_hash": it["q_norm_hash"],
               "q_text": (it["q_text"] or "")[:300], "a_text": (it["a_text"] or "")[:300],
+              "source_dir": "",
+              "blind": False,
               "current": {"topic": it["topic"], "qtype": it["qtype"],
                           "difficulty": it["difficulty"], "tags": it["tags"]},
+              "topic_verdict": "", "qtype_verdict": "", "difficulty_verdict": "",
               "topic_gold": "", "qtype_gold": "", "difficulty_gold": None}
              for it in picked]
     path = Path(config.BUILD_DIR) / "golden_todo.json"
@@ -1022,18 +1030,62 @@ def golden_sample(conn, n: int) -> dict:
         except Exception:  # noqa: BLE001 —— 损坏文件不挡重抽
             pass
     path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write_text(path, json.dumps({"sampled": len(items), "items": items},
+    _atomic_write_text(path, json.dumps({"sampled": len(items),
+                                         "source": "staging_sample",
+                                         "weighted": False, "blind_ratio": 0.0,
+                                         "blind": 0, "items": items},
                                         ensure_ascii=False, indent=1))
     return {"sampled": len(items), "strata": len(strata), "path": str(path), "items": items}
 
 
-def golden_export(conn, n: int, out=None, seed: int = 42) -> dict:
-    """批次二 G2 补口：从 questions 按 (topic, qtype) 分层轮转抽 N 条 → golden_todo 清单。
+def _allocate_weighted(counts: dict[str, int], n: int, floor: int = 2) -> dict[str, int]:
+    """保底 + 按题量比例分配各主题配额（`docs/68` §1.3）。
+
+    每个主题先保底 `floor` 条（不足 `floor` 条的主题给全部），余量按题量比例用最大余数法
+    分给还有余量的主题。`n` 比保底总和还小时**放弃保底**直接按比例给——否则小样本会被
+    保底吃光，长尾主题一条都轮不到。返回的配额不会超过各主题实际可抽条数。
+    """
+    total = sum(counts.values())
+    if n >= total:
+        return dict(counts)
+    quota = {t: min(floor, c) for t, c in counts.items()}
+    left = n - sum(quota.values())
+    if left < 0:
+        quota = {t: 0 for t in counts}
+        left = n
+    while left > 0:
+        spare = {t: counts[t] - quota[t] for t in counts}
+        pool = sum(spare.values())
+        if pool <= 0:
+            break
+        given = {t: min(spare[t], int(left * s / pool))
+                 for t, s in spare.items() if s > 0}
+        if sum(given.values()) == 0:        # 比例份额都 <1：按剩余容量降序逐条补
+            order = sorted((t for t in spare if spare[t] > 0),
+                           key=lambda k: (-spare[k], k))
+            given = {t: 1 for t in order[:left]}
+        for t, v in given.items():
+            quota[t] += v
+        left -= sum(given.values())
+    return quota
+
+
+def golden_export(conn, n: int, out=None, seed: int = 42, weighted: bool = True,
+                  blind_ratio: float = 0.2) -> dict:
+    """批次二 G2 补口：从 questions 抽 N 条已打标题 → golden_todo 清单。
 
     与 `golden_sample` 的区别：那个从 `labels_staging` 抽，而 staging 在 `--merge` 之后
     就被清空——打标已经合并进库时它抽不出东西。这里直接读 `questions` 的当前标签，
     所以扩金标不受 staging 状态影响。已进 `golden_labels` 的题干（按 `q_norm_hash`）
     跳过，避免重复标注；`source_dir` 记 md_rel 首层目录，便于按来源分布核对。
+
+    `weighted=True`（默认）：每主题保底 2 条 + 余量按题量比例——旧的均等轮转把 137 层
+    摊成每层 3.6 条，大主题反而没有统计效力（`docs/68` §1.2/§1.3）。`weighted=False`
+    保留旧行为，历史清单可复现。
+
+    `blind_ratio`：随机抽这一比例的条目标成盲标（`blind: true` 且**不写 `current`**），
+    标注时人看不到模型预测。三态标注的 `agree` 是"确认预测"，没有盲标子集就量不出
+    锚定偏差——`g6b_golden` 用盲标子集的一致率校正 `topic_acc`（`docs/68` §6.3⑤）。
     """
     rows = conn.execute(
         "SELECT q.qid, q.q_norm_hash, q.topic, q.qtype, q.difficulty, q.tags, "
@@ -1043,39 +1095,71 @@ def golden_export(conn, n: int, out=None, seed: int = 42) -> dict:
         "  AND q.topic IS NOT NULL AND q.topic != '' "   # 没打过 topic 的行进了金标也评不了
         "  AND NOT EXISTS (SELECT 1 FROM golden_labels g WHERE g.q_norm_hash = q.q_norm_hash)"
     ).fetchall()
-    strata: dict[tuple, list[dict]] = {}
+    by_topic: dict[str, dict[str, list[dict]]] = {}
     for r in rows:
         d = dict(r)
         rel = d.pop("md_rel", "") or ""
         d["source_dir"] = rel.split("/")[0] if rel else ""
-        strata.setdefault((d["topic"] or "", d["qtype"] or ""), []).append(d)
+        by_topic.setdefault(d["topic"] or "", {}).setdefault(d["qtype"] or "", []).append(d)
     rng = random.Random(seed)
-    keys = list(strata)
-    rng.shuffle(keys)
-    for k in keys:
-        rng.shuffle(strata[k])
+    for t in sorted(by_topic):
+        for k in sorted(by_topic[t]):
+            rng.shuffle(by_topic[t][k])
     # 同一道题（同 q_norm_hash）常出现在多篇 md 里，抽样按行抽会重复出条目；
     # 而 golden_load 与 CSV 通道都按 hash 判重、重复即整批拒绝——这里先按 hash 去重，
-    # 保证"抽 500 条"就是 500 道不同的题（每篇各抽到的那几个副本只保留最早一行）。
+    # 保证"抽 N 条"就是 N 道不同的题（每篇各抽到的那几个副本只保留最早一行）。
     picked: list[dict] = []
     seen: set[str] = set()
-    i = 0
-    while len(picked) < n and any(strata[k] for k in keys):
-        k = keys[i % len(keys)]
-        if strata[k]:
-            cand = strata[k].pop()
-            h = cand["q_norm_hash"]
-            if h not in seen:
-                seen.add(h)
-                picked.append(cand)
-        i += 1
-    items = [{"qid": it["qid"], "q_norm_hash": it["q_norm_hash"],
-              "q_text": (it["q_text"] or "")[:300], "a_text": (it["a_text"] or "")[:300],
-              "source_dir": it["source_dir"],
-              "current": {"topic": it["topic"], "qtype": it["qtype"],
-                          "difficulty": it["difficulty"], "tags": it["tags"]},
-              "topic_gold": "", "qtype_gold": "", "difficulty_gold": None}
-             for it in picked]
+    if weighted:
+        # 配额按"去重后题数"算：同一题的多份拷贝会把大主题的份额虚高。
+        uniq = {t: {d["q_norm_hash"] for ks in strata.values() for d in ks}
+                for t, strata in by_topic.items()}
+        quota = _allocate_weighted({t: len(s) for t, s in uniq.items()}, n)
+        for t in sorted(quota):
+            need = quota[t]
+            strata = by_topic[t]
+            keys = sorted(strata)
+            i = 0
+            while need > 0 and any(strata[k] for k in keys):
+                k = keys[i % len(keys)]
+                if strata[k]:
+                    cand = strata[k].pop()
+                    h = cand["q_norm_hash"]
+                    if h not in seen:
+                        seen.add(h)
+                        picked.append(cand)
+                        need -= 1
+                i += 1
+    else:
+        flat = {(t, k): v for t, ks in by_topic.items() for k, v in ks.items()}
+        keys = list(flat)
+        rng.shuffle(keys)
+        i = 0
+        while len(picked) < n and any(flat[k] for k in keys):
+            k = keys[i % len(keys)]
+            if flat[k]:
+                cand = flat[k].pop()
+                h = cand["q_norm_hash"]
+                if h not in seen:
+                    seen.add(h)
+                    picked.append(cand)
+            i += 1
+    blind_n = int(round(len(picked) * max(0.0, min(1.0, blind_ratio))))
+    blind_idx = set(rng.sample(range(len(picked)), blind_n)) if blind_n else set()
+    items = []
+    for i, it in enumerate(picked):
+        blind = i in blind_idx
+        items.append({
+            "qid": it["qid"], "q_norm_hash": it["q_norm_hash"],
+            "q_text": (it["q_text"] or "")[:300], "a_text": (it["a_text"] or "")[:300],
+            "source_dir": it["source_dir"],
+            "blind": blind,
+            # 盲标行不写 current：标注时不能看到模型预测。预测在回灌时按 hash 从库里取——
+            # 清单里的快照会漂移（实测旧 500 条清单有 10 条 current.topic 已与库不一致）。
+            "current": None if blind else {"topic": it["topic"], "qtype": it["qtype"],
+                                           "difficulty": it["difficulty"], "tags": it["tags"]},
+            "topic_verdict": "", "qtype_verdict": "", "difficulty_verdict": "",
+            "topic_gold": "", "qtype_gold": "", "difficulty_gold": None})
     path = (Path(out) if out else Path(config.BUILD_DIR) / "golden_todo.json")
     if path.exists():            # 与 golden_sample 同一条守卫：已有未回灌清单不覆盖
         try:
@@ -1090,17 +1174,47 @@ def golden_export(conn, n: int, out=None, seed: int = 42) -> dict:
     dirs: dict[str, int] = {}
     for it in items:
         dirs[it["source_dir"]] = dirs.get(it["source_dir"], 0) + 1
-    _atomic_write_text(path, json.dumps({"sampled": len(items), "items": items},
-                                        ensure_ascii=False, indent=1))
-    return {"sampled": len(items), "strata": len(strata), "path": str(path),
-            "source_dirs": dirs, "items": items}
+    _atomic_write_text(path, json.dumps(
+        {"sampled": len(items), "source": "questions_export", "weighted": weighted,
+         "seed": seed, "blind_ratio": blind_ratio, "blind": len(blind_idx),
+         "items": items}, ensure_ascii=False, indent=1))
+    return {"sampled": len(items),
+            "strata": sum(len(ks) for ks in by_topic.values()),
+            "topics": len(by_topic), "path": str(path), "source_dirs": dirs,
+            "weighted": weighted, "blind": len(blind_idx), "items": items}
 
 
-def golden_load(conn, path, annotator: str = "human") -> dict:
+GOLDEN_VERDICTS = ("agree", "disagree", "skip")
+GOLDEN_SAMPLE_SOURCES = ("staging_sample", "questions_export")
+GOLDEN_SKIP_MAX_RATIO = 0.10      # skip 超过这个比例整批拒绝——跳过难题会抬高准确率
+
+
+def _verdict_field(it: dict, key: str, i: int, errs: list[str]) -> str:
+    """读 `*_verdict`：`None`/空串按"未填"处理（走旧的必填 gold 口径），非字符串报错。"""
+    v = it.get(key)
+    if v is None:
+        return ""
+    if not isinstance(v, str):
+        errs.append(f"items[{i}]: {key} 必须是字符串或留空")
+        return ""
+    return v.strip()
+
+
+def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
+                reason: str = "") -> dict:
     """批次二 G2：读回填好的 golden_todo.json → golden_labels（非法整批拒绝）。
 
-    校验：q_norm_hash/topic_gold 非空、qtype_gold ∈ QTYPES 或空、
-    difficulty_gold ∈ 1-5 或空；任何非法项整批拒绝（全部通过才写入）。
+    三态标注（`docs/68` §1.3）：
+    - `agree` → `topic_gold` 取**库内当前** topic（不是清单快照——实测旧清单有 10 条
+      `current.topic` 已与库不一致，拿快照写金标等于把过期标签固化成权威）；
+    - `disagree` → 必须给 `topic_gold`，落在封闭词表内，且与当前预测不同；
+    - `skip` → 不入库、不进准确率分母；全批 skip 比例 >10% 整批拒绝。
+    盲标行（`blind: true`）不能 `agree`，只能直接填 gold——标注时不该看到预测。
+    没有 `*_verdict` 字段的旧清单走原口径（`topic_gold` 必填），历史清单照常可回灌。
+
+    覆盖口径（`docs/68` §7.1 方案 C）：默认**拒绝覆盖**已存在的 hash。`overwrite=True`
+    才放行，且 `agree` 永远不允许覆盖（它不是人的判断）、必须给 `reason`、旧行整行进
+    `golden_labels_history`、`created_at` 保持首次值、改动时间进 `updated_at`。
     回灌成功后把清单文件改名 golden_todo.loaded-<ts>.json 留档（评审 Important#4）
     ——此后 --golden-sample 可自由重抽，不会撞覆盖守卫。
     """
@@ -1116,67 +1230,172 @@ def golden_load(conn, path, annotator: str = "human") -> dict:
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
         return {"ok": False, "errors": ["顶层必须是含 items 数组的 JSON 对象"],
                 "note": "清单格式见 --golden-sample 输出"}
+    source = data.get("source") or "staging_sample"
+    if source not in GOLDEN_SAMPLE_SOURCES:
+        return {"ok": False, "errors": [f"source 非法 {source!r}"
+                                        f"（允许 {'/'.join(GOLDEN_SAMPLE_SOURCES)}）"],
+                "note": "抽样框必须可追溯——合并统计要按它分层"}
     items = data["items"]
     errs: list[str] = []
     seen_hashes: dict[str, int] = {}
+    rows: list[dict] = []
+    counts = {"agree": 0, "disagree": 0, "gold": 0, "skip": 0}
     for i, it in enumerate(items):
         if not isinstance(it, dict):
             errs.append(f"items[{i}]: 必须是 JSON 对象")
             continue
         h = it.get("q_norm_hash")
-        tg = it.get("topic_gold")
         if not isinstance(h, str) or not h.strip():
             errs.append(f"items[{i}]: q_norm_hash 为空或非字符串")
-            h = None
-        if not isinstance(tg, str) or not tg.strip():
-            errs.append(f"items[{i}]: topic_gold 为空或非字符串")
+            continue
+        hk = h.strip()
+        if hk in seen_hashes:
+            # 候选 #38：同 hash 重复项静默 last-write-wins 会悄悄改写金标权威
+            errs.append(f"items[{i}]: q_norm_hash 重复（items[{seen_hashes[hk]}] 已出现）")
+            continue
+        seen_hashes[hk] = i
+        # 候选 #38：q_norm_hash 必须对应当前 questions 的真实题干身份，
+        # 陈旧/伪造 hash 不得替换既有金标（golden_labels 是 G6b 的判定权威）。
+        cur = conn.execute(
+            "SELECT topic, qtype, difficulty FROM questions WHERE q_norm_hash=? LIMIT 1",
+            (hk,)).fetchone()
+        if cur is None:
+            errs.append(f"items[{i}]: q_norm_hash={hk} 在当前 questions 中不存在"
+                        "（陈旧清单/身份不符）")
+            continue
+        cur_topic, cur_qtype, cur_diff = (cur[0] or ""), (cur[1] or ""), cur[2]
+        blind = bool(it.get("blind"))
+        tv = _verdict_field(it, "topic_verdict", i, errs)
+        qv = _verdict_field(it, "qtype_verdict", i, errs)
+        dv = _verdict_field(it, "difficulty_verdict", i, errs)
+        for name, v in (("topic_verdict", tv), ("qtype_verdict", qv),
+                        ("difficulty_verdict", dv)):
+            if v and v not in GOLDEN_VERDICTS:
+                errs.append(f"items[{i}]: {name} 非法 {v!r}"
+                            f"（允许 {'/'.join(GOLDEN_VERDICTS)}）")
+        if tv == "skip":
+            counts["skip"] += 1
+            continue                     # 不入库、不进分母（比例上限在循环后统一判）
+        if blind and ("agree" in (tv, qv, dv)):
+            errs.append(f"items[{i}]: 盲标行不能 agree（标注时不应看到预测）")
+            continue
+        # ---- topic ----
+        if tv == "agree":
+            if not cur_topic:
+                errs.append(f"items[{i}]: verdict=agree 但库内该题没有 topic——无法确认")
+                continue
+            tg = cur_topic
+            verdict = "agree"
         else:
-            # 评审 T70：topic_gold 是 G6b 的判定权威——写成 `java基础` / `Java 基础` / 带尾空格的
-            # 变体时，review_targets 按字面比较会让整批判错并阻断 merge，而判定权威正是那份写错的
-            # 金标，人工无从发现。必须落在封闭词表内（先过别名归一）；词表不可用则 fail-closed。
-            vocab = topic_vocab()
-            if not vocab:
-                errs.append("封闭词表不可用（topic_rules.yaml 缺失/损坏）：金标回灌 fail-closed")
-            elif topic_aliases().get(tg.strip(), tg.strip()) not in vocab:
-                errs.append(f"items[{i}]: topic_gold 非法 {tg!r}（不在封闭词表内）")
-        qg = it.get("qtype_gold")
-        qg = qg.strip() if isinstance(qg, str) else ("" if qg is None else None)
-        if qg is None:
-            errs.append(f"items[{i}]: qtype_gold 必须是字符串或空")
-        elif qg and qg not in QTYPES:
-            errs.append(f"items[{i}]: qtype_gold 非法 {qg!r}（允许 {','.join(QTYPES)}）")
-        dg = it.get("difficulty_gold")
-        if dg is not None and (isinstance(dg, bool) or not isinstance(dg, int)
-                               or dg not in (1, 2, 3, 4, 5)):
-            errs.append(f"items[{i}]: difficulty_gold 非法 {dg!r}（允许 1-5 整数）")
-        if h:
-            hk = h.strip()
-            if hk in seen_hashes:
-                # 候选 #38：同 hash 重复项静默 last-write-wins 会悄悄改写金标权威
-                errs.append(f"items[{i}]: q_norm_hash 重复（items[{seen_hashes[hk]}] 已出现）")
-            else:
-                seen_hashes[hk] = i
-            # 候选 #38：q_norm_hash 必须对应当前 questions 的真实题干身份，
-            # 陈旧/伪造 hash 不得替换既有金标（golden_labels 是 G6b 的判定权威）。
-            row = conn.execute("SELECT 1 FROM questions WHERE q_norm_hash=? LIMIT 1",
-                               (hk,)).fetchone()
-            if row is None:
-                errs.append(f"items[{i}]: q_norm_hash={hk} 在当前 questions 中不存在"
-                            "（陈旧清单/身份不符）")
+            tg_raw = it.get("topic_gold")
+            if not isinstance(tg_raw, str) or not tg_raw.strip():
+                errs.append(f"items[{i}]: topic_gold 为空或非字符串"
+                            f"（verdict={tv or '未填'}）")
+                continue
+            tg = tg_raw.strip()
+            if tv == "disagree" and tg == cur_topic:
+                errs.append(f"items[{i}]: verdict=disagree 但 topic_gold 与当前预测相同")
+                continue
+            verdict = "disagree" if tv == "disagree" else "gold"
+        # 评审 T70：topic_gold 是 G6b 的判定权威——写成 `java基础` / `Java 基础` / 带尾空格的
+        # 变体时，review_targets 按字面比较会让整批判错并阻断 merge，而判定权威正是那份写错的
+        # 金标，人工无从发现。必须落在封闭词表内（先过别名归一）；词表不可用则 fail-closed。
+        vocab = topic_vocab()
+        if not vocab:
+            errs.append("封闭词表不可用（topic_rules.yaml 缺失/损坏）：金标回灌 fail-closed")
+            continue
+        if topic_aliases().get(tg, tg) not in vocab:
+            errs.append(f"items[{i}]: topic_gold 非法 {tg!r}（不在封闭词表内）")
+            continue
+        # ---- qtype ----
+        if qv == "skip":
+            qg = None
+        elif qv == "agree":
+            qg = cur_qtype or None
+        else:
+            qg_raw = it.get("qtype_gold")
+            qg = qg_raw.strip() if isinstance(qg_raw, str) else ("" if qg_raw is None else None)
+            if qg is None:
+                errs.append(f"items[{i}]: qtype_gold 必须是字符串或空")
+                continue
+            if qg and qg not in QTYPES:
+                errs.append(f"items[{i}]: qtype_gold 非法 {qg!r}（允许 {','.join(QTYPES)}）")
+                continue
+            if qv == "disagree" and (qg or None) == (cur_qtype or None):
+                errs.append(f"items[{i}]: qtype_verdict=disagree 但与当前预测相同")
+                continue
+            qg = qg or None
+        # ---- difficulty ----
+        if dv == "skip":
+            dg = None
+        elif dv == "agree":
+            dg = cur_diff
+        else:
+            dg = it.get("difficulty_gold")
+            if dg is not None and (isinstance(dg, bool) or not isinstance(dg, int)
+                                   or dg not in (1, 2, 3, 4, 5)):
+                errs.append(f"items[{i}]: difficulty_gold 非法 {dg!r}（允许 1-5 整数）")
+                continue
+            if dv == "disagree" and dg == cur_diff:
+                errs.append(f"items[{i}]: difficulty_verdict=disagree 但与当前预测相同")
+                continue
+        rows.append({"q_norm_hash": hk, "q_text": (it.get("q_text") or "")[:300],
+                     "topic_gold": tg, "qtype_gold": qg, "difficulty_gold": dg,
+                     "verdict": verdict, "blind": 1 if blind else 0})
+        counts[verdict] += 1
     if errs:
         return {"ok": False, "errors": errs[:10], "rejected": len(errs),
                 "note": "非法项整批拒绝（全部通过才写入）——修正后重跑"}
+    skip_allowed = max(1, int(len(items) * GOLDEN_SKIP_MAX_RATIO))
+    if items and counts["skip"] > skip_allowed:
+        return {"ok": False, "errors": [
+                    f"skip {counts['skip']}/{len(items)} 条超过上限 {skip_allowed} 条"
+                    f"（{GOLDEN_SKIP_MAX_RATIO:.0%}）——跳过拿不准的题会抬高准确率"],
+                "rejected": counts["skip"],
+                "note": "把拿不准的题标成 disagree（给出你的判断）或补标后重跑"}
     now = datetime.now().strftime(NOW_FMT)
-    # 评审 T70（部分落地）：保留 INSERT OR REPLACE——既有用例 test_golden_load_validates_and_inserts
-    # 钉住"重复载入 REPLACE 幂等"，改成"已存在则跳过"会与该口径冲突；"不覆盖既有金标/留历史"
-    # 需另拍板（历史表要新迁移）。本轮只落 topic_gold 封闭词表校验。
-    conn.executemany(
-        "INSERT OR REPLACE INTO golden_labels "
-        "(q_norm_hash, q_text, topic_gold, qtype_gold, difficulty_gold, annotator, created_at) "
-        "VALUES (?,?,?,?,?,?,?)",
-        [[it["q_norm_hash"].strip(), (it.get("q_text") or "")[:300],
-          it["topic_gold"].strip(), (it.get("qtype_gold") or "").strip() or None,
-          it.get("difficulty_gold"), annotator, now] for it in items])
+    # 覆盖口径 C（docs/68 §7.1）：默认拒绝；放行时旧行留档、created_at 保持首次值。
+    conflicts = []
+    for r in rows:
+        old = conn.execute(
+            "SELECT q_norm_hash, q_text, topic_gold, qtype_gold, difficulty_gold, "
+            "       annotator, created_at, sample_source, verdict, blind "
+            "FROM golden_labels WHERE q_norm_hash=?", (r["q_norm_hash"],)).fetchone()
+        if old is not None:
+            conflicts.append((r, old))
+    if conflicts and not overwrite:
+        return {"ok": False, "rejected": len(conflicts),
+                "errors": [f"{len(conflicts)} 条 hash 已在 golden_labels 中"
+                           f"（例：{conflicts[0][0]['q_norm_hash'][:12]}）"],
+                "note": "默认不覆盖既有金标——确认要改判就加 --golden-overwrite 并给 "
+                        "--golden-reason；agree 不能覆盖（它不是人的判断）"}
+    if conflicts and not reason.strip():
+        return {"ok": False, "rejected": len(conflicts),
+                "errors": ["覆盖既有金标必须给 --golden-reason（写清为什么改）"],
+                "note": "覆盖会改写判定权威，必须留痕"}
+    if conflicts and any(r["verdict"] == "agree" for r, _ in conflicts):
+        return {"ok": False, "rejected": len(conflicts),
+                "errors": ["agree 不能覆盖既有金标——它只是确认预测，不是人的改判"],
+                "note": "要改判就填 topic_gold 并标 disagree"}
+    for r, old in conflicts:
+        conn.execute(
+            "INSERT INTO golden_labels_history "
+            "(q_norm_hash, q_text, topic_gold, qtype_gold, difficulty_gold, annotator, "
+            " created_at, sample_source, verdict, blind, replaced_at, replaced_by, reason) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (old[0], old[1], old[2], old[3], old[4], old[5], old[6], old[7], old[8],
+             old[9], now, annotator, reason))
+    for r in rows:
+        old_created = next((o[6] for rr, o in conflicts
+                            if rr["q_norm_hash"] == r["q_norm_hash"]), None)
+        conn.execute(
+            "INSERT OR REPLACE INTO golden_labels "
+            "(q_norm_hash, q_text, topic_gold, qtype_gold, difficulty_gold, annotator, "
+            " created_at, sample_source, verdict, blind, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (r["q_norm_hash"], r["q_text"], r["topic_gold"], r["qtype_gold"],
+             r["difficulty_gold"], annotator, old_created or now, source,
+             r["verdict"], r["blind"], now if old_created else None))
     conn.commit()
     total = conn.execute("SELECT COUNT(*) FROM golden_labels").fetchone()[0]
     archived = None
@@ -1185,7 +1404,11 @@ def golden_load(conn, path, annotator: str = "human") -> dict:
         p.rename(archived)
     except OSError:
         archived = None          # 留档失败不影响回灌结果
-    return {"ok": True, "loaded": len(items), "total": total,
+    return {"ok": True, "loaded": len(rows), "total": total,
+            "skipped": counts["skip"], "agree": counts["agree"],
+            "disagree": counts["disagree"], "gold": counts["gold"],
+            "blind": sum(r["blind"] for r in rows),
+            "overwritten": len(conflicts),
             "archived_to": str(archived) if archived else None}
 
 
@@ -1831,12 +2054,23 @@ def main(argv=None) -> int:
     ap.add_argument("--golden-sample", type=int, default=0,
                     help="从 staging 按 topic 分层抽 N 条 → build/golden_todo.json（人工填 gold）")
     ap.add_argument("--golden-export", type=int, default=0,
-                    help="从 questions 按 topic×qtype 分层抽 N 条已打标题 → golden_todo.json"
+                    help="从 questions 抽 N 条已打标题 → golden_todo.json"
                          "（打标已 merge、staging 已清空时扩金标用）")
     ap.add_argument("--golden-out", default="",
                     help="--golden-export 的清单输出路径（默认 build/golden_todo.json）")
+    ap.add_argument("--no-weighted", dest="weighted", action="store_false",
+                    help="--golden-export 回到旧的 (topic,qtype) 均等轮转（历史清单可复现）；"
+                         "默认每主题保底 2 条 + 余量按题量比例")
+    ap.add_argument("--blind-ratio", type=float, default=0.2,
+                    help="--golden-export 抽作盲标的比例（默认 0.2；盲标行不写 current，"
+                         "标注时看不到模型预测，用于校正 agree 通道的锚定偏差）")
     ap.add_argument("--golden-load", default="",
                     help="回灌填好的 golden_todo.json → golden_labels（非法项整批拒绝）")
+    ap.add_argument("--golden-overwrite", action="store_true",
+                    help="--golden-load 允许覆盖已存在的金标（必须同时给 --golden-reason；"
+                         "agree 不能覆盖，旧行留档到 golden_labels_history）")
+    ap.add_argument("--golden-reason", default="",
+                    help="--golden-overwrite 的改判理由（写进 golden_labels_history）")
     ap.add_argument("--annotator", default="human", help="金标标注人（--golden-load 用）")
     ap.add_argument("--eval", action="store_true",
                     help="金标抽检评估（G6b 准确率/混淆矩阵）→ build/label_eval.json")
@@ -1974,12 +2208,14 @@ def main(argv=None) -> int:
             print(json.dumps(out, ensure_ascii=False, indent=1))
             return 0 if out.get("ok", True) else 1
         if args.golden_export:
-            out = golden_export(conn, args.golden_export, out=args.golden_out or None)
+            out = golden_export(conn, args.golden_export, out=args.golden_out or None,
+                                weighted=args.weighted, blind_ratio=args.blind_ratio)
             out.pop("items", None)           # 清单在文件里，控制台只报摘要
             print(json.dumps(out, ensure_ascii=False, indent=1))
             return 0 if out.get("ok", True) else 1
         if args.golden_load:
-            out = golden_load(conn, Path(args.golden_load), annotator=args.annotator)
+            out = golden_load(conn, Path(args.golden_load), annotator=args.annotator,
+                              overwrite=args.golden_overwrite, reason=args.golden_reason)
             print(json.dumps(out, ensure_ascii=False, indent=1))
             return 0 if out["ok"] else 1
         if args.eval:

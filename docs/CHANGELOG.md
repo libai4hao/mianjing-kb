@@ -6,6 +6,34 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-14（T20 金标口径落地：总数 180 + 三态 + 覆盖口径 C）
+
+- **迁移 `026_golden_labels_provenance`**：`golden_labels` 增 `sample_source`（存量回填 `staging_sample`）/
+  `verdict`（回填 `gold`）/ `blind`（回填 0）/ `updated_at`（可空），新建 `golden_labels_history` + `idx_glh_hash`。
+  `meta/schema/008_golden_labels.sql` 不动，由 `db.MIGRATIONS` 管理。**本轮只在临时库验证，未应用到生产库**。
+- **`golden_export` 加权抽样 + 盲标**：默认每主题保底 2 条 + 余量按去重题量比例分配、主题内按 qtype 轮转
+  （`_allocate_weighted`）；`--no-weighted` 保留旧的 `(topic,qtype)` 均等轮转，历史清单可复现。
+  `--blind-ratio`（默认 0.2）用 seeded RNG 标盲，盲标行 `current=null`（标注时不能看到模型预测）。
+- **`golden_load` 三态 + 覆盖口径 C**：`topic/qtype/difficulty_verdict` 取 `agree`/`disagree`/`skip`；
+  `agree` 取**库内当前** topic（不是清单快照，实测旧清单有 10 条已漂移）、`disagree` 必须给封闭词表内
+  且与当前预测不同的 gold、`skip` 不入库不进分母且全批超 `max(1, 10%)` 整批拒绝；盲标行禁止 `agree`。
+  覆盖改为**默认拒绝**（原 `INSERT OR REPLACE` 会让 `agree` 通道自动改写人工金标）：`--golden-overwrite`
+  必须配 `--golden-reason`，冲突行含 `agree` 一律拒绝，旧行整行进 `golden_labels_history`，
+  `created_at` 保持首次值、改动时间进 `updated_at`。无 verdict 的旧清单仍走"gold 必填"原口径。
+- **`g6b_golden` 判定源与双口径**：判定源从"staging 有交集就用 staging"改为 `staging ∪ questions`
+  （按 hash 去重、同 hash 优先 staging；questions 侧只纳入 `topic` 非空行）——旧口径下批次里**碰巧命中 1 条
+  金标题**就会让 n 从全量塌到个位数 → WARN → 门禁静默失效。detail 增 `n_staging`/`n_questions`/`n_by_source`、
+  `topic_acc_upper95`、`provisional`、`weak_topics_strict`@8（仅参考）、`weak_topics_detail`（`n`/`acc_exact`/
+  `acc_family`）、`weak_min_n={"base":5,"strict":8}` 与盲标锚定偏差校正（`missed=max(0,a_nb−p_blind)×n_verdict`）。
+  **`G6B_MIN_N=50` 与 `topic_acc<0.8 → FAIL` 均未放宽；门禁不因校正新增 FAIL。**
+- **`scripts/golden_todo_csv.py`**：`CSV_FIELDS` 增 `blind` + verdict 三列；盲标行不输出 `current_*`；
+  `to_json` 回合 verdict、放行 agree/skip 的空 gold、盲标 `agree` 行级报错——三态方案的真实人工入口。
+- 用例：新增/改写 9 条（覆盖口径 C 全链路、三态、盲标 agree 与 skip 上限、加权+盲标导出、union 判定源、
+  @5/@8 双报与区间、锚定偏差、CSV verdict 往返与盲标隐藏）。全量 `pytest`（忽略 integration）通过、
+  `ruff` 全绿、`doc_audit` 72 份通过、`privacy_scan` 0 命中。
+- 文档：`docs/15`（G6b 行 + §3.8 口径表）、`docs/29` §0.1（金标基线）、`docs/33`（迁移 026 / 表 / 职责）、
+  `docs/62` §4.3（500 条口径作废）、台账 T20、`docs/68` §八（落地记录）。
+
 ## 2026-12-14（T27 收口：疑似漏题按形态分桶）
 
 - `chunk_v2` 输出新增 `missed_spans`（疑似漏题的位置明细）。只加输出字段，**不改切题判据、

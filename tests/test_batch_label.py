@@ -655,7 +655,11 @@ def test_golden_sample_skips_legacy_rows_without_hash(mini_db):
 
 
 def test_golden_load_validates_and_inserts(mini_db, tmp_path):
-    """G2 --golden-load：填好的 todo 回灌 golden_labels；重复载入 REPLACE 幂等。"""
+    """G2 --golden-load：填好的 todo 回灌 golden_labels；默认拒绝覆盖，覆盖要留痕。
+
+    覆盖口径 C（docs/68 §7.1）：默认拒绝已存在的 hash；放行必须给 reason，
+    旧行整行进 golden_labels_history，created_at 保持首次值、改动时间进 updated_at。
+    """
     _stage(mini_db, 1, "JVM")
     todo = {"items": [{"qid": 1, "q_norm_hash": "hash1", "q_text": "什么是 HashMap？",
                        "a_text": "…", "topic_gold": "Java基础", "qtype_gold": "八股",
@@ -664,13 +668,122 @@ def test_golden_load_validates_and_inserts(mini_db, tmp_path):
     p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
     out = bl.golden_load(mini_db, p, annotator="张三")
     assert out["ok"] and out["loaded"] == 1
-    r = mini_db.execute("SELECT topic_gold, qtype_gold, difficulty_gold, annotator "
-                        "FROM golden_labels WHERE q_norm_hash='hash1'").fetchone()
-    assert tuple(r) == ("Java基础", "八股", 3, "张三")
+    r = mini_db.execute("SELECT topic_gold, qtype_gold, difficulty_gold, annotator, "
+                        "sample_source, verdict, blind, created_at FROM golden_labels "
+                        "WHERE q_norm_hash='hash1'").fetchone()
+    assert tuple(r)[:7] == ("Java基础", "八股", 3, "张三", "staging_sample", "gold", 0)
+    first_created = r[7]
     archived = next(tmp_path.glob("golden_todo.loaded-*.json"))   # 载入成功后原文件已归档
-    out2 = bl.golden_load(mini_db, archived)           # 默认 annotator=human（归档副本重灌）
-    assert out2["ok"] and out2["total"] == 1           # REPLACE：不重复累积
-    assert mini_db.execute("SELECT annotator FROM golden_labels").fetchone()[0] == "human"
+    # 默认拒绝覆盖：归档副本重灌不再幂等
+    out2 = bl.golden_load(mini_db, archived)
+    assert not out2["ok"] and "不覆盖" in out2["note"]
+    assert mini_db.execute("SELECT annotator FROM golden_labels").fetchone()[0] == "张三"
+    # 不给理由不放行
+    out3 = bl.golden_load(mini_db, archived, annotator="李四", overwrite=True)
+    assert not out3["ok"] and any("reason" in e for e in out3["errors"])
+    # 给了理由才覆盖：旧行留档、created_at 不动
+    out4 = bl.golden_load(mini_db, archived, annotator="李四", overwrite=True,
+                          reason="复核后改判")
+    assert out4["ok"] and out4["overwritten"] == 1 and out4["total"] == 1
+    row = mini_db.execute("SELECT annotator, created_at, updated_at FROM golden_labels "
+                          "WHERE q_norm_hash='hash1'").fetchone()
+    assert row[0] == "李四" and row[1] == first_created and row[2] is not None
+    hist = mini_db.execute("SELECT q_norm_hash, topic_gold, annotator, reason "
+                           "FROM golden_labels_history").fetchall()
+    assert len(hist) == 1 and tuple(hist[0]) == ("hash1", "Java基础", "张三", "复核后改判")
+
+
+def test_golden_load_three_state(mini_db, tmp_path):
+    """三态标注：agree 取库内当前 topic、disagree 必须与预测不同、skip 不入库。"""
+    for qid, topic in [(1, "JVM"), (2, "MySQL"), (3, "Redis")]:
+        _stage(mini_db, qid, topic)
+        mini_db.execute("UPDATE questions SET topic=? WHERE qid=?", (topic, qid))
+    mini_db.commit()
+    todo = {"source": "questions_export", "items": [
+        {"q_norm_hash": "hash1", "topic_verdict": "agree"},
+        {"q_norm_hash": "hash2", "topic_verdict": "disagree", "topic_gold": "Java基础"},
+        {"q_norm_hash": "hash3", "topic_verdict": "skip"},
+    ]}
+    p = tmp_path / "three.json"
+    p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
+    out = bl.golden_load(mini_db, p)
+    assert out["ok"] and out["loaded"] == 2 and out["skipped"] == 1
+    assert out["agree"] == 1 and out["disagree"] == 1
+    rows = {r[0]: tuple(r[1:]) for r in mini_db.execute(
+        "SELECT q_norm_hash, topic_gold, verdict, sample_source FROM golden_labels")}
+    assert rows["hash1"] == ("JVM", "agree", "questions_export")
+    assert rows["hash2"] == ("Java基础", "disagree", "questions_export")
+    assert "hash3" not in rows
+    # disagree 但 gold 与当前预测相同 → 整批拒绝（"改判"却没改）
+    same = {"items": [{"q_norm_hash": "hash4", "topic_verdict": "disagree",
+                       "topic_gold": "MySQL"}]}
+    mini_db.execute("UPDATE questions SET topic='MySQL' WHERE qid=4")
+    mini_db.commit()
+    p2 = tmp_path / "same.json"
+    p2.write_text(json.dumps(same, ensure_ascii=False), encoding="utf-8")
+    out2 = bl.golden_load(mini_db, p2)
+    assert not out2["ok"] and any("与当前预测相同" in e for e in out2["errors"])
+
+
+def test_golden_load_rejects_blind_agree_and_skip_cap(mini_db, tmp_path):
+    """盲标行不能 agree；skip 超过 10% 整批拒绝（跳过难题会抬高准确率）。"""
+    for qid, topic in [(1, "JVM"), (2, "MySQL"), (3, "Redis")]:
+        _stage(mini_db, qid, topic)
+        mini_db.execute("UPDATE questions SET topic=? WHERE qid=?", (topic, qid))
+    mini_db.commit()
+    blind = {"items": [{"q_norm_hash": "hash1", "blind": True, "topic_verdict": "agree"}]}
+    p = tmp_path / "blind.json"
+    p.write_text(json.dumps(blind, ensure_ascii=False), encoding="utf-8")
+    out = bl.golden_load(mini_db, p)
+    assert not out["ok"] and any("盲标" in e for e in out["errors"])
+    skips = {"items": [{"q_norm_hash": "hash1", "topic_verdict": "skip"},
+                       {"q_norm_hash": "hash2", "topic_verdict": "skip"},
+                       {"q_norm_hash": "hash3", "topic_verdict": "agree"}]}
+    p2 = tmp_path / "skip.json"
+    p2.write_text(json.dumps(skips, ensure_ascii=False), encoding="utf-8")
+    out2 = bl.golden_load(mini_db, p2)
+    assert not out2["ok"] and any("skip" in e for e in out2["errors"])
+    assert mini_db.execute("SELECT COUNT(*) FROM golden_labels").fetchone()[0] == 0
+    # 盲标行直接填 gold 可以入库，且 blind=1
+    ok = {"source": "questions_export",
+          "items": [{"q_norm_hash": "hash1", "blind": True, "topic_gold": "JVM"}]}
+    p3 = tmp_path / "blind-ok.json"
+    p3.write_text(json.dumps(ok, ensure_ascii=False), encoding="utf-8")
+    out3 = bl.golden_load(mini_db, p3)
+    assert out3["ok"] and out3["blind"] == 1
+    assert mini_db.execute("SELECT blind, verdict FROM golden_labels "
+                           "WHERE q_norm_hash='hash1'").fetchone()[:] == (1, "gold")
+
+
+def test_golden_export_weighted_and_blind(mini_db, tmp_path):
+    """加权抽样：每主题保底 2 条 + 余量按题量比例；盲标行不写 current。"""
+    mini_db.execute("UPDATE questions SET topic='' WHERE qid <= 4")   # 夹具自带的题不进池
+    topics = {}
+    for i in range(10):
+        qid = 101 + i
+        _add_question(mini_db, qid, f"JVM 题{i}", "JVM")
+        topics[qid] = "JVM"
+    for qid in (111, 112):
+        _add_question(mini_db, qid, f"MySQL 题{qid}", "MySQL")
+        topics[qid] = "MySQL"
+    _add_question(mini_db, 113, "Redis 题", "Redis")
+    topics[113] = "Redis"
+    mini_db.commit()
+    out = bl.golden_export(mini_db, 8, out=tmp_path / "todo.json")
+    assert out["sampled"] == 8 and out["weighted"] is True and out["blind"] == 2
+    got: dict[str, int] = {}
+    for it in out["items"]:
+        got[topics[it["qid"]]] = got.get(topics[it["qid"]], 0) + 1
+    # 保底 2/2/1，余下 3 条全给还有余量的大主题
+    assert got == {"JVM": 5, "MySQL": 2, "Redis": 1}
+    blind = [it for it in out["items"] if it["blind"]]
+    assert len(blind) == 2 and all(it["current"] is None for it in blind)
+    assert all(it["current"]["topic"] for it in out["items"] if not it["blind"])
+    data = json.loads((tmp_path / "todo.json").read_text(encoding="utf-8"))
+    assert data["source"] == "questions_export" and data["blind"] == 2
+    # 旧行为仍可用（历史清单可复现）
+    old = bl.golden_export(mini_db, 8, out=tmp_path / "todo2.json", weighted=False)
+    assert old["sampled"] == 8 and old["weighted"] is False
 
 
 def test_golden_load_rejects_invalid_whole_batch(mini_db, tmp_path):

@@ -13,14 +13,18 @@
         --src build/golden_todo.json --out build/golden_todo.json   # 目录一次合并
 
 设计口径：
-- 只回填 gold 三列（topic_gold/qtype_gold/difficulty_gold），其余字段
+- 只回填 verdict 三列（topic_verdict/qtype_verdict/difficulty_verdict，取值
+  agree/disagree/skip 或留空）与 gold 三列，其余字段
   （qid/q_norm_hash/q_text/a_text/current）一律以 --src 的原 JSON 为准，
   表格里改了也不生效——避免手滑改写题干身份导致 q_norm_hash 对不上。
 - 不预填任何"建议值"：金标是评测的 ground truth，工具填进去就等于自评。
-  当前库里的 topic/qtype/difficulty 作为参照列输出，仅供人看。
+  当前库里的 topic/qtype/difficulty 作为参照列输出，仅供人看；
+  `blind=1` 的行不输出参照列（标注时不应看到模型预测，docs/68 §6.3⑤）。
+- 三态口径：agree 不用填 gold（回灌时按 hash 取库内当前标签），
+  disagree 必须填一个与当前预测不同的 gold，skip 不入库也不进分母。
 - 合法性最终仍由 `batch_label.golden_load` 整批校验（空 topic_gold、
-  qtype 不在 QTYPES、difficulty 非 1-5 整数都会整批拒绝）；本工具只做
-  行级前置检查，把错误报在表格行号上，省得回灌时才炸。
+  qtype 不在 QTYPES、difficulty 非 1-5 整数、盲标 agree、skip 超 10% 都会整批拒绝）；
+  本工具只做行级前置检查，把错误报在表格行号上，省得回灌时才炸。
 """
 
 from __future__ import annotations
@@ -32,16 +36,20 @@ import sys
 from pathlib import Path
 
 CSV_FIELDS = [
-    "qid", "q_norm_hash", "source_dir",
+    "qid", "q_norm_hash", "source_dir", "blind",
     "current_topic", "current_qtype", "current_difficulty",
     "q_text",
-    "topic_gold", "qtype_gold", "difficulty_gold",
+    "topic_verdict", "topic_gold",
+    "qtype_verdict", "qtype_gold",
+    "difficulty_verdict", "difficulty_gold",
 ]
 
 # 从 --src 的 items 派生的只读列（表格里改这些不生效）
-DERIVED_FIELDS = {"qid", "q_norm_hash", "source_dir", "current_topic",
+DERIVED_FIELDS = {"qid", "q_norm_hash", "source_dir", "blind", "current_topic",
                   "current_qtype", "current_difficulty", "q_text"}
 GOLD_FIELDS = ("topic_gold", "qtype_gold", "difficulty_gold")
+VERDICT_FIELDS = ("topic_verdict", "qtype_verdict", "difficulty_verdict")
+VERDICTS = ("agree", "disagree", "skip")
 
 QTYPES = ("八股", "场景", "项目", "手撕")   # 与 batch_label.QTYPES 同值，前置提示用
 
@@ -54,17 +62,25 @@ def _squash(text: str) -> str:
 def _rows(items: list) -> list[dict]:
     rows = []
     for it in items:
+        blind = bool(it.get("blind"))
         cur = it.get("current") or {}
         rows.append({
             "qid": it.get("qid", ""),
             "q_norm_hash": it.get("q_norm_hash", ""),
             "source_dir": it.get("source_dir", ""),
-            "current_topic": cur.get("topic") or "",
-            "current_qtype": cur.get("qtype") or "",
-            "current_difficulty": cur.get("difficulty") if cur.get("difficulty") is not None else "",
+            "blind": "1" if blind else "",
+            # 盲标行不给 current_*：标注时不能看到模型预测（docs/68 §6.3⑤）。
+            "current_topic": "" if blind else (cur.get("topic") or ""),
+            "current_qtype": "" if blind else (cur.get("qtype") or ""),
+            "current_difficulty": ("" if blind else
+                                   (cur.get("difficulty") if cur.get("difficulty") is not None
+                                    else "")),
             "q_text": _squash(it.get("q_text")),
+            "topic_verdict": it.get("topic_verdict") or "",
             "topic_gold": it.get("topic_gold") or "",
+            "qtype_verdict": it.get("qtype_verdict") or "",
             "qtype_gold": it.get("qtype_gold") or "",
+            "difficulty_verdict": it.get("difficulty_verdict") or "",
             "difficulty_gold": it.get("difficulty_gold") if it.get("difficulty_gold") is not None else "",
         })
     return rows
@@ -168,12 +184,26 @@ def to_json(csv_path: Path, src: Path, out: Path, *, allow_partial: bool = False
             if it is None:
                 errs.append(f"{where}：q_norm_hash={h} 不在 --src 清单中（表格与清单不同版本？）")
                 continue
+            blind = bool(it.get("blind"))
+            tv = (row.get("topic_verdict") or "").strip().lower()
+            qv = (row.get("qtype_verdict") or "").strip().lower()
+            dv = (row.get("difficulty_verdict") or "").strip().lower()
+            bad = [name for name, v in (("topic_verdict", tv), ("qtype_verdict", qv),
+                                        ("difficulty_verdict", dv))
+                   if v and v not in VERDICTS]
+            if bad:
+                errs.append(f"{where}：{bad[0]} 非法（允许 {'/'.join(VERDICTS)} 或留空）")
+                continue
+            if blind and "agree" in (tv, qv, dv):
+                errs.append(f"{where}：盲标行不能 agree（标注时不应看到预测）")
+                continue
             tg = (row.get("topic_gold") or "").strip()
             qg = (row.get("qtype_gold") or "").strip()
             dg_raw = str(row.get("difficulty_gold") or "").strip()
-            if not tg:
+            # agree / skip 不需要填 gold：agree 的 gold 由回灌时按 hash 从库里取当前标签
+            if tv not in ("agree", "skip") and not tg:
                 if not allow_partial:
-                    errs.append(f"{where}：topic_gold 为空")
+                    errs.append(f"{where}：topic_gold 为空（topic_verdict={tv or '未填'}）")
                 continue
             if qg and qg not in QTYPES:
                 errs.append(f"{where}：qtype_gold={qg!r} 非法（允许 {'/'.join(QTYPES)} 或留空）")
@@ -184,11 +214,12 @@ def to_json(csv_path: Path, src: Path, out: Path, *, allow_partial: bool = False
                     errs.append(f"{where}：difficulty_gold={dg_raw!r} 非法（1-5 或留空）")
                     continue
                 dg = int(dg_raw)
+            it["topic_verdict"] = tv
+            it["qtype_verdict"] = qv
+            it["difficulty_verdict"] = dv
             it["topic_gold"] = tg
-            if qg:
-                it["qtype_gold"] = qg
-            if dg is not None:
-                it["difficulty_gold"] = dg
+            it["qtype_gold"] = qg
+            it["difficulty_gold"] = dg
             filled += 1
 
     if errs:

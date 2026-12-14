@@ -621,6 +621,94 @@ def test_g6b_excludes_pending_and_disagree_rows(tmp_path):
     conn.close()
 
 
+def test_g6b_union_source_keeps_full_sample(tmp_path):
+    """staging 碰巧含 1 条金标题时，n 不能塌到 1（docs/68 §6.3④）。
+
+    旧实现"staging 有交集就用 staging"：一个重标批次只要命中一条金标题，门禁就从
+    全量样本退化成个位数 → WARN → 静默失效。现在按 hash 取并集、同 hash 优先 staging。
+    """
+    conn = _golden_db(tmp_path)
+    for i in range(50):
+        h = f"u{i}"
+        conn.execute("INSERT INTO golden_labels(q_norm_hash, q_text, topic_gold, created_at) "
+                     "VALUES (?,?,?, 'now')", (h, f"题{i}", "JVM"))
+        conn.execute("INSERT INTO questions(qid, doc_hash, seq, q_text, q_norm, simhash, "
+                     "span_start, span_end, q_norm_hash, topic, extracted_at) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                     (3000 + i, "d" * 16, i, f"题{i}", f"题{i}", 0, 0, 1, h, "JVM", "now"))
+    conn.execute("INSERT INTO labels_staging(qid, q_norm_hash, topic, qtype, difficulty, "
+                 "tags, provider, model, redacted, latency_ms, tokens, labeled_at) "
+                 "VALUES (?,?,?,?,?,?,?,?,?,?,?, 'now')",
+                 (3000, "u0", "数据库", "八股", 3, "[]", "local", "m", 0, 1, 10))
+    conn.commit()
+    g = vl.g6b_golden(conn)
+    d = g["detail"]
+    assert d["matched"] == 50
+    assert d["source"] == "staging+questions"
+    assert d["n_staging"] == 1 and d["n_questions"] == 50
+    assert d["topic_acc"] == 0.98          # 只有 u0 按 staging 的新标签判错
+    assert g["state"] == "PASS"
+    conn.close()
+
+
+def test_g6b_dual_weak_thresholds_and_ci(tmp_path):
+    """weak_topics@5 与 weak_topics_strict@8 双报；detail 带区间与 provisional。"""
+    conn = _golden_db(tmp_path)
+    for i in range(10):                    # JVM 10 条全错 → 两个门槛都报
+        _pair(conn, i, gold="JVM", pred="数据库")
+    for i in range(10, 16):                # MySQL 6 条错 3 → 只进 @5
+        _pair(conn, i, gold="MySQL", pred="数据库" if i < 13 else "MySQL")
+    for i in range(16, 50):                # Redis 34 条全对
+        _pair(conn, i, gold="Redis", pred="Redis")
+    conn.commit()
+    d = vl.g6b_golden(conn)["detail"]
+    assert d["matched"] == 50
+    assert d["weak_topics"] == ["JVM", "MySQL"]
+    assert d["weak_topics_strict"] == ["JVM"]
+    assert d["weak_min_n"] == {"base": 5, "strict": 8}
+    detail = {x["topic"]: x for x in d["weak_topics_detail"]}
+    assert detail["JVM"]["n"] == 10 and detail["JVM"]["acc_exact"] == 0.0
+    assert detail["MySQL"]["n"] == 6 and detail["MySQL"]["acc_exact"] == 0.5
+    assert "acc_family" in detail["JVM"]
+    assert "topic_acc_upper95" in d and "provisional" in d
+    conn.close()
+
+
+def test_g6b_bias_check_flags_anchoring(tmp_path):
+    """非盲标 agree 率显著高于盲标一致率 → bias_detected + acc_corrected（docs/68 §6.3⑤）。"""
+    conn = _golden_db(tmp_path)
+
+    def _row(i, pred, verdict, blind):
+        h = f"b{i}"
+        conn.execute("INSERT INTO golden_labels(q_norm_hash, q_text, topic_gold, created_at, "
+                     "sample_source, verdict, blind) "
+                     "VALUES (?,?,?, 'now', 'questions_export', ?, ?)",
+                     (h, f"题{i}", "JVM", verdict, blind))
+        conn.execute("INSERT INTO questions(qid, doc_hash, seq, q_text, q_norm, simhash, "
+                     "span_start, span_end, q_norm_hash, topic, extracted_at) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                     (4000 + i, "d" * 16, i, f"题{i}", f"题{i}", 0, 0, 1, h, pred, "now"))
+
+    for i in range(20):                    # 盲标：一半对一半错 → p_blind=0.5
+        _row(i, "JVM" if i < 10 else "数据库", "gold", 1)
+    for i in range(20, 40):                # 非盲标全 agree → a_nb=1.0
+        _row(i, "JVM", "agree", 0)
+    for i in range(40, 50):                # 历史行：直接填 gold
+        _row(i, "JVM", "gold", 0)
+    conn.commit()
+    g = vl.g6b_golden(conn)
+    d = g["detail"]
+    assert d["matched"] == 50
+    assert d["bias"]["n_blind"] == 20 and d["bias"]["acc_blind"] == 0.5
+    assert d["bias"]["n_verdict"] == 20 and d["bias"]["acc_agree"] == 1.0
+    assert d["bias"]["bias_detected"] is True
+    # 命中 40（10 盲标对 + 20 agree + 10 历史），扣掉漏判 0.5×20=10 → 30/50
+    assert d["bias"]["acc_corrected"] == 0.6
+    assert d["provisional"] is True
+    assert g["state"] == "PASS"            # 门禁仍判 topic_acc=0.8，不新增 FAIL
+    conn.close()
+
+
 def test_g5_legacy_bare_same_name_multiple_candidates_is_ambiguous(mini_env):
     """裸 converted_to:同名.docx 若在库里有多条同名记录，不能挑一条合格的就算 PASS。"""
     kb = mini_env["kb"]

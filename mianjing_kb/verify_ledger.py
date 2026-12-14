@@ -757,6 +757,8 @@ def g6_label(kb_conn) -> dict:
 
 G6B_MIN_N = 50          # 抽检样本小于 50 时点估计没有统计效力（n=20/acc=.70 有 ~24% 概率观测≥.8）
 G6B_WEAK_MIN_N = 5      # 主题样本 <5 不进 weak_topics，避免 1 条错就触发 --review
+G6B_WEAK_MIN_N_STRICT = 8   # 证据更硬的一档：只作参考，不驱动 --review（docs/68 §7.2 双报）
+G6B_BIAS_MIN_N = 10     # 盲标/三态样本都不到 10 条时不做锚定偏差校正（估计量噪声太大）
 
 
 def _wilson_lower(k: int, n: int, z: float = 1.96) -> float:
@@ -770,24 +772,37 @@ def _wilson_lower(k: int, n: int, z: float = 1.96) -> float:
     return max(0.0, (centre - margin) / d)
 
 
+def _wilson_upper(k: int, n: int, z: float = 1.96) -> float:
+    """二项比例 Wilson 置信上界（95%）——与 `_wilson_lower` 成对，报告里给出完整区间。"""
+    if n <= 0:
+        return 1.0
+    p = k / n
+    d = 1 + z * z / n
+    centre = p + z * z / (2 * n)
+    margin = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5)
+    return min(1.0, (centre + margin) / d)
+
+
 def g6b_golden(kb_conn) -> dict:
     """G6b 金标抽检（批次二 G3，2026-11-19——docs/15 G6 规格"抽检 50 题准确率 ≥0.8"
     从人工环节变自动门禁）。
 
     golden_labels 无表 → SKIP（金标未启用）；无行 → SKIP（还没做金标）。
-    比对对象优先 staging（同批待 merge 标签），staging 无交集时**回落到 questions**
-    —— batch merge 后 staging 会被清空，若只认 staging，金标永远只能 WARN「无交集」，
-    等于门禁建好就失效；questions 才是最终真相。
-    与比对对象求交集后 **matched==0 或 matched<20 → WARN**（样本不足，
-    未判，不挡 merge，但必须显式可见——SKIP 会被读成"通过"）；topic_acc < 0.8 → FAIL（阻断 merge）。
+    比对对象是 **staging ∪ questions**（按 hash 去重、同 hash 优先 staging）：
+    只认 staging，merge 后 staging 清空就永远 WARN；只认 questions，当前批次里重标的题
+    没人判。旧实现"staging 有交集就用 staging"，只要批次里**碰巧有 1 条金标题**，n 就从
+    全量塌到个位数 → 落入样本不足 → WARN，门禁静默失效（docs/68 §6.3④）。
+    `matched < G6B_MIN_N(50)` → WARN（样本不足，未判，不挡 merge，但必须显式可见——
+    SKIP 会被读成"通过"）；`topic_acc < 0.8` → FAIL（阻断 merge）。
     qtype/difficulty 准确率只记录不设阈（docs/13 L6 旧口径 ≥70% 仅供参考）。
-    detail 带 weak_topics（acc<0.8 的金标主题，批次三 --review 的复核目标）与
-    混淆矩阵 matrix[gold][pred]，并标 source=staging|questions。"""
+
+    detail 带：weak_topics（acc<0.8 且样本 ≥5 的金标主题，批次三 --review 的复核目标）、
+    weak_topics_strict（样本 ≥8 的更硬一档，仅参考）、混淆矩阵 matrix[gold][pred]、
+    source=staging|questions|staging+questions、n_by_source（按抽样框分列）、
+    topic_acc 的 95% 区间与 provisional 标记、以及盲标子集的锚定偏差检查。"""
     import sqlite3
-    sql = ("SELECT g.topic_gold, s.topic FROM golden_labels g "
-           "JOIN labels_staging s ON s.q_norm_hash=g.q_norm_hash "
-           "JOIN questions q ON q.qid=s.qid AND q.q_norm_hash=s.q_norm_hash "
-           "WHERE s.review_state IS NOT 'disagree' AND s.review_state IS NOT 'pending'")
+    sql = ("SELECT g.topic_gold, q.topic FROM golden_labels g "
+           "JOIN questions q ON q.q_norm_hash=g.q_norm_hash")
     try:
         n_gold = kb_conn.execute("SELECT COUNT(*) FROM golden_labels").fetchone()[0]
     except sqlite3.OperationalError:
@@ -796,29 +811,36 @@ def g6b_golden(kb_conn) -> dict:
     if n_gold == 0:
         return _gate("G6b", "金标抽检", "硬", "SKIP", [],
                      {"golden": 0, "note": "golden_labels 无行——先 --golden-sample/--golden-load"}, sql)
+    # 026 之前的老库没有来源/标注方式三列：按"直接填 gold、非盲标"降级，不让门禁炸在缺列上。
+    cols = {r[1] for r in kb_conn.execute("PRAGMA table_info(golden_labels)")}
+    prov = ("g.sample_source, g.verdict, g.blind"
+            if {"sample_source", "verdict", "blind"} <= cols
+            else "'' AS sample_source, 'gold' AS verdict, 0 AS blind")
     # 候选 #60：staging 侧只计 **merge 合格** 样本——qid 在当前 questions 里、
     # 题干 hash 一致（历史 NULL 行按 qid 放行，与 merge 孤儿口径一致）、
     # 且 review_state 不是 disagree/pending。孤儿行/待复核行不得给准确率凑分。
-    rows = kb_conn.execute(
-        "SELECT g.q_norm_hash, g.topic_gold, g.qtype_gold, g.difficulty_gold, "
+    staging_rows = kb_conn.execute(
+        f"SELECT g.q_norm_hash, g.topic_gold, g.qtype_gold, g.difficulty_gold, {prov}, "
         "       s.topic, s.qtype, s.difficulty "
         "FROM golden_labels g JOIN labels_staging s ON s.q_norm_hash=g.q_norm_hash "
         "JOIN questions q ON q.qid=s.qid AND q.q_norm_hash=s.q_norm_hash "
         "WHERE s.review_state IS NOT 'disagree' AND s.review_state IS NOT 'pending'").fetchall()
-    source = "staging"
-    sql_source = sql
-    if not rows:                 # merge 后 staging 清空 → 回落到生产库（同一个 hash 键）
-        try:
-            rows = kb_conn.execute(
-                "SELECT g.q_norm_hash, g.topic_gold, g.qtype_gold, g.difficulty_gold, "
-                "       q.topic, q.qtype, q.difficulty "
-                "FROM golden_labels g JOIN questions q ON q.q_norm_hash=g.q_norm_hash"
-            ).fetchall()
-            source = "questions"
-            sql_source = ("SELECT g.topic_gold, q.topic FROM golden_labels g "
-                          "JOIN questions q ON q.q_norm_hash=g.q_norm_hash")
-        except sqlite3.OperationalError:      # 老库无 q_norm_hash 列 → 保持原语义（无交集）
-            rows = []
+    try:
+        q_rows = kb_conn.execute(
+            f"SELECT g.q_norm_hash, g.topic_gold, g.qtype_gold, g.difficulty_gold, {prov}, "
+            "       q.topic, q.qtype, q.difficulty "
+            "FROM golden_labels g JOIN questions q ON q.q_norm_hash=g.q_norm_hash "
+            # 没打过 topic 的题在库里等于"未打标"，拿它当预测会把准确率算成错——
+            # staging 侧被 pending/disagree 排除的题也走这里，不能拿 NULL 顶数。
+            "WHERE q.topic IS NOT NULL AND q.topic != ''").fetchall()
+    except sqlite3.OperationalError:      # 老库无 q_norm_hash 列 → 保持原语义（无交集）
+        q_rows = []
+    n_staging = len({r["q_norm_hash"] for r in staging_rows})
+    n_questions = len({r["q_norm_hash"] for r in q_rows})
+    staging_hashes = {r["q_norm_hash"] for r in staging_rows}
+    rows = list(staging_rows) + [r for r in q_rows if r["q_norm_hash"] not in staging_hashes]
+    source = ("staging+questions" if staging_rows and q_rows
+              else "staging" if staging_rows else "questions")
     # 同 hash 的多份拷贝（同一题出现在多篇源文档）算一次抽检：否则重复行把 n 放大、
     # 让置信区间与准确率都失去统计意义（2026-11-24：60 条金标被 149 行拷贝撑到 149）。
     # 每 hash 取一条；有 topic 的优先（拷贝间若仍有分歧，取有标签的那条）。
@@ -867,8 +889,48 @@ def g6b_golden(kb_conn) -> dict:
             "same_family" if ok else "different")
     n_family = sum(1 for r in rows if _eq(r["topic_gold"], r["topic"]))
     family_acc = n_family / n
-    weak = sorted(t for t, oks in by_topic.items()
-                  if len(oks) >= G6B_WEAK_MIN_N and sum(oks) / len(oks) < 0.8)
+    by_topic_fam: dict[str, list[bool]] = {}
+    for r in rows:
+        by_topic_fam.setdefault(r["topic_gold"], []).append(_eq(r["topic_gold"], r["topic"]))
+
+    def _weak(min_n: int) -> list[str]:
+        return sorted(t for t, oks in by_topic.items()
+                      if len(oks) >= min_n and sum(oks) / len(oks) < 0.8)
+
+    weak = _weak(G6B_WEAK_MIN_N)            # 沿用现行：驱动批次三 --review 的复核目标
+    weak_strict = _weak(G6B_WEAK_MIN_N_STRICT)   # 证据更硬的一档，仅参考（docs/68 §7.2）
+    weak_detail = [{"topic": t, "n": len(by_topic[t]),
+                    "acc_exact": round(sum(by_topic[t]) / len(by_topic[t]), 4),
+                    "acc_family": round(sum(by_topic_fam[t]) / len(by_topic_fam[t]), 4)}
+                   for t in weak]
+    n_by_source: dict[str, int] = {}
+    for r in rows:
+        key = r["sample_source"] or "legacy"
+        n_by_source[key] = n_by_source.get(key, 0) + 1
+    # 锚定偏差（docs/68 §6.3⑤）：三态标注的 agree 是"确认预测"，人看着预测点同意会偏高。
+    # 盲标子集（标注时没见过预测）的一致率 p_blind 是无偏估计；非盲标三态行的 agree 率 a_nb
+    # 若显著**高于** p_blind，差值就是"人没抓出来的错"，按非盲标条数折算后从命中数里扣掉。
+    # 门禁仍判 topic_acc——n_blind 只有几十条时校正量本身噪声就大，不拿它新增 FAIL。
+    blind = [r for r in rows if r["blind"]]
+    verdict_rows = [r for r in rows
+                    if r["verdict"] in ("agree", "disagree") and not r["blind"]]
+    if len(blind) >= G6B_BIAS_MIN_N and len(verdict_rows) >= G6B_BIAS_MIN_N:
+        p_blind = sum(1 for r in blind if (r["topic"] or "") == r["topic_gold"]) / len(blind)
+        a_nb = sum(1 for r in verdict_rows if r["verdict"] == "agree") / len(verdict_rows)
+        se = (p_blind * (1 - p_blind) / len(blind)) ** 0.5
+        missed = max(0.0, a_nb - p_blind) * len(verdict_rows)
+        bias = {"n_blind": len(blind), "acc_blind": round(p_blind, 4),
+                "n_verdict": len(verdict_rows), "acc_agree": round(a_nb, 4),
+                "bias_detected": bool(a_nb - p_blind > se),
+                "acc_corrected": round(max(0.0, (n_exact - missed) / n), 4),
+                "note": "非盲标 agree 率显著高于盲标一致率即疑似锚定偏差；"
+                        "acc_corrected 仅参考，门禁仍判 topic_acc"}
+    else:
+        bias = {"n_blind": len(blind), "n_verdict": len(verdict_rows),
+                "bias_detected": False, "acc_corrected": None,
+                "note": f"盲标或三态样本不足 {G6B_BIAS_MIN_N} 条，不做锚定偏差校正"}
+    topic_ub = _wilson_upper(n_exact, n)
+    provisional = bool(topic_lb < 0.75 or bias["bias_detected"])
     fails, state = [], "PASS"
     if topic_acc < 0.8:
         state = "FAIL"
@@ -876,15 +938,24 @@ def g6b_golden(kb_conn) -> dict:
                       "threshold": 0.8, "weak_topics": weak})
     return _gate("G6b", "金标抽检", "硬", state, fails,
                  {"golden": n_gold, "matched": n, "source": source,
+                  "n_staging": n_staging, "n_questions": n_questions,
+                  "n_by_source": n_by_source,
                   "topic_acc": round(topic_acc, 4),
                   "topic_acc_lower95": round(topic_lb, 4),
+                  "topic_acc_upper95": round(topic_ub, 4),
+                  "provisional": provisional,
+                  "provisional_note": "下界 <0.75 或检出锚定偏差时为 true——结论只够用于"
+                                      "阻断决策，不作为质量证明（docs/68 §6.5）",
                   "topic_acc_family": round(family_acc, 4),
                   "topic_acc_family_note": "同族（产品级 vs 组级）也算对的口径，仅参考；门禁判 topic_acc",
-                  "weak_min_n": G6B_WEAK_MIN_N,
+                  "weak_min_n": {"base": G6B_WEAK_MIN_N, "strict": G6B_WEAK_MIN_N_STRICT},
                   "qtype_acc": round(qtype_acc, 4) if qtype_acc is not None else None,
                   "difficulty_acc": round(diff_acc, 4) if diff_acc is not None else None,
-                  "weak_topics": weak, "matrix": matrix,
-                  "matrix_family": matrix_family}, sql_source)
+                  "weak_topics": weak, "weak_topics_strict": weak_strict,
+                  "weak_topics_detail": weak_detail,
+                  "bias": bias,
+                  "matrix": matrix,
+                  "matrix_family": matrix_family}, sql)
 
 
 def g8_single_identity(out_conn) -> dict:
