@@ -18,6 +18,9 @@ jobs:
       PYTHONIOENCODING: utf-8
       RUN_BGE_INTEGRATION: "1"
       FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.fastembed-cache
+      # T44 #61：缓存键带模型 revision（与 mianjing_kb/embed_questions.MODEL_REVISION 同一值），
+      # 换权重时缓存不再命中；下面的 --verify-model 再核一次 ONNX 的 sha256。
+      FASTEMBED_MODEL_REVISION: 46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -28,11 +31,16 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .fastembed-cache
-          key: fastembed-bge-small-zh-v1.5-${{ runner.os }}
+          key: fastembed-bge-small-zh-v1.5-${{ env.FASTEMBED_MODEL_REVISION }}-${{ runner.os }}
       - name: 安装依赖
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip install -e . --no-deps
+      - name: 模型 artifact 身份（#61）
+        run: |
+          # 冷缓存先下载（--check 只加载模型、不写库），再核 ONNX 的 sha256
+          python -m mianjing_kb.embed_questions --check
+          python -m mianjing_kb.embed_questions --verify-model
       - name: 真实模型契约与检索回归
         run: python -m pytest tests/integration -q -m integration

@@ -6,6 +6,21 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（T44 第八轮：模型 artifact 身份 + 4 条复核关闭；T27 收口）
+
+- **#61 模型 artifact 身份**：`embed_questions` 钉住 HF revision + ONNX sha256，新增 `--verify-model`
+  （缓存缺失/被换件都非 0 退出）；BGE 夜间缓存键带 revision，跑测试前先 `--check` 再 `--verify-model`。
+  用例 `tests/test_embed_model_manifest.py` ×5。
+- **#7 CI 缓存来源绑定**：`ci.yml` Linux 作业补 `cache-dependency-path`；`--require-hashes` 未做
+  （锁文件没有 sha256，需先改 `gen_requirements_lock.py`）。
+- **#62 孤儿标签**：`024` + `--mark-orphan-facts` 已覆盖，生产库预览 `to_mark=0 / to_clear=0`；
+  运行口径（relabel/重切后补跑）写进 `docs/63` §12.3。
+- **复核关闭 4 条**：`#47`（产物只有 JSON/CSV，无 md/html 渲染路径）、`#70`（qcheck 已按 doc_hash 绑定）、
+  `#71`（全仓无 `\d+\.` 题号正则）、`#73`（只剩 gate 的 basename 索引，不参与退役）。见 `docs/63` §12.4。
+- **T27 收口**：45 篇 `missed>0` 已抽检（噪声率 97%、4 处真漏来自 OCR 差的 PDF 书），37 篇书籍体
+  归 gate 侧（T79 已完成），"提高聚类召回"判有意不做——故 T27 关闭，不再挂"部分完成"。
+- 仍留 T44 两条：`#25` 撤销口径（待定）+ `#64` 主体（句柄级 no-follow 全仓改造）。
+
 ## 2026-12-15（遗留收尾：facts 对账、T107 口径复核、backups 清理）
 
 - **`label_facts` 对账闭合**：`resync 508` = 两轮候选取并集（round1 266 ∪ round2 474，

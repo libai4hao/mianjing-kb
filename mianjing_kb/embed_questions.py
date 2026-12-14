@@ -28,6 +28,12 @@ OUT_DB = Path(config.BUILD_DIR) / "面经库.db"
 MODEL = "BAAI/bge-small-zh-v1.5"
 DIM = 512
 BATCH = 256
+# T44 #61：模型也要有 artifact 身份。fastembed 的缓存只按模型名+`HF_ENDPOINT` 命中，
+# 拿不到"这份权重是不是当初验过的那份"——缓存被换件/镜像回源变了都静默生效。
+# 这两行钉住实测跑通的那份产物（HF revision + ONNX 文件 sha256），
+# `--verify-model` 与集成回归都按它校验；换模型必须同时改这两行与 CI 缓存键。
+MODEL_REVISION = "46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59"
+MODEL_ONNX_SHA256 = "1294ea4b6331115a353d81f96b85e8c8d7fdcc284453d5b2fab5b016230aad38"
 # T1/T22：可下推的过滤字段进 vec0 metadata；position/quality/tags 是多选/自由文本，
 # 不能做等值 metadata，留在 questions/question_tags 侧做过采样后的 SQL 过滤。
 VEC_META_COLUMNS = ("topic", "qtype", "difficulty", "q_key")
@@ -231,6 +237,54 @@ def read_vec_meta(con) -> dict[str, str]:
         return {}
 
 
+def model_cache_dir() -> Path:
+    """fastembed 的模型缓存根（与 CI 的 `FASTEMBED_CACHE_PATH` 同一个约定）。"""
+    env = os.environ.get("FASTEMBED_CACHE_PATH")
+    if env:
+        return Path(env)
+    root = os.environ.get("FASTEMBED_CACHE_DIR") or os.environ.get("FASTEMBED_CACHE_PATH")
+    if root:
+        return Path(root)
+    return Path(os.environ.get("TEMP") or os.environ.get("TMP") or "/tmp") / "fastembed_cache"
+
+
+def _onnx_candidates(cache: Path) -> list[Path]:
+    # fastembed 的缓存目录名用**发布方**（`models--Qdrant--bge-small-zh-v1.5`），
+    # 而 MODEL 写的是 HF 上的 `BAAI/bge-small-zh-v1.5`：两者 org 不同，按名字段匹配。
+    name = MODEL.partition("/")[2]
+    if not name or not cache.exists():
+        return []
+    out: list[Path] = []
+    for base in cache.glob(f"models--*--{name}"):
+        out.extend(sorted(base.rglob("*.onnx")))
+    return out
+
+
+def verify_model_artifact(cache: Path | None = None) -> dict:
+    """校验缓存里的 ONNX 权重是不是钉住的那份（T44 #61）。
+
+    - 缓存不存在 / 没有 onnx → `ok=False`（还没下载，调用方决定是"先下载"还是"失败"）；
+    - 哈希对不上 → `ok=False` + `mismatch`，调用方必须拒跑：说明缓存被换件或镜像回了别的权重，
+      这时算出的向量和库里现存向量不在一个空间，KNN 结果会静默错。
+    - 每次调用只读文件算哈希（~100MB，秒级），不做缓存。
+    """
+    import hashlib
+    cache = Path(cache) if cache else model_cache_dir()
+    files = _onnx_candidates(cache)
+    if not files:
+        return {"ok": False, "cache": str(cache), "reason": "缓存里没有 onnx（模型尚未下载）"}
+    target = files[0]
+    h = hashlib.sha256()
+    with target.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    digest = h.hexdigest()
+    ok = digest == MODEL_ONNX_SHA256
+    return {"ok": ok, "cache": str(cache), "file": str(target), "sha256": digest,
+            "expected": MODEL_ONNX_SHA256, "revision": MODEL_REVISION,
+            "reason": "" if ok else "ONNX 权重与钉住的 sha256 不一致（缓存被换件/镜像变更）"}
+
+
 def get_model():
     global _MODEL
     if _MODEL is None:
@@ -354,7 +408,13 @@ def run(out_db: Path = OUT_DB, batch: int = BATCH) -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="questions 向量化")
     ap.add_argument("--check", action="store_true", help="只验证模型加载")
+    ap.add_argument("--verify-model", action="store_true",
+                    help="校验缓存 ONNX 权重是否等于钉住的 sha256（T44 #61）；不一致非 0 退出")
     args = ap.parse_args(argv)
+    if args.verify_model:
+        res = verify_model_artifact()
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+        return 0 if res["ok"] else 3
     if args.check:
         get_model()
         print(json.dumps({"ok": True, "model": MODEL}, ensure_ascii=False))
