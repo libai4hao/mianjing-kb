@@ -190,3 +190,49 @@ def test_unrecognized_numbered_is_diagnostic_only():
     assert v2["unrecognized_numbered"]["lines"] >= 1
     assert "编号行未成题" in v2["note"]
     assert all(it["span"][0] < it["span"][1] for it in v2["items"])
+
+
+# ---------------- 类4（同题去重顺序，评审 T90） ----------------
+
+def test_dedup_three_same_key_keeps_original_position():
+    """同一题干 ≥3 条、中间夹别的题时，替换必须留在原位（不搬移、不追加到末尾）。
+
+    切片报告曾怀疑"同题去重 ≥3 条时 items 乱序"。实现走的是
+    `items_after[dedup_pos[key]] = it` 保位替换，理论上不改顺序——这条用例把
+    假设钉死：连着三次命中同一个 key（空答案替换 → 短答案被长答案替换），
+    中间那条异键题的位置必须不变。
+    """
+    q, q2 = "什么是垃圾回收？", "什么是线程池？"
+    a_short = "回收不可达对象，先标记再清除。"
+    a_long = ("回收不可达对象，先标记再清除。分代收集并在存活对象复制移动时压缩内存，"
+              "避免堆碎片化")
+    md = "x" * 200          # 题干不必在原文里（既有去重用例同样只喂 fake block）
+    spans = [(0, 10), (10, 20), (20, 30), (30, 40)]
+
+    def blk(qid, qtext, atext, span):
+        return {"qid": qid, "q_text": qtext, "a_text": atext, "style": "题号",
+                "source_span": list(span), "a_segs": [list(span)] if atext else []}
+
+    def fake_chunk(md_text, split_long=True):
+        return {"blocks": [
+            blk(1, q, "", spans[0]),
+            blk(2, q2, "线程池复用线程并限制并发度", spans[1]),
+            blk(3, q, a_short, spans[2]),
+            blk(4, q, a_long, spans[3]),
+        ], "leftovers": [], "dropped_qnos": [], "head_drops": [],
+            "unrecognized_numbered": []}
+
+    orig = chunker.chunk
+    chunker.chunk = fake_chunk
+    try:
+        v2 = chunker.chunk_v2(md)
+    finally:
+        chunker.chunk = orig
+
+    items = v2["items"]
+    assert len(items) == 2, [it["q"] for it in items]
+    # 位置 0 仍是垃圾回收（被替换成更长的答案），位置 1 是线程池——顺序未被搬移
+    assert items[0]["q"] == q and "分代收集" in items[0]["a"]
+    assert items[1]["q"] == q2
+    assert [d["why"] for d in v2["dedup_dropped"]] == [
+        "空答案被替换", "短答案被长答案替换"]

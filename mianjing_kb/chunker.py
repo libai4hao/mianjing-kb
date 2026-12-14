@@ -385,13 +385,27 @@ def _local_outline_mask(lines: List[str], blocked: set[int]) -> set[int]:
     075 实测：三者须各自覆盖；仅靠任一层都会漏（如行 273 的 H12 大纲项
     两层都不盖，行 851 的 5.2.x 条目只有本层盖住）。
     """
+    # 评审 T90：`_match_question` 是一串正则，本函数原先对**同一行**最多判 4 遍
+    # （首段号码行、run 段的 hier_idx 全量、key 段前扫、run 段 repro）。行文本在一趟里
+    # 不会变，所以按行号缓存一次，整个函数只判一遍；判据与逐次调用完全等价。
+    #
+    # 顺带记一条反例，避免以后又被"看起来更优的写法"绕回去：把首现排序后改成
+    # "一个只前进的游标走到底"实测没有收益（密集形态甚至更慢），因为真正的成本是
+    # `_match_question` 的次数，不是循环步数——把次数降到 1 才是有效优化。
+    _q_cache: Dict[int, Optional[Tuple[Optional[int], str, str]]] = {}
+
+    def _q_at(i: int) -> Optional[Tuple[Optional[int], str, str]]:
+        if i not in _q_cache:        # 值为 None 也是合法结果，不能用 .get 判空
+            _q_cache[i] = _match_question(lines[i])
+        return _q_cache[i]
+
     occurrences: Dict[str, List[int]] = {}
     for i, line in enumerate(lines):
         if i in blocked or not line.strip():
             continue
         if not (RE_NESTED_NUM.match(line) or RE_HIER_NUM.match(line)):
             continue
-        q = _match_question(line)
+        q = _q_at(i)
         if not q or not q[1].strip():
             continue
         key = _QNORM_CLEAN.sub("", q[1].lower())
@@ -404,7 +418,7 @@ def _local_outline_mask(lines: List[str], blocked: set[int]) -> set[int]:
             continue
         for idx in indices[:-1]:
             next_q = idx + 1
-            while next_q < len(lines) and not _match_question(lines[next_q]):
+            while next_q < len(lines) and not _q_at(next_q):
                 next_q += 1
             if next_q >= len(lines):
                 continue
@@ -419,12 +433,13 @@ def _local_outline_mask(lines: List[str], blocked: set[int]) -> set[int]:
     # ---- P2-2：正文缺失/编号粘连的章内目录 run ----
     # key 后文再现≥2 对「编号粘连」「正文缺失」两类失效，改用区间信号：
     # 连续层级编号行之间没有实质答案正文（排除问句/粘连标题/章节标题）即为目录 run。
-    def _run_answer_len(intervening: List[str]) -> int:
+    def _run_answer_len(idx_list: List[int]) -> int:
         total = 0
-        for x in intervening:
+        for k in idx_list:
+            x = lines[k].strip()
             if _is_section_title(x):
                 continue
-            if _match_question(x):
+            if _q_at(k):                 # T90：同一批行已在上面判过，复用缓存
                 continue
             if _is_qline(x) or _is_question_heading(x):
                 continue
@@ -436,7 +451,7 @@ def _local_outline_mask(lines: List[str], blocked: set[int]) -> set[int]:
         i for i, line in enumerate(lines)
         if i not in blocked and line.strip()
         and (RE_NESTED_NUM.match(line) or RE_HIER_NUM.match(line))
-        and _match_question(line)
+        and _q_at(i)
     ]
     i = 0
     while i < len(hier_idx):
@@ -444,8 +459,7 @@ def _local_outline_mask(lines: List[str], blocked: set[int]) -> set[int]:
         j = i + 1
         while j < len(hier_idx):
             intervening = [
-                lines[k].strip()
-                for k in range(run[-1] + 1, hier_idx[j])
+                k for k in range(run[-1] + 1, hier_idx[j])
                 if lines[k].strip()
             ]
             if _run_answer_len(intervening) >= ANS_BREAK:
@@ -457,7 +471,7 @@ def _local_outline_mask(lines: List[str], blocked: set[int]) -> set[int]:
             # 正常目录（key 后文精确再现）交给上面的 key 再现逻辑，避免 span 归并。
             repro = 0
             for idx in run:
-                qq = _match_question(lines[idx])
+                qq = _q_at(idx)
                 if qq and qq[1].strip():
                     key = _QNORM_CLEAN.sub("", qq[1].lower())
                     if key in occurrences and len(occurrences[key]) >= 2:
@@ -2900,15 +2914,11 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     import sys as _sys
     if args.file:
-        raw = Path(args.file).read_bytes()
-        for enc in ("utf-8-sig", "gb18030"):
-            try:
-                text = raw.decode(enc)
-                break
-            except UnicodeDecodeError:
-                continue
-        else:
-            text = raw.decode("utf-8", errors="replace")
+        # 评审 T90：这里原来自带第三份解码顺序。三份副本迟早会分叉（改一处漏两处），
+        # 解码口径只有 `kb/textio` 那一处（gate / extract 已走它）。局部导入避免
+        # chunker 顶部引入包依赖——chunk() 本身仍是"仅 stdlib 的纯函数"。
+        from mianjing_kb.kb.textio import read_text_info
+        text, _enc = read_text_info(Path(args.file))
     else:
         text = _sys.stdin.read()
     if args.v1:

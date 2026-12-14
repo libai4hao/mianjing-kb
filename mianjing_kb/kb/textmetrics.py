@@ -86,28 +86,48 @@ def garbled_ratio(text: str) -> float:
     return sum(1 for ch in vis if is_garbled(ch)) / len(vis)
 
 
+def _is_valid(ch: str) -> bool:
+    """单个字符是否算"有效"（有效字符率的口径，只有这一处）。"""
+    if is_cjk(ch) or ch.isascii() or ch in _COMMON_PUNCT:
+        return True
+    return unicodedata.category(ch) in ("Nd", "Nl", "Po", "Ps", "Pe", "Pd", "Pi", "Pf")
+
+
 def valid_ratio(text: str) -> float:
     """有效字符占比：CJK、ASCII 可见字符、常见标点算有效；其余（乱码、生僻符号）不算。"""
     vis = _WS_RE.sub("", text)
     if not vis:
         return 0.0
-    ok = 0
-    for ch in vis:
-        if is_cjk(ch) or ch.isascii() or ch in _COMMON_PUNCT:
-            ok += 1
-        elif unicodedata.category(ch) in ("Nd", "Nl", "Po", "Ps", "Pe", "Pd", "Pi", "Pf"):
-            ok += 1
-    return ok / len(vis)
+    return sum(1 for ch in vis if _is_valid(ch)) / len(vis)
 
 
 def metrics(text: str) -> dict:
-    vis = visible_chars(text)
+    """三项指标 + 字符量，一次去空白、一遍统计算完（评审 T90）。
+
+    原实现把同一文本 `_WS_RE.sub` 了 5 次、遍历了 4 遍，15 万题级门禁里全是重复劳动。
+    这里分子分母口径与 `cjk_ratio` / `garbled_ratio` / `valid_ratio` 三个单独实现
+    逐项一致（都基于同一份去空白文本、同一个字符判定函数），
+    `tests/test_textmetrics.py::test_metrics_matches_single_purpose_helpers` 对拍。
+    """
+    vis = _WS_RE.sub("", text)
+    n = len(vis)
+    if not n:
+        return {"visible_chars": 0, "cjk_chars": 0, "cjk_ratio": 0.0,
+                "garbled_ratio": 0.0, "valid_ratio": 0.0}
+    cjk = garbled = ok = 0
+    for ch in vis:
+        if is_cjk(ch):
+            cjk += 1
+        if is_garbled(ch):
+            garbled += 1
+        if _is_valid(ch):
+            ok += 1
     return {
-        "visible_chars": vis,
-        "cjk_chars": cjk_count(text),
-        "cjk_ratio": round(cjk_ratio(text), 4),
-        "garbled_ratio": round(garbled_ratio(text), 4),
-        "valid_ratio": round(valid_ratio(text), 4),
+        "visible_chars": n,
+        "cjk_chars": cjk,
+        "cjk_ratio": round(cjk / n, 4),
+        "garbled_ratio": round(garbled / n, 4),
+        "valid_ratio": round(ok / n, 4),
     }
 
 

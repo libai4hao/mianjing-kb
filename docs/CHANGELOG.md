@@ -6,6 +6,23 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-14（评审第十批：T90 切题器/指标性能三小项）
+
+- **T90①** `chunker.main()` 删掉自带的第三份解码顺序，改走 `kb.textio.read_text_info`
+  （局部导入，`chunk()` 仍是"仅 stdlib 纯函数"）。解码口径回到只剩一处。
+- **T90②** `_local_outline_mask`：`_match_question` 按行号缓存，同一行一趟只判一次
+  （原实现最多判 4 遍）；`_run_answer_len` 改接行号数组复用同一缓存。
+  先试过的"首现排序 + 单游标"写法实测无收益（0.97~0.99x）已放弃，缓存版 1.25~1.64x，
+  94 篇语料的 `chunk_v2` 输出与旧版逐字节相同。
+- **T90③** `kb.textmetrics.metrics()`：一次去空白、一遍统计算出 3 项指标（原 5 次去空白 +
+  4 遍遍历）；有效字符判定抽成 `_is_valid`，单项函数与合并实现共用同一口径。
+- **T90④** "同题去重 ≥3 条时 items 乱序"复核结论：未复现（保位替换不搬移），
+  补用例锁顺序后关闭该怀疑。
+- 用例：新增 6 条（`test_chunker_cli.py`、`test_chunker_outline_scan.py`、
+  `test_textmetrics.py` 三条、`test_chunker_defect_fixes.py` 一条）。
+- 验证：`ruff` 全绿、`pytest`（忽略 integration）全绿、`doc_audit` 71 份通过、
+  `chunk_regress --fixtures` 题 24 = 基线 24（判据未受扰动）。
+
 ## 2026-12-14（评审第九批：T85 注入面护栏 / T60 豁免收窄 / T81② 显式开关）
 
 - **T85** 被测内容与指令分离：`DATA_OPEN/DATA_CLOSE` + `wrap_data()`，`label_one` / `label_many` /
