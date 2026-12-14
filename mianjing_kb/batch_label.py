@@ -1286,13 +1286,22 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
         # 候选 #38：q_norm_hash 必须对应当前 questions 的真实题干身份，
         # 陈旧/伪造 hash 不得替换既有金标（golden_labels 是 G6b 的判定权威）。
         cur = conn.execute(
-            "SELECT topic, qtype, difficulty FROM questions WHERE q_norm_hash=? LIMIT 1",
+            "SELECT topic, qtype, difficulty FROM questions WHERE q_norm_hash=? "
+            # T95：同 hash 多行拷贝时取哪行必须确定——按 qid 升序（原 `LIMIT 1` 依赖
+            # 查询计划，同一份库可能给出不同预测，金标就会"时对时错"）。
+            "ORDER BY qid LIMIT 1",
             (hk,)).fetchone()
         if cur is None:
             errs.append(f"items[{i}]: q_norm_hash={hk} 在当前 questions 中不存在"
                         "（陈旧清单/身份不符）")
             continue
         cur_topic, cur_qtype, cur_diff = (cur[0] or ""), (cur[1] or ""), cur[2]
+        # T95：同 hash 多行且标签分叉时，"当前预测"没有唯一答案。取最小 qid 那行是确定的，
+        # 但要让调用方看见——否则金标与预测的一致/不一致取决于取到哪份拷贝。
+        n_labels = conn.execute(
+            "SELECT COUNT(DISTINCT COALESCE(topic,'') || '|' || COALESCE(qtype,'') || '|' || "
+            "COALESCE(CAST(difficulty AS TEXT),'')) FROM questions WHERE q_norm_hash=?",
+            (hk,)).fetchone()[0]
         # T97：`disagree`/`keep` 的比对对象是**既有判定权威**（已入库的 gold），没有才比预测。
         old = conn.execute(
             "SELECT topic_gold, qtype_gold, difficulty_gold, verdict FROM golden_labels "
@@ -1406,7 +1415,8 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
                      "topic_gold": tg, "qtype_gold": qg, "difficulty_gold": dg,
                      "verdict": verdict, "blind": 1 if blind else 0,
                      "topic_verdict": tv or None, "qtype_verdict": qv or None,
-                     "difficulty_verdict": dv or None})
+                     "difficulty_verdict": dv or None,
+                     "qid": it.get("qid"), "hash_conflict": 1 if n_labels > 1 else 0})
         counts[verdict] += 1
     if errs:
         return {"ok": False, "errors": errs[:10], "rejected": len(errs),
@@ -1483,6 +1493,10 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
             "dim_disagree": {d: sum(1 for r in rows
                                     if r[f"{d}_verdict"] == "disagree")
                              for d in ("topic", "qtype", "difficulty")},
+            "hash_conflict": sum(r["hash_conflict"] for r in rows),
+            "hash_conflict_qids": [r["qid"] for r in rows if r["hash_conflict"]][:10],
+            "hash_conflict_note": "同 hash 的多份拷贝标签互相矛盾；`agree`/比对按最小 qid 那行取，"
+                                  "这些行的金标与预测能否一致取决于取到哪份拷贝（docs/68 §9.3①/T95）",
             "archived_to": str(archived) if archived else None}
 
 

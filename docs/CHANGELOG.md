@@ -6,6 +6,23 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（T95 落地：同 hash 取行口径钉死 + 矛盾组进报告）
+
+- **取行口径统一为最小 qid**：`golden_load` 取题（原 `LIMIT 1`）、`g6b_golden` 的 staging/questions
+  两侧 join、`--to-csv` 的参照列全部显式 `ORDER BY qid`——`LIMIT 1` 的返回值依赖查询计划，
+  换个索引就可能给出另一个预测，金标会"时对时错"。
+- **矛盾组进报告**：新增 `verify_ledger._hashes_with_conflicting_labels`，`--eval` 的 `detail` 增
+  `hash_conflict` / `hash_conflict_qids` / `hash_conflict_note`，`--golden-load` 返回增
+  `hash_conflict` / `hash_conflict_qids`（同时给 `qid` 便于定位）。门禁**不因矛盾组改判**——
+  把不确定样本剔出分母只会换好看读数。
+- **实测**：`hash_conflict = 35`（177 条金标落在 674 组分叉组里）；读数**零变化**
+  （`topic_acc 0.8114`、`qtype/difficulty 0.7478`），说明现状 `LIMIT 1` 本就等价于最小 `rowid`，
+  这次买到的是确定性与可见性。
+- 未做：按 `canonical_questions` 簇代表行取值（该表无 `qid`/`q_norm_hash` 回指，需先补映射）；
+  674 组分叉本身未合并（打标/切题侧问题）。
+- 新增用例 `test_g6b_reports_hash_conflict_and_uses_min_qid`、`test_golden_load_picks_min_qid_row_and_reports_conflict`；
+  `pytest` 1,708 passed / 6 xfailed。
+
 ## 2026-12-15（代码↔文档一致性复核：docs/29 基线更新、枚举用例、陈旧读数清理）
 
 - **`docs/29` 新增 §0.2 "2026-12-15 金标回灌后的基线"**：177 条金标（agree 80 / disagree 15 / gold 82）、

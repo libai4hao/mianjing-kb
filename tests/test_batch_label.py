@@ -2039,3 +2039,55 @@ def test_system_prompt_declares_hr_priority_over_tech_words():
     assert "自我介绍" in p and "为什么选这个岗位" in p and "职业规划" in p
     # 无词表（自由主题）时不强加封闭词表口径
     assert "一律选 HR与求职" not in bl.build_system_prompt()
+
+
+# ---- T95：同 hash 多行取哪一行必须确定且可见 ----
+
+def test_golden_load_picks_min_qid_row_and_reports_conflict(mini_db, tmp_path):
+    """同 hash 两行标签分叉：取最小 qid 那行，并在返回里报 hash_conflict。"""
+    mini_db.execute("UPDATE questions SET topic='HR与求职', qtype='项目', difficulty=2 "
+                    "WHERE qid=1")
+    # 另一篇文档里同一道题被打了不同标签（qid 更大）
+    mini_db.execute(
+        "INSERT INTO questions (qid, doc_hash, seq, q_text, a_text, qtype, conf, "
+        "q_norm, q_norm_hash, simhash, span_start, span_end, topic, difficulty, extracted_at) "
+        "VALUES (99,'h99',99,'什么是 HashMap？','答案','八股','high','norm99','hash1',0,0,1,"
+        "'Java基础',3,'now')")
+    mini_db.commit()
+    todo = {"source": "questions_export", "items": [
+        {"qid": 1, "q_norm_hash": "hash1", "topic_verdict": "agree",
+         "qtype_verdict": "agree"}]}
+    p = tmp_path / "c.json"
+    p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
+    out = bl.golden_load(mini_db, p)
+    assert out["ok"], out
+    assert out["hash_conflict"] == 1 and out["hash_conflict_qids"] == [1]
+    row = mini_db.execute("SELECT topic_gold, qtype_gold FROM golden_labels "
+                          "WHERE q_norm_hash='hash1'").fetchone()
+    assert tuple(row) == ("HR与求职", "项目")          # 取最小 qid（1），不是 99
+
+
+def test_g6b_reports_hash_conflict_and_uses_min_qid(mini_db, monkeypatch):
+    """G6b 的预测同样取最小 qid，并把矛盾组计数写进 detail。"""
+    from mianjing_kb import verify_ledger as vl
+    mini_db.execute("UPDATE questions SET topic='JVM', qtype='八股', difficulty=3 "
+                    "WHERE qid=1")
+    mini_db.execute(
+        "INSERT INTO questions (qid, doc_hash, seq, q_text, a_text, qtype, conf, "
+        "q_norm, q_norm_hash, simhash, span_start, span_end, topic, difficulty, extracted_at) "
+        "VALUES (99,'h99',99,'什么是 HashMap？','答案','八股','high','norm99','hash1',0,0,1,"
+        "'Java基础',3,'now')")
+    # 凑到 G6B_MIN_N 才走判准确率的分支；其余 50 条预测与金标一致
+    for qid in range(5, 55):
+        _add_question(mini_db, qid, f"题{qid}", "JVM")
+    for h, qid in [("hash1", 1)] + [(f"hash{q}", q) for q in range(5, 55)]:
+        mini_db.execute("INSERT INTO golden_labels (q_norm_hash, q_text, topic_gold, qtype_gold, "
+                        "difficulty_gold, annotator, created_at) VALUES (?,?,?,?,?,?,?)",
+                        (h, "t", "JVM", "八股", 3, "t", "now"))
+    mini_db.commit()
+    g = vl.g6b_golden(mini_db)
+    d = g["detail"]
+    assert d["matched"] == 51
+    assert d["hash_conflict"] == 1 and d["hash_conflict_qids"]
+    # 预测取 qid=1（JVM）→ 51/51；若取到 qid=99（Java基础）则是 50/51
+    assert d["topic_acc"] == 1.0

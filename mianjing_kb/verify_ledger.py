@@ -783,6 +783,31 @@ def _wilson_upper(k: int, n: int, z: float = 1.96) -> float:
     return min(1.0, (centre + margin) / d)
 
 
+def _hashes_with_conflicting_labels(conn, hashes) -> list[str]:
+    """这些 hash 里，`questions` 的多行拷贝是否给出不同 (topic,qtype,difficulty)。
+
+    T95：`questions` 按文档存，同一 `q_norm_hash` 可能来自多篇 md 且标签分叉（生产实测
+    12,162 个 hash 里 674 组矛盾）。取最小 qid 那行是**确定**的，但"这道题的预测"本身
+    不唯一，报告里必须能看见，否则读数被误当成与取样无关的真值。
+    """
+    hashes = [h for h in hashes if h]
+    if not hashes:
+        return []
+    out: list[str] = []
+    uniq = list(dict.fromkeys(hashes))
+    for i in range(0, len(uniq), 400):          # 避开 SQLite 变量上限
+        chunk = uniq[i:i + 400]
+        ph = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            "SELECT q_norm_hash FROM questions WHERE q_norm_hash IN "
+            f"({ph}) AND topic IS NOT NULL AND topic != '' "
+            "GROUP BY q_norm_hash HAVING COUNT(DISTINCT "
+            "COALESCE(topic,'') || '|' || COALESCE(qtype,'') || '|' || "
+            "COALESCE(CAST(difficulty AS TEXT),'')) > 1", chunk).fetchall()
+        out.extend(r[0] for r in rows)
+    return sorted(out)
+
+
 def g6b_golden(kb_conn) -> dict:
     """G6b 金标抽检（批次二 G3，2026-11-19——docs/15 G6 规格"抽检 50 题准确率 ≥0.8"
     从人工环节变自动门禁）。
@@ -824,7 +849,9 @@ def g6b_golden(kb_conn) -> dict:
         "       s.topic, s.qtype, s.difficulty "
         "FROM golden_labels g JOIN labels_staging s ON s.q_norm_hash=g.q_norm_hash "
         "JOIN questions q ON q.qid=s.qid AND q.q_norm_hash=s.q_norm_hash "
-        "WHERE s.review_state IS NOT 'disagree' AND s.review_state IS NOT 'pending'").fetchall()
+        "WHERE s.review_state IS NOT 'disagree' AND s.review_state IS NOT 'pending' "
+        # T95：同 hash 多行时"取哪一行"必须确定——按 qid 升序，去重逻辑取首行。
+        "ORDER BY s.qid").fetchall()
     try:
         q_rows = kb_conn.execute(
             f"SELECT g.q_norm_hash, g.topic_gold, g.qtype_gold, g.difficulty_gold, {prov}, "
@@ -832,7 +859,8 @@ def g6b_golden(kb_conn) -> dict:
             "FROM golden_labels g JOIN questions q ON q.q_norm_hash=g.q_norm_hash "
             # 没打过 topic 的题在库里等于"未打标"，拿它当预测会把准确率算成错——
             # staging 侧被 pending/disagree 排除的题也走这里，不能拿 NULL 顶数。
-            "WHERE q.topic IS NOT NULL AND q.topic != ''").fetchall()
+            "WHERE q.topic IS NOT NULL AND q.topic != '' "
+            "ORDER BY q.qid").fetchall()
     except sqlite3.OperationalError:      # 老库无 q_norm_hash 列 → 保持原语义（无交集）
         q_rows = []
     n_staging = len({r["q_norm_hash"] for r in staging_rows})
@@ -843,13 +871,17 @@ def g6b_golden(kb_conn) -> dict:
               else "staging" if staging_rows else "questions")
     # 同 hash 的多份拷贝（同一题出现在多篇源文档）算一次抽检：否则重复行把 n 放大、
     # 让置信区间与准确率都失去统计意义（2026-11-24：60 条金标被 149 行拷贝撑到 149）。
-    # 每 hash 取一条；有 topic 的优先（拷贝间若仍有分歧，取有标签的那条）。
+    # 每 hash 取一条；SQL 已按 qid 排序，这里"先到先得"即**最小 qid** 那一行（T95：
+    # 原先 `LIMIT 1`/无序扫描的取值依赖查询计划，同一份库可能给出不同预测）。
     uniq: dict[str, object] = {}
     for r in rows:
         cur = uniq.get(r["q_norm_hash"])
         if cur is None or (not cur["topic"] and r["topic"]):
             uniq[r["q_norm_hash"]] = r
     rows = list(uniq.values())
+    # T95：同 hash 多行且标签互相矛盾时，"这道题的预测"本身没有唯一答案——
+    # 门禁不因此改判（否则会变成"把不确定样本剔出分母换好看读数"），但必须可见。
+    conflicted = _hashes_with_conflicting_labels(kb_conn, list(uniq))
     n = len(rows)
     if n == 0:
         return _gate("G6b", "金标抽检", "硬", "WARN", [],
@@ -859,6 +891,8 @@ def g6b_golden(kb_conn) -> dict:
     if n < G6B_MIN_N:
         return _gate("G6b", "金标抽检", "硬", "WARN", [],
                      {"golden": n_gold, "matched": n, "source": source,
+                      "hash_conflict": len(conflicted),
+                      "hash_conflict_qids": conflicted[:10],
                       "note": f"样本 {n} < {G6B_MIN_N} 不足以判准确率——样本不足，未判（不等于通过）"},
                      sql)
     from mianjing_kb.kb.vocab import topic_family_root
@@ -953,6 +987,10 @@ def g6b_golden(kb_conn) -> dict:
                   "difficulty_acc": round(diff_acc, 4) if diff_acc is not None else None,
                   "weak_topics": weak, "weak_topics_strict": weak_strict,
                   "weak_topics_detail": weak_detail,
+                  "hash_conflict": len(conflicted),
+                  "hash_conflict_qids": conflicted[:10],
+                  "hash_conflict_note": "同 hash 的多份拷贝标签互相矛盾：上面的预测取最小 qid 那行，"
+                                        "这些题的准确率取决于取哪一行（docs/68 §9.3①/T95）",
                   "bias": bias,
                   "matrix": matrix,
                   "matrix_family": matrix_family}, sql)
