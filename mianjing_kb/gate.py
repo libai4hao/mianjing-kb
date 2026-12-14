@@ -694,6 +694,46 @@ def _write_md_dir_ledger(conn, md_dir: Path) -> None:
             conn.execute("DELETE FROM gate_results WHERE md_path=?", (old["md_path"],))
 
 
+def uncovered_audit_rows(conn, covered: set[str]) -> list[dict]:
+    """本次 audit 没覆盖到、但仍留着的 audit 私有判定（T44 #25）。
+
+    划定范围的依据不是猜来源，而是 `gate_results` 本身的所有权：`--audit` 写的行
+    一定带 `doc_hash`（`--md-dir` 写的行 `doc_hash` 为 NULL，见 T51）。所以
+    "doc_hash 非空且不在本轮 covered 集里" = **曾经由 convert_log 驱动判过、这一轮日志里没了**。
+    这类行如果还是 pass，就是"遗漏源保留陈旧 pass"：源可能已退役/被裁出日志，但
+    `extract --require-gate` 仍会按它放行。
+    """
+    if not covered:
+        return conn.execute(
+            "SELECT md_path, doc_hash, verdict, checked_at FROM gate_results "
+            "WHERE doc_hash IS NOT NULL ORDER BY md_path").fetchall()
+    rows = conn.execute(
+        "SELECT md_path, doc_hash, verdict, checked_at FROM gate_results "
+        "WHERE doc_hash IS NOT NULL ORDER BY md_path").fetchall()
+    return [r for r in rows if r["doc_hash"] not in covered]
+
+
+def revoke_uncovered_passes(conn, uncovered: list[dict]) -> int:
+    """把遗漏源的 pass 降成 review（写 note 说明原因），并同步 source_documents。
+
+    只动 `verdict='pass'` 的行：fail/review 本来就是拦着的，撤销没有意义。
+    不动 `md_path` 与 `md_hash`——溯源要看"当时判的是哪个文件、什么内容"。
+    """
+    n = 0
+    for r in uncovered:
+        if (r["verdict"] or "") != "pass":
+            continue
+        conn.execute(
+            "UPDATE gate_results SET verdict='review', checked_at=? WHERE md_path=?",
+            (datetime.now().strftime(NOW_FMT), r["md_path"]))
+        conn.execute(
+            "UPDATE source_documents SET gate_result='review', "
+            "note=COALESCE(note,'') || ' [audit-missing]' WHERE doc_hash=?",
+            (r["doc_hash"],))
+        n += 1
+    return n
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="md 产物文本质量门禁（三态 pass/review/fail）")
     mode = ap.add_mutually_exclusive_group()
@@ -713,6 +753,10 @@ def main(argv=None) -> int:
                          "registry 缺行或身份对账纠正时返回 1（评审 T52）")
     ap.add_argument("--max-abnormal", type=float, default=0.10,
                     help="--strict 下的异常率上限（默认 0.10）")
+    ap.add_argument("--no-revoke-missing", action="store_true",
+                    help="T44 #25：不撤销'本轮 audit 未覆盖的 pass'（默认撤销成 review 并记 note）")
+    ap.add_argument("--strict-missing", action="store_true",
+                    help="T44 #25：存在未覆盖的 audit pass 时非 0 退出（CI 用；配合默认撤销）")
     args = ap.parse_args(argv)
 
     if args.sentinel:
@@ -740,7 +784,9 @@ def main(argv=None) -> int:
         # 与 status 读到 JSONDecodeError，把"有结论"退化成"读不出来"。
         atomic.atomic_write_text(out_path, json.dumps(report, ensure_ascii=False, indent=1))
 
-    if not args.no_db:
+    covered = {r["doc_hash"] for r in report["rows"] if r.get("doc_hash")}
+    uncovered = []
+    if not args.no_db and args.audit:
         db_path = Path(args.db)
         try:
             with wlock.write_lock("kb", tool="gate", build_dir=db_path.parent, target=db_path):
@@ -748,6 +794,11 @@ def main(argv=None) -> int:
                 try:
                     if args.audit:
                         _write_audit_ledger(conn, report["rows"])
+                        uncovered = uncovered_audit_rows(conn, covered)
+                        revoked = 0 if args.no_revoke_missing else revoke_uncovered_passes(
+                            conn, uncovered)
+                        report["summary"]["uncovered_audit_rows"] = len(uncovered)
+                        report["summary"]["revoked_stale_passes"] = revoked
                     else:
                         _write_md_dir_ledger(conn, Path(args.md_dir))
                     conn.commit()
@@ -758,6 +809,13 @@ def main(argv=None) -> int:
                               "note": "另有工具在写 kb.sqlite；gate 台账未写入，但报告已落盘"},
                              ensure_ascii=False, indent=1))
             return 2
+        if uncovered:
+            # 报告已落盘，这里补写一次带撤销计数的版本（summary 是在写库后才拿到的）
+            if out_path is not None:
+                atomic.atomic_write_text(out_path, json.dumps(report, ensure_ascii=False, indent=1))
+            print(f"[warn] {len(uncovered)} 条 audit 判定本轮未被覆盖（源已不在 convert_log ok 集）；"
+                  f"撤销陈旧 pass {report['summary']['revoked_stale_passes']} 条，详见报告 "
+                  f"uncovered_audit_rows", file=sys.stderr)
 
     print(json.dumps(report["summary"], ensure_ascii=False, indent=2))
     bad = [r for r in report["rows"] if r["state"] != "pass"]
@@ -784,6 +842,10 @@ def main(argv=None) -> int:
                   f"identity_mismatch={mismatch} real_collisions={real} "
                   f"abnormal_rate={abnormal:.4f}（上限 {args.max_abnormal:.2f}）", file=sys.stderr)
             return 1
+    if args.strict_missing and uncovered:
+        print(f"[strict-missing] {len(uncovered)} 条 audit 判定未被本轮覆盖（convert_log 里没有）；"
+              f"已撤销陈旧 pass，需要重跑 convert 或按缺源处理", file=sys.stderr)
+        return 1
     return 0
 
 

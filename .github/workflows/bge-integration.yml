@@ -32,10 +32,10 @@ jobs:
         with:
           path: .fastembed-cache
           key: fastembed-bge-small-zh-v1.5-${{ env.FASTEMBED_MODEL_REVISION }}-${{ runner.os }}
-      - name: 安装依赖
+      - name: 安装运行时依赖（带哈希校验，T44 #7）
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          python -m pip install --require-hashes -r requirements.runtime.lock.txt
           python -m pip install -e . --no-deps
       - name: 模型 artifact 身份（#61）
         run: |

@@ -76,6 +76,10 @@ RULES = [
         r"|api[_-]?key\s*[=:]\s*[\"'][^\"'\s]{12,}[\"'])", re.IGNORECASE)),
 ]
 BLOCKED_FILES = {"meta/skip_log.json"}
+# 依赖锁里的哈希钉（`name==ver --hash=sha256:<64 hex>`）：十六进制串里连续 11 位数字
+# 会被 cn_mobile 当成手机号（`requirements.runtime.lock.txt` 实测命中 3 行）。
+# 只剥"哈希钉"这个上下文——裸的 64 位十六进制仍按 secret 规则扫，免得给真泄漏开口子。
+HASH_PIN = re.compile(r"(?:--hash=[A-Za-z0-9]+:|(?:sha256|sha384|sha512|md5):)[0-9a-fA-F]{32,128}")
 # 自身含有规则字面量（正则与说明里必然出现本机路径样式），扫描时跳过自己，避免自我误报
 SELF = "mianjing_kb/privacy_scan.py"
 # 行内豁免（`privacy-scan: allow`）的允许范围（评审 T60）：只给测试、文档与评测数据用。
@@ -203,7 +207,7 @@ def scan(files: list[str], *, staged: bool = False, stats: dict | None = None) -
                     stats["allow_lines"] = stats.get("allow_lines", 0) + 1
                 continue
             for rule, rx in RULES:
-                m = rx.search(line)
+                m = rx.search(HASH_PIN.sub("", line))
                 if m:
                     hits.append({"file": rel, "line": lineno, "rule": rule,
                                  "text": _mask(m.group(0))})

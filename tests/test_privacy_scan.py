@@ -187,3 +187,18 @@ def test_allow_lines_are_counted(tmp_path, monkeypatch):
     stats: dict = {}
     assert ps.scan([rel], stats=stats) == []
     assert stats.get("allow_lines") == 1
+
+
+def test_hash_pins_not_mistaken_for_mobile(tmp_path, monkeypatch):
+    """依赖锁里的 `--hash=sha256:<hex>`：十六进制里连续 11 位数字会被当成手机号
+    （`requirements.runtime.lock.txt` 实测命中 3 行）。哈希钉要剥掉，裸十六进制不剥。"""
+    # 构造一段含连续 11 位数字的十六进制（不写字面量，否则本文件自己先被门禁命中）
+    digits = "1" + "38" + "1" + "2345678"
+    digest = (("ab" * 20) + digits + ("cd" * 6) + "ee")[:64]
+    lock = ("pkg==1.0 \\" + chr(10) + "    --hash=sha256:" + digest + chr(10)
+            + "anchor = sha256:" + digest + chr(10))
+    assert _hits(tmp_path, monkeypatch, "requirements.x.lock.txt", lock) == []
+
+    # 同样的数字连串出现在普通文本（不是哈希钉）里仍要命中，别把口子开成"带 sha256: 就放过"
+    plain = "id=" + digest + chr(10)
+    assert [h["rule"] for h in _hits(tmp_path, monkeypatch, "plain.txt", plain)] == ["cn_mobile"]

@@ -6,6 +6,22 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（#25 audit 遗漏源撤销陈旧 pass；#7 运行时依赖哈希锁进 CI）
+
+- `gate --audit`：写完台账立刻算"`doc_hash` 非空但不在本轮 covered 集"的行（= 曾判过、这轮
+  `convert_log` 里没了），默认把其中 `pass` 的降成 `review`，同步 `source_documents.gate_result`
+  并给 `note` 追加 ` [audit-missing]`；不动 `md_path/md_hash`。`summary` 新增
+  `uncovered_audit_rows`/`revoked_stale_passes`，有遗漏时重写报告并 warn。
+  `--no-revoke-missing` 只看不撤，`--strict-missing` 有遗漏非 0 退出（CI 用）。
+  生产库核对"pass 但不在 ok 集"= 0 条（零影响，前瞻用）。
+- `scripts/gen_runtime_lock.py` + `requirements.runtime.lock.txt`：只锁运行时依赖（不含 `[dev]`），
+  每行带 PyPI 该版本全部分发文件的 sha256（39 包 / 790 条），`--check` 离线比对。
+  `ci.yml` 两个作业与 `bge-integration.yml` 改 `--require-hashes` 安装，CI 加 `--check` 步骤。
+- 用例：`tests/test_audit_missing_sources.py` ×4、`tests/test_runtime_lock.py` ×3。
+- `privacy_scan`：新增 `HASH_PIN` 剥除（`--hash=<algo>:<hex>` / `sha256:<hex>` 等），修掉锁文件里
+  十六进制串被 `cn_mobile` 当手机号的误报；裸十六进制仍按原规则扫。`privacy_scan.py` 261 行
+  （`docs/68` §2.2 行数表同步）。
+
 ## 2026-12-15（#64 残余②：外部库交接改私有副本；T20 第二批金标清单导出）
 
 - `kb/paths.staged_copy()`：`open_verified` 读一次 → 写进 `mkdtemp` 私有目录 → 外部库打开**副本**。

@@ -25,12 +25,12 @@ jobs:
           cache: pip
           # T44 #7：缓存键绑定依赖清单，改了依赖就不会再命中旧缓存
           cache-dependency-path: |
-            requirements.txt
+            requirements.runtime.lock.txt
             pyproject.toml
-      - name: 安装依赖（Linux）
+      - name: 安装运行时依赖（带哈希校验，T44 #7）
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          python -m pip install --require-hashes -r requirements.runtime.lock.txt
           python -m pip install -e . --no-deps
           python -m pip check
       - name: 包可导入（不得顶层依赖 win32com）
@@ -55,14 +55,21 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: |
-            requirements.txt
+            requirements.runtime.lock.txt
             pyproject.toml
 
-      - name: 安装依赖（含平台标记的 pywin32）
+      - name: 安装运行时依赖（带哈希校验，T44 #7）
         run: |
           python -m pip install --upgrade pip
-          # 走 extras：运行时依赖取自 pyproject，开发工具（pytest/ruff/openpyxl）取自 [dev]
+          python -m pip install --require-hashes -r requirements.runtime.lock.txt
+
+      - name: 安装开发工具（[dev]，不锁哈希）
+        run: |
+          # 运行时依赖已按哈希锁装好，这里只补 pytest/ruff/openpyxl 等开发工具
           python -m pip install -e ".[dev]"
+
+      - name: 运行时锁与 pyproject 一致（T44 #7）
+        run: python scripts/gen_runtime_lock.py --check
 
       - name: ruff
         run: python -m ruff check mianjing_kb tests scripts
