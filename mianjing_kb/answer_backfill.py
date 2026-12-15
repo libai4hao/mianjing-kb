@@ -32,6 +32,7 @@ import json
 import math
 import re
 import sqlite3
+import subprocess
 import sys
 import time
 from collections import deque
@@ -115,19 +116,23 @@ def pick_targets(conn, limit: int = 0, states: tuple[str, ...] | None = None,
     return kept[:limit] if limit else kept
 
 
-def accept(conn, qids: list[int | str]) -> dict:
+def accept(conn, qids: list[int | str], *, confirmer: str = "") -> dict:
     """人工复核通过：`llm_unverified` → `llm`（只动未复核且有正文的行，重复执行无副作用）。
 
     `ANSWER_BLANK_SQL` 的否定是防"复核一个空壳"：异常的 `llm_unverified` 空行转正后会
     变成 `llm`，而 G10 只对 `llm_unverified` 查"必须有正文"，转正即逃出该硬判据。
+
+    `confirmer` 记谁背的书（迁移 030 的 `answer_confirmer`，对称 028 给金标加的
+    `human_confirmer`）：只改来源不留人的话，"复核过"在库内不可审计。空串表示调用方
+    没传，此时只写时间戳——把"没有人名但确实有人跑了命令"和"没人复核"区分开。
     """
     done = 0
     with conn:
         for q in qids:
             cur = conn.execute(
-                "UPDATE questions SET answer_source=? WHERE qid=? AND answer_source=? "
-                f"AND NOT {ANSWER_BLANK_SQL}",
-                (VERIFIED, q, UNVERIFIED))
+                "UPDATE questions SET answer_source=?, answer_confirmed_at=?, "
+                f"answer_confirmer=? WHERE qid=? AND answer_source=? AND NOT {ANSWER_BLANK_SQL}",
+                (VERIFIED, _now_ms(), confirmer or None, q, UNVERIFIED))
             done += max(0, cur.rowcount)
     return {"requested": len(qids), "accepted": done,
             "not_unverified": len(qids) - done}
@@ -147,7 +152,8 @@ def reject(conn, items: dict[int, str], *, source: str = "manual") -> dict:
                 continue                        # qid 不存在：不写孤儿日志
             rolled += conn.execute(
                 "UPDATE questions SET a_text='', answer_source='', answer_model=NULL, "
-                "answered_at=NULL, answer_state=? WHERE qid=? "
+                "answered_at=NULL, answer_state=?, answer_confirmed_at=NULL, "
+                "answer_confirmer=NULL WHERE qid=? "
                 # 判空必须走 ANSWER_BLANK_SQL：`a_text='\r'` 这类只含空白字符的行
                 # 用 `COALESCE(a_text,'')=''` 会判成"有答案"，于是要点句被守卫挡下、
                 # 状态改不成 rejected（2026-12-15 实测 9 条）。
@@ -426,6 +432,23 @@ def _parse_rejects(spec: str) -> dict[int, str]:
     return out
 
 
+def _default_confirmer() -> str:
+    """没传 `--confirmer` 时的兜底：git 用户名，再不行记 `unattributed`。
+
+    故意不编造人名：`unattributed` 至少说明"确实有人跑了命令但没留名"，
+    与"没人复核（`answer_confirmed_at` 为空）"是两件事。
+    """
+    try:
+        out = subprocess.run(["git", "config", "user.name"], capture_output=True,
+                             text=True, timeout=5)
+        name = (out.stdout or "").strip()
+        if name:
+            return name
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "unattributed"
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="空答案批量补答（本地模型，留痕可回滚）")
     ap.add_argument("--db", default=str(config.DB_PATH))
@@ -446,12 +469,17 @@ def main(argv=None) -> int:
     ap.add_argument("--accept", default="",
                     help="人工复核通过：把 llm_unverified 转 llm。传逗号分隔 qid 或文件路径"
                          "（文件里提取所有整数，兼容 review CSV）")
+    ap.add_argument("--confirmer", default="",
+                    help="配合 --accept：记谁背的书（写入 answer_confirmer，迁移 030）。"
+                         "默认取 git config user.name")
     ap.add_argument("--qids", default="",
                     help="显式点名补这些题（逗号分隔 qid 或文件路径），绕过 MIN_Q_CHARS；"
                          "仍走碎片过滤与写库守卫。用于 `自我介绍` 这类短题干")
     ap.add_argument("--reject", default="",
                     help="人工判定不补答：清正文、标 rejected、写 q_reject_log。"
                          "传 CSV（每行 `qid,理由`），或文件路径")
+    ap.add_argument("--source", default="manual",
+                    help="配合 --reject：写进 q_reject_log.source 的批次标记（默认 manual）")
     args = ap.parse_args(argv)
     if args.limit is not None and args.limit < 0:
         # SQL 的 LIMIT -1 等于不限制：--limit -1 会把"预览"变成全量调用（ISSUE-07 同类）
@@ -492,13 +520,16 @@ def main(argv=None) -> int:
                     qids = _parse_qids(args.accept)
                     if not qids:
                         ap.error("--accept 里没解析到 qid")
-                    print(json.dumps(accept(conn, qids), ensure_ascii=False))
+                    confirmer = args.confirmer.strip() or _default_confirmer()
+                    print(json.dumps({**accept(conn, qids, confirmer=confirmer),
+                                      "confirmer": confirmer}, ensure_ascii=False))
                     return 0
                 if want_reject:
                     items = _parse_rejects(args.reject)
                     if not items:
                         ap.error("--reject 里没解析到 `qid,理由` 行")
-                    print(json.dumps(reject(conn, items), ensure_ascii=False))
+                    print(json.dumps(reject(conn, items, source=args.source.strip() or "manual"),
+                                     ensure_ascii=False))
                     return 0
                 if want_qids:
                     picked, blocked = pick_by_qids(conn, _parse_qids(args.qids),

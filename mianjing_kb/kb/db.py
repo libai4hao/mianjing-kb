@@ -782,6 +782,24 @@ def _ensure_golden_human_confirm(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE golden_labels ADD COLUMN {col} TEXT")
 
 
+def _ensure_answer_confirm(conn: sqlite3.Connection) -> None:
+    """030：补答转正的人工留痕（2026-12-15）。
+
+    `answer_source='llm'` 只说明"这条答案来自模型且被复核过"，**谁在何时复核的**没有落处
+    ——`answer_backfill --accept` 跑完只改来源，审计时只能翻终端历史。与 028 给金标加
+    `human_confirmed_at`/`human_confirmer` 是同一个缺口、同一套解法：
+
+    - `answer_confirmed_at` = 转正时间（空 = 未经人工确认的 `llm`，即历史批次）；
+    - `answer_confirmer`   = 确认人/批次标识（`--confirmer` 传什么就记什么）。
+
+    两列与 `answer_source` 分开：来源说"答案从哪来"，这两列说"谁背书"，
+    回滚（`reject()`）时一并清空——同一条答案被驳回后，原先的背书自然失效。
+    """
+    for col in ("answer_confirmed_at", "answer_confirmer"):
+        if not _column_exists(conn, "questions", col):
+            conn.execute(f"ALTER TABLE questions ADD COLUMN {col} TEXT")
+
+
 def _ensure_q_reject_log(conn: sqlite3.Connection) -> None:
     """029：补答拒绝留痕（2026-12-15）。
 
@@ -833,6 +851,7 @@ MIGRATIONS = [    ("001_init", _init_schema),
     ("027_golden_label_dim_verdicts", _ensure_golden_label_dim_verdicts),
     ("028_golden_human_confirm", _ensure_golden_human_confirm),
     ("029_q_reject_log", _ensure_q_reject_log),
+    ("030_answer_confirm", _ensure_answer_confirm),
 ]
 
 

@@ -6,6 +6,25 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（第十四轮：复核人留痕 030 + 复核工序工具化）
+
+- **迁移 030 `answer_confirm`**：`questions` 加 `answer_confirmed_at`/`answer_confirmer`。
+  `answer_source='llm'` 只说"来自模型且复核过"，**谁在何时复核**原先没有落处——与 028 给金标加
+  `human_confirmed_at`/`human_confirmer` 同一个缺口。`accept(confirmer=)` 写背书，
+  `reject()` 一并清空（驳回后原背书失效）。`confirmer` 缺省取 `git config user.name`，
+  再不行记 `unattributed`，不编造人名。
+- **新增 `answer_review.py`**：把 `docs/70` §12.3 的"事实点筛 + 概念抽样"固化成两道工序
+  （`--out` 出清单 → 填 `verdict` → `--apply` 分流）。**留空的行一律不动**：没判定≠通过。
+  `--state llm` 支持回扫已转正的行（对应 §13.3 的漏扫教训）；`--sample` 带 `--seed` 可复现。
+- **正则补盲**：`链表达到 8 且容量不小于 64 才树化` 首版没命中（只有"至少/最多"），
+  已补 `不小于|不大于|不低于|不高于|阈值`。
+- **首次全扫读数**：`llm` 4,126 条里 **380 条含事实点（9.2%）**，清单落到
+  `vibe-coding-review/mianjing-kb/复核清单-llm-20261215.csv`。抽 14 条核：事实错误 **0**；
+  但揪出 3 条"题干本身是答案句"，已驳回（`source='review-answer-20261215'`）。
+  `llm` 里"无问号且 ≥15 字"1,494 条（36%）混着陈述式正常题与纯答案句，结构判据分不开，
+  留作专项。
+- `answer_backfill --reject` 新增 `--source`，可按批次标记而不是全归 `manual`。
+
 ## 2026-12-15（第十三轮：点名补短题干 + 补答池清零 + 答案小标题边界）
 
 - **`--qids` 显式点名通道**：`pick_by_qids()` 绕过 `MIN_Q_CHARS`（`手写快排`/`自我介绍` 这类

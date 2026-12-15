@@ -486,3 +486,26 @@ def test_reject_treats_whitespace_only_answer_as_empty(conn):
     assert res == {"rejected": 1, "logged": 1}
     row = conn.execute("SELECT a_text, answer_state FROM questions WHERE qid=1").fetchone()
     assert row["a_text"] == "" and row["answer_state"] == "rejected"
+
+
+def test_accept_records_who_confirmed(conn):
+    """迁移 030：转正要留下"谁在哪一刻背的书"，只改来源等于复核不可审计。"""
+    conn.execute("UPDATE questions SET a_text='模型答案', answer_source='llm_unverified' WHERE qid=1")
+    conn.commit()
+    assert ab.accept(conn, [1], confirmer="li@review-20261215")["accepted"] == 1
+    row = conn.execute("SELECT answer_source, answer_confirmed_at, answer_confirmer "
+                       "FROM questions WHERE qid=1").fetchone()
+    assert row["answer_source"] == "llm"
+    assert row["answer_confirmed_at"] and row["answer_confirmer"] == "li@review-20261215"
+
+
+def test_reject_clears_previous_confirmation(conn):
+    """驳回过之后，原先的"有人背书"必须失效，否则审计会看到一条已驳回却仍带确认的答案。"""
+    conn.execute("UPDATE questions SET a_text='模型答案', answer_source='llm_unverified' WHERE qid=1")
+    conn.commit()
+    ab.accept(conn, [1], confirmer="li")
+    ab.reject(conn, {1: "事实错误"}, source="t")
+    row = conn.execute("SELECT answer_source, answer_confirmed_at, answer_confirmer "
+                       "FROM questions WHERE qid=1").fetchone()
+    assert row["answer_source"] == ""
+    assert row["answer_confirmed_at"] is None and row["answer_confirmer"] is None
