@@ -27,7 +27,7 @@
   backfill_plan.csv                        G1/G2 FAIL 项即补录清单（门禁即清单）
 
 用法：
-    python -m mianjing_kb.verify_ledger            # G1-G5 + G6（刷新后必跑）
+    python -m mianjing_kb.verify_ledger            # G1-G5 + G6/G6b + G8 + G10（刷新后必跑）
     python -m mianjing_kb.verify_ledger --docs     # 加 G7（pre-commit / 文档变更后）
 """
 from __future__ import annotations
@@ -307,6 +307,11 @@ def g1_coverage(kb_conn, out_conn, skip: dict[str, str],
     n_ledger_q = _count(kb_conn, "SELECT COUNT(*) FROM questions")
     n_out_q = _count(out_conn, "SELECT COUNT(*) FROM questions")
     n_out_docs = _count(out_conn, "SELECT COUNT(*) FROM documents")
+    # `_count` 缺表时返回 None；差额必须跟着变成 None，不能拿 None 去相减
+    # （2026-12-15 复核：`n_ledger_q - n_out_q` 在缺 questions 表的工作库上直接 TypeError，
+    #  "缺表不崩 G1"的守卫等于没生效）。
+    delta_q = (n_ledger_q - n_out_q
+               if n_ledger_q is not None and n_out_q is not None else None)
     try:
         q_by_status = {(r[0] or "(无源文档)"): r[1] for r in kb_conn.execute(
             "SELECT sd.status, COUNT(*) FROM questions q "
@@ -328,7 +333,7 @@ def g1_coverage(kb_conn, out_conn, skip: dict[str, str],
                       "retrieval_documents": n_out_docs,
                       "ledger_questions_by_source_status": q_by_status,
                       "ledger_questions_ingested": n_q_ingested,
-                      "delta_questions": n_ledger_q - n_out_q,
+                      "delta_questions": delta_q,
                       "note": "检索库题数 = 工作库题数 −（源文档状态非 ingested 的题）"
                               "−（无源文档的孤儿题中，doc_hash 不在 build_db 合格镜像集里的部分）；"
                               "差额是入池口径，不是丢数据。三个数口径不同，不可直接相减比较。"},
@@ -1293,7 +1298,7 @@ def write_report(build_dir: Path, gates: list[dict], elapsed: float,
              f"- 强制门禁：{'、'.join(ENFORCED_GATES)}（SKIP 按失败处理，与 refresh.check_gates 同口径）",
              f"- 未跑成的门（SKIP）：{'、'.join(hard_skip) if hard_skip else '无'}",
              f"- 数据库指纹：`{json.dumps(summary['db_identity'], ensure_ascii=False)}`",
-             "- 口径：G1-G5 刷新后必跑；G6/G6b 打标后；G7 pre-commit（--docs）", ""]
+             "- 口径：G1-G5、G8、G10 刷新后必跑；G6/G6b 打标后；G7 pre-commit（--docs）；G9 在 refresh 内（软门）", ""]
     for g in gates:
         n = len(g["fails"])
         lines.append(f"## {g['id']} {g['name']} — {g['state']}（{g['level']}，问题 {n} 项）")

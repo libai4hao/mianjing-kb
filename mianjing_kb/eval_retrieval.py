@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -134,6 +135,10 @@ def _live_qnorm(con, keys: list[str]) -> set[str] | None:
     返回 None＝**没判过**：没有可校验的键，或库没有该列（测试小库/旧库）。
     注意空键集必须返回 None 而不是空 set——空 set 会让 `expectations_checked` 报 true，
     等于声称"已校验"而实际一个键都没查。
+
+    降级条件必须**窄**（与 `embed_questions.question_set_hash` 同一口径）：只有"缺列"这一种
+    情况可以退成 None，其它 SQL 错误一律抛出去。兜底过宽时，一次锁冲突/语法错误会被静默
+    报成"没判过"，死期望不再被剔除，指标被压低而门禁显示 WARN——正是本校验要防的那种静默。
     """
     if not keys:
         return None
@@ -141,7 +146,9 @@ def _live_qnorm(con, keys: list[str]) -> set[str] | None:
         rows = con.execute(
             "SELECT DISTINCT q_norm_hash FROM questions WHERE q_norm_hash IN (%s)"
             % ",".join("?" for _ in keys), keys).fetchall()
-    except Exception:  # noqa: BLE001 —— 旧库/测试小库没有 q_norm_hash 列
+    except sqlite3.OperationalError as ex:
+        if "q_norm_hash" not in str(ex):   # 缺列以外的错误不吞
+            raise
         return None
     return {str(r[0]) for r in rows if r[0]}
 
@@ -191,6 +198,9 @@ def _live_full_keys(con, qnorm_keys: list[str]) -> dict[str, list[str]] | None:
     但同一归一题干仍在别的文档下。recall 按 `q_norm_hash` 匹配，**指标不受影响**，
     所以不能当失效项剔除；但金标指向了一份已退役的文档，人工审核清单会显示"库内找不到"，
     必须显式记成"重新锚定"警告，而不是静默通过。
+
+    与 `_live_qnorm` 同口径：只有缺列（q_key / doc_hash / q_norm_hash）才退成 None，
+    其它 SQL 错误抛出去——否则真实故障会被报成"没判过"，漂移检测静默失效。
     """
     if not qnorm_keys:
         return None
@@ -199,7 +209,9 @@ def _live_full_keys(con, qnorm_keys: list[str]) -> dict[str, list[str]] | None:
             "SELECT q_norm_hash, COALESCE(NULLIF(q_key,''), doc_hash || ':' || q_norm_hash) "
             "FROM questions WHERE q_norm_hash IN (%s)" % ",".join("?" for _ in qnorm_keys),
             qnorm_keys).fetchall()
-    except Exception:  # noqa: BLE001 —— 旧库/测试小库没有 q_key/doc_hash 列
+    except sqlite3.OperationalError as ex:
+        if not any(col in str(ex) for col in ("q_key", "doc_hash", "q_norm_hash")):
+            raise
         return None
     out: dict[str, set] = {}
     for qn, full in rows:

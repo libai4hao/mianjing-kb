@@ -272,7 +272,7 @@ def main(argv=None) -> int:
         print(json.dumps({
             "verdict": "ABORT",
             "why": "build_db 会 DROP 向量表并重写线上 面经库.db，已禁止直跑",
-            "note": ("请用 kb refresh（内部建影子库 + G1–G5/G8 + 原子切换 + reembed）；"
+            "note": ("请用 kb refresh（内部建影子库 + G1–G5/G8/G10 + 原子切换 + reembed）；"
                      "确需排障请加 --direct，并在之后跑 embed 补向量"),
         }, ensure_ascii=False, indent=1))
         return 2

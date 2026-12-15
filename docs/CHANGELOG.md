@@ -6,6 +6,27 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（第六轮：code review + 代码/文档一致性核对）
+
+- **修 G1 三库对账的崩溃**：`_count()` 缺表返回 `None` 的守卫没生效——紧接着 `n_ledger_q - n_out_q`
+  直接 `TypeError`。G1 是强制硬门，崩掉会连带 `verify_ledger` / `refresh` 整条链失败。现在差额显式判空，
+  补用例 `test_g1_survives_kb_without_questions_table`。
+- **收窄两处过宽兜底**：`eval_retrieval._live_qnorm` / `_live_full_keys` 的 `except Exception` 会把锁冲突、
+  语法错、缺表统统吞成"没判过"，`expectations_checked` / `doc_keys_checked` 静默变 false，死期望与
+  doc_hash 漂移都不再报。改成只对 `sqlite3.OperationalError` 且确实是缺列时降级（与
+  `question_set_hash` 同口径），补两条用例。
+- **门禁表述对齐**：G10 进强制门已有一阵，但"当前口径"描述仍写 `G1–G5 + G8`。统一改为
+  `G1–G5 + G8 + G10`：`refresh.py`（模块说明/流程/用法/`run_gates`/`check_gates`/`_stamp_verify_report`/
+  argparse）、`build_db.py`、`rebuild.py`、`verify_ledger.py`、`README`；文档 `docs/15`（§2.1 第 4 条 +
+  §2 顶部注明 G9 在 refresh 内、合计 11 道）、`docs/19`（正文与流程图节点）、`docs/22`、`docs/28`、`docs/33`。
+  历史运行记录与复盘保持原样（记的是当时的口径）。
+- **评估后不改（记账在 `docs/69` §10.3）**：`q_norm_hash` 仍按全量 NFKC（改指纹=改 `q_key`，会打挂金标）；
+  G9 在向量不可用时静默按 kw 跑却仍报 `mode=hybrid`（需接 `diagnostics`）；`question_set_hash` 的
+  `ORDER BY k` 对同键行不稳定（生产两库 `q_key` 重复组均为 0，暂不触发）。
+- 验证：`ruff` 全绿；`pytest --ignore=tests/integration` **1,804 passed / 6 xfailed**；`doc_audit` 73 份通过；
+  `privacy_scan` 0 命中；`consistency_check`（含生产库读数）40 项通过。本轮只改代码与文档表述，
+  **没有数据变更、未跑 refresh**（线上库无需重建）。
+
 ## 2026-12-15（第五轮：⺓ OCR 误识清零，改源文件 + 外科手术 + refresh）
 
 - **修掉最后一处部首残留**：`20-题库MD` 里 `技术面试常见智力题` 的"什⺓帽子"（OCR 把"么"认成 `⺓` U+2E93）

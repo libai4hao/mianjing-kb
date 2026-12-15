@@ -123,6 +123,26 @@ def test_g1_pass(mini_env):
     assert g["detail"]["classified"] == 2
 
 
+def test_g1_survives_kb_without_questions_table(mini_env):
+    """缺 questions 表的工作库：三库对账的差额必须是 None，不能拿 None 相减把 G1 打崩。
+
+    2026-12-15 复核：`_count` 缺表时返回 None 是为了"缺表不崩 G1"，但 `delta_questions`
+    直接 `n_ledger_q - n_out_q` → TypeError，守卫等于没生效。
+    """
+    import sqlite3
+    kb2 = sqlite3.connect(":memory:")
+    kb2.row_factory = sqlite3.Row
+    kb2.execute("CREATE TABLE source_documents(doc_hash TEXT, file_name TEXT, dir_path TEXT, "
+                "src_path TEXT, category TEXT, ext TEXT, status TEXT)")
+    kb2.execute("INSERT INTO source_documents VALUES(?,?,?,?,?,?,?)",
+                (mini_env["hA"], "甲.pdf", "02-Java进阶", "", "cat", ".pdf", "classified"))
+    g = vl.g1_coverage(kb2, mini_env["out"], {})
+    d = g["detail"]["three_db_reconcile"]
+    assert d["ledger_questions"] is None and d["delta_questions"] is None
+    assert d["retrieval_questions"] == 2
+    kb2.close()
+
+
 def test_g1_reports_stem_fallback_and_borrowed_docs(mini_env):
     """2026-12-10 评审 S4（按推荐先只读评估）：G1 detail 给出同名族兜底与"借用"计数。
 

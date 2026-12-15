@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""refresh：检索库影子重建 + G1-G5/G8 门禁 + 原子切换（docs/15 §2.1 / K1，2026-11-17 落地）。
+"""refresh：检索库影子重建 + G1-G5/G8/G10 门禁 + 原子切换（docs/15 §2.1 / K1，2026-11-17 落地）。
 
 流程：
   1. 运行锁：build/refresh.lock（O_CREAT|O_EXCL 写 PID）；启动清理发现残留文件即中止
@@ -8,7 +8,7 @@
      `vec_meta.question_set_hash`；匹配才 copy_vec，`vec_schema_old / vec_meta_missing /
      vec_set_mismatch` 自动 reembed；`--copy-vec` 显式拷贝失败即中止。
      `--reembed` 强制重嵌入，并要求向量数 == 题目数
-  4. 门禁：G1-G5 + G8 全部实跑；硬门只认 PASS，未知状态直接判失败
+  4. 门禁：G1-G5 + G8 + G10 全部实跑；硬门只认 PASS，未知状态直接判失败
   5. 完整性：切换前 quick_check 影子；切换后再 quick_check + 行数比对，不一致自动从快照回滚
   6. 快照：SQLite backup API（ro 连接），能拿到 WAL 里已提交未 checkpoint 的数据；
      copy2 只拷主文件，会做出一份过时备份
@@ -16,7 +16,7 @@
   8. 收尾：只有切换成功才清理旧快照（按文件名时间戳排序，不用 mtime）
 
 用法：
-    python -m mianjing_kb.refresh               # 影子重建 → 自动 copy/reembed → G1-G5+G8 → 通过才切换
+    python -m mianjing_kb.refresh               # 影子重建 → 自动 copy/reembed → G1-G5+G8+G10 → 通过才切换
     python -m mianjing_kb.refresh --reembed     # 影子重建后强制重跑向量化（题集结构变更后）
     python -m mianjing_kb.refresh --copy-vec    # 强制拷向量；结构/指纹不匹配则中止
     python -m mianjing_kb.refresh --swap-only   # 只重试切换（os.replace 被占用失败后用）
@@ -668,7 +668,7 @@ def g9_golden_queries(shadow: Path) -> dict:
 
 
 def run_gates(shadow: Path) -> list[dict]:
-    """G1-G5 + G8 对影子库实跑（G6 打标、G7 文档一致性不在此跑）；G9 为软门。"""
+    """G1-G5 + G8 + G10 对影子库实跑（G6 打标、G7 文档一致性不在此跑）；G9 为软门。"""
     from mianjing_kb.verify_ledger import (g1_coverage, g2_chain, g3_topic, g4_index, g5_disk,
                                g8_single_identity, g10_answer_availability, load_skip_entries)
     kb_conn = sqlite3.connect(_ro_uri(Path(config.DB_PATH)), uri=True)
@@ -704,7 +704,7 @@ def run_gates(shadow: Path) -> list[dict]:
 
 
 def check_gates(gates: list[dict]) -> list[str]:
-    """白名单校验：G1-G5 必须齐全；未知状态直接失败；硬门的 FAIL/SKIP 阻止切换。
+    """白名单校验：`REQUIRED_GATES`（G1-G5 + G8 + G10）必须齐全；未知状态直接失败；硬门的 FAIL/SKIP 阻止切换。
 
     硬门 WARN 不阻止（与 G6b 小样本 WARN 同一口径：只提示，不替人拍板）；
     SKIP 说明关卡根本没跑，按失败处理，不能当成通过。
@@ -755,7 +755,7 @@ def _mark_indexed(kb_path: Path) -> str | None:
 
 
 def _stamp_verify_report(build_dir: Path, online: Path) -> dict:
-    """F3：切换后按线上库实跑 G1-G5/G8 并落 verify_report.json/.md。
+    """F3：切换后按线上库实跑 G1-G5/G8/G10 并落 verify_report.json/.md。
 
     修的是"refresh 换完库却不换报告"：报告里的 db_identity 还绑在切换前的影子/旧库上，
     status 每跑一次都判 STALE（生产 425 MB 库 2026-11-19 那版报告绑 425,476,096 B，
@@ -811,7 +811,7 @@ def log_traceback(build_dir: Path, exc: BaseException, context: str) -> None:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="检索库影子重建 + G1-G5/G8 门禁 + 原子切换")
+    ap = argparse.ArgumentParser(description="检索库影子重建 + G1-G5/G8/G10 门禁 + 原子切换")
     ap.add_argument("--reembed", action="store_true",
                     help="强制重跑向量化（题集结构变更后使用）")
     ap.add_argument("--copy-vec", action="store_true",

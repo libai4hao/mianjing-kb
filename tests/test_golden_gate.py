@@ -44,3 +44,48 @@ def test_g9_fails_when_evaluator_raises(tmp_path, monkeypatch):
     monkeypatch.setattr(ER, "evaluate_golden", boom)
     gate = rf.g9_golden_queries(tmp_path / "shadow.db")
     assert gate["state"] == "FAIL" and "db boom" in gate["fails"][0]
+
+
+# ---------------- 存活校验的降级条件（2026-12-15 复核） ----------------
+def test_live_qnorm_only_degrades_on_missing_column(tmp_path):
+    """缺列才退 None；其它 SQL 错误必须抛出去——否则真实故障会被报成"没判过"。"""
+    import sqlite3
+
+    import pytest
+
+    con = sqlite3.connect(tmp_path / "no_col.db")
+    con.execute("CREATE TABLE questions(qid INTEGER, q_text TEXT)")
+    con.commit()
+    assert ER._live_qnorm(con, ["qn1"]) is None        # 缺 q_norm_hash 列 → 没判过
+    con.close()
+
+    # questions 表整张不存在不是"缺列"：必须抛，不能静默退化成"没判过"
+    con2 = sqlite3.connect(tmp_path / "no_table.db")
+    with pytest.raises(sqlite3.OperationalError):
+        ER._live_qnorm(con2, ["qn1"])
+    con2.close()
+
+
+def test_live_full_keys_only_degrades_on_missing_columns(tmp_path):
+    import sqlite3
+
+    import pytest
+
+    con = sqlite3.connect(tmp_path / "ok.db")
+    con.execute("CREATE TABLE questions(q_norm_hash TEXT, doc_hash TEXT, q_key TEXT)")
+    con.execute("INSERT INTO questions VALUES('qn1','dh1','dh1:qn1')")
+    con.commit()
+    assert ER._live_full_keys(con, ["qn1"]) == {"qn1": ["dh1:qn1"]}
+    con.close()
+
+    con2 = sqlite3.connect(tmp_path / "no_qkey.db")
+    con2.execute("CREATE TABLE questions(q_norm_hash TEXT, doc_hash TEXT)")
+    con2.execute("INSERT INTO questions VALUES('qn1','dh1')")
+    con2.commit()
+    assert ER._live_full_keys(con2, ["qn1"]) is None    # 缺 q_key 列 → 没判过
+    con2.close()
+
+    con3 = sqlite3.connect(tmp_path / "no_table.db")
+    with pytest.raises(sqlite3.OperationalError):
+        ER._live_full_keys(con3, ["qn1"])
+    con3.close()

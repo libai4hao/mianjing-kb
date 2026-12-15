@@ -12,7 +12,7 @@
   2. 热备份 `kb.sqlite`（SQLite backup API，走 `db.backup_db`，别用 copy2 漏 -wal）；
   3. `extract --doc-list`（不给清单就是全量重切）；
   4. `canonical`：题簇派生表重建（--no-canonical 可跳过）；
-  5. `refresh --reembed`：影子重建 + G1–G5/G8 门禁 + 原子切换（--copy-vec 可改拷贝向量）。
+  5. `refresh --reembed`：影子重建 + G1–G5/G8/G10 门禁 + 原子切换（--copy-vec 可改拷贝向量）。
 
 用法：
     python -m mianjing_kb.rebuild --check-only           # 只做前置检查 + chunk_regress，不写库
