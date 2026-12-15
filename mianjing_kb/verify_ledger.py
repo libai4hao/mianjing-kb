@@ -875,6 +875,24 @@ def _golden_orphan_hashes(conn, staging_hashes=()) -> list[str]:
     return sorted(h for h in gold if h not in known)
 
 
+def _golden_human_confirmed(kb_conn, cols) -> dict:
+    """028：人工确认留痕的覆盖计数（只报数，不改判）。
+
+    `annotator` 是"谁写库"，历史批次全为 `assistant-review`；人工复核过的行靠
+    `human_confirmed_at` 区分。老库没有这两列时按 0 报，不炸门禁。
+    """
+    if not {"human_confirmed_at", "human_confirmer"} <= set(cols or ()):
+        return {"confirmed": 0}
+    import sqlite3
+    try:
+        n = kb_conn.execute(
+            "SELECT COUNT(*) FROM golden_labels WHERE human_confirmed_at IS NOT NULL"
+        ).fetchone()[0]
+    except sqlite3.OperationalError:
+        return {"confirmed": 0}
+    return {"confirmed": n}
+
+
 def g6b_golden(kb_conn) -> dict:
     """G6b 金标抽检（批次二 G3，2026-11-19——docs/15 G6 规格"抽检 50 题准确率 ≥0.8"
     从人工环节变自动门禁）。
@@ -968,6 +986,12 @@ def g6b_golden(kb_conn) -> dict:
                       "hash_conflict_qids": conflicted[:10],
                       "note": f"样本 {n} < {G6B_MIN_N} 不足以判准确率——样本不足，未判（不等于通过）"},
                      sql)
+    # 维度级口径：`topic_gold` 为空的行是"这一维没人判"（028 起 loader 允许只判 qtype/
+    # difficulty 的行入库），拿它当分母等于按"预测≠空串"判错——凭空压低准确率。
+    # qtype/difficulty 一直是 `if r["qtype_gold"]` 过滤的，topic 必须同口径（2026-12-15）。
+    # 样本量仍按 matched 计：剔出分母只影响"判了多少条"，不影响"抽了多少条"的可见性。
+    topic_judged = [r for r in rows if r["topic_gold"]]
+    n_topic_unjudged = n - len(topic_judged)
     from mianjing_kb.kb.vocab import topic_family_root
 
     def _eq(gold, pred):
@@ -975,9 +999,10 @@ def g6b_golden(kb_conn) -> dict:
         return topic_family_root(gold) == topic_family_root(pred)
 
     # 严格同名口径（exact）就是主题准确率本身；同族宽松口径另算 family_acc
-    n_exact = sum(1 for r in rows if (r["topic"] or "") == r["topic_gold"])
-    topic_acc = n_exact / n
-    topic_lb = _wilson_lower(n_exact, n)
+    n_exact = sum(1 for r in topic_judged if (r["topic"] or "") == r["topic_gold"])
+    n_judged = len(topic_judged)
+    topic_acc = (n_exact / n_judged) if n_judged else None
+    topic_lb = _wilson_lower(n_exact, n_judged) if n_judged else 0.0
     qt = [r for r in rows if r["qtype_gold"]]
     qtype_acc = (sum(1 for r in qt if r["qtype"] == r["qtype_gold"]) / len(qt)) if qt else None
     df = [r for r in rows if r["difficulty_gold"]]
@@ -985,7 +1010,7 @@ def g6b_golden(kb_conn) -> dict:
     by_topic: dict[str, list[bool]] = {}
     matrix: dict[str, dict[str, int]] = {}
     matrix_family: dict[str, dict[str, str]] = {}
-    for r in rows:
+    for r in topic_judged:
         ok = _eq(r["topic_gold"], r["topic"])
         by_topic.setdefault(r["topic_gold"], []).append(
             (r["topic"] or "") == r["topic_gold"])
@@ -994,20 +1019,20 @@ def g6b_golden(kb_conn) -> dict:
         # 矩阵里同一个 (gold,pred) 可能有的算对、有的算错（族谱只影响判定），单列标注同族关系
         matrix_family.setdefault(r["topic_gold"], {})[r["topic"]] = (
             "same_family" if ok else "different")
-    n_family = sum(1 for r in rows if _eq(r["topic_gold"], r["topic"]))
-    family_acc = n_family / n
+    n_family = sum(1 for r in topic_judged if _eq(r["topic_gold"], r["topic"]))
+    family_acc = (n_family / n_judged) if n_judged else None
     # docs/68 §9.9（C）：同 hash 分叉组的金标不进主读数（预测取最小 qid 那行本身没有唯一答案），
     # 但**不能靠剔样本换好看数字**——所以主读数口径不变，另算一份"剔掉分叉组"的敏感性读数。
     conflict_set = set(conflicted)
-    sens_rows = [r for r in rows if r["q_norm_hash"] not in conflict_set]
+    sens_rows = [r for r in topic_judged if r["q_norm_hash"] not in conflict_set]
     sensitivity = None
     if conflict_set and sens_rows:
         n_sens_ok = sum(1 for r in sens_rows if (r["topic"] or "") == r["topic_gold"])
-        sensitivity = {"excluded": n - len(sens_rows), "n": len(sens_rows),
+        sensitivity = {"excluded": n_judged - len(sens_rows), "n": len(sens_rows),
                        "topic_acc": round(n_sens_ok / len(sens_rows), 4),
                        "note": "剔掉同 hash 分叉组后的敏感性读数，仅参考；门禁与主读数仍用全样本口径"}
     by_topic_fam: dict[str, list[bool]] = {}
-    for r in rows:
+    for r in topic_judged:
         by_topic_fam.setdefault(r["topic_gold"], []).append(_eq(r["topic_gold"], r["topic"]))
 
     def _weak(min_n: int) -> list[str]:
@@ -1028,8 +1053,8 @@ def g6b_golden(kb_conn) -> dict:
     # 盲标子集（标注时没见过预测）的一致率 p_blind 是无偏估计；非盲标三态行的 agree 率 a_nb
     # 若显著**高于** p_blind，差值就是"人没抓出来的错"，按非盲标条数折算后从命中数里扣掉。
     # 门禁仍判 topic_acc——n_blind 只有几十条时校正量本身噪声就大，不拿它新增 FAIL。
-    blind = [r for r in rows if r["blind"]]
-    verdict_rows = [r for r in rows
+    blind = [r for r in topic_judged if r["blind"]]
+    verdict_rows = [r for r in topic_judged
                     if r["verdict"] in ("agree", "disagree") and not r["blind"]]
     if len(blind) >= G6B_BIAS_MIN_N and len(verdict_rows) >= G6B_BIAS_MIN_N:
         p_blind = sum(1 for r in blind if (r["topic"] or "") == r["topic_gold"]) / len(blind)
@@ -1039,19 +1064,23 @@ def g6b_golden(kb_conn) -> dict:
         bias = {"n_blind": len(blind), "acc_blind": round(p_blind, 4),
                 "n_verdict": len(verdict_rows), "acc_agree": round(a_nb, 4),
                 "bias_detected": bool(a_nb - p_blind > se),
-                "acc_corrected": round(max(0.0, (n_exact - missed) / n), 4),
+                "acc_corrected": round(max(0.0, (n_exact - missed) / n_judged), 4),
                 "note": "非盲标 agree 率显著高于盲标一致率即疑似锚定偏差；"
                         "acc_corrected 仅参考，门禁仍判 topic_acc"}
     else:
         bias = {"n_blind": len(blind), "n_verdict": len(verdict_rows),
                 "bias_detected": False, "acc_corrected": None,
                 "note": f"盲标或三态样本不足 {G6B_BIAS_MIN_N} 条，不做锚定偏差校正"}
-    topic_ub = _wilson_upper(n_exact, n)
-    provisional = bool(topic_lb < 0.75 or bias["bias_detected"])
+    topic_ub = _wilson_upper(n_exact, n_judged) if n_judged else 0.0
+    provisional = bool(topic_acc is None or topic_lb < 0.75 or bias["bias_detected"])
     orphan_ratio = (len(orphan) / n_gold) if n_gold else 0.0
     orphan_warn = len(orphan) >= G6B_ORPHAN_MIN_N and orphan_ratio > G6B_ORPHAN_MAX_RATIO
+    human_confirmed = _golden_human_confirmed(kb_conn, cols)
     fails, state = [], "PASS"
-    if topic_acc < 0.8:
+    if topic_acc is None:
+        # 全部匹配行的 topic 都没人判（只判了 qtype/difficulty）→ 判不了，不是通过
+        state = "WARN"
+    elif topic_acc < 0.8:
         state = "FAIL"
         fails.append({"kind": "golden_topic_acc", "topic_acc": round(topic_acc, 4),
                       "threshold": 0.8, "weak_topics": weak})
@@ -1061,14 +1090,21 @@ def g6b_golden(kb_conn) -> dict:
                  {"golden": n_gold, "matched": n, "source": source,
                   "n_staging": n_staging, "n_questions": n_questions,
                   "n_by_source": n_by_source,
-                  "topic_acc": round(topic_acc, 4),
+                  "topic_judged": n_judged,
+                  "topic_unjudged": n_topic_unjudged,
+                  "topic_unjudged_note": "这些金标只判了 qtype/difficulty，topic 未判——"
+                                         "不进 topic 准确率分母（同 qtype/difficulty 口径）",
+                  "topic_acc": (round(topic_acc, 4) if topic_acc is not None else None),
                   "topic_acc_lower95": round(topic_lb, 4),
                   "topic_acc_upper95": round(topic_ub, 4),
                   "provisional": provisional,
                   "provisional_note": "下界 <0.75 或检出锚定偏差时为 true——结论只够用于"
                                       "阻断决策，不作为质量证明（docs/68 §6.5）",
-                  "topic_acc_family": round(family_acc, 4),
+                  "topic_acc_family": (round(family_acc, 4) if family_acc is not None else None),
                   "topic_acc_family_note": "同族（产品级 vs 组级）也算对的口径，仅参考；门禁判 topic_acc",
+                  "human_confirmed": human_confirmed["confirmed"],
+                  "human_confirmed_note": "有 human_confirmed_at 的金标行数（028 起可留痕）；"
+                                          "0 表示库里只有 agent 产出、没有人确认过",
                   "weak_min_n": {"base": G6B_WEAK_MIN_N, "strict": G6B_WEAK_MIN_N_STRICT},
                   "qtype_acc": round(qtype_acc, 4) if qtype_acc is not None else None,
                   "difficulty_acc": round(diff_acc, 4) if diff_acc is not None else None,

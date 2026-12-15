@@ -754,6 +754,24 @@ def _ensure_golden_label_dim_verdicts(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE golden_labels_history ADD COLUMN {col} TEXT")
 
 
+def _ensure_golden_human_confirm(conn: sqlite3.Connection) -> None:
+    """028：金标人工确认留痕（2026-12-15）。
+
+    `golden_labels.annotator` 记的是**谁把行写进库**（历史批次是 `assistant-review`，
+    即 agent 产出的标注），并不等于"人看过并认可"。人工复核过的那批如果只留在仓库外的
+    CSV 里，库里就永远看不出哪些行有人背书——`annotator` 全量是 `assistant-review` 时，
+    "人确认过"这件事在数据侧不可审计。
+
+    两列与 `annotator` 分开存，谁写库、谁确认互不覆盖：
+    `human_confirmed_at` = 人确认的时间（空 = 未经人工确认），
+    `human_confirmer`    = 确认人/凭据标识（如 CSV 文件名 + 标注人）。
+    门禁不改判（G6b 仍只看 gold 与预测），只在 detail 里把确认覆盖率显式报出来。
+    """
+    for col in ("human_confirmed_at", "human_confirmer"):
+        if not _column_exists(conn, "golden_labels", col):
+            conn.execute(f"ALTER TABLE golden_labels ADD COLUMN {col} TEXT")
+
+
 MIGRATIONS = [    ("001_init", _init_schema),
     ("002_parent_dir", _ensure_parent_dir),
     ("003_source_spans", _ensure_source_spans),
@@ -781,6 +799,7 @@ MIGRATIONS = [    ("001_init", _init_schema),
     ("025_governed_snapshots", _ensure_governed_snapshots),
     ("026_golden_labels_provenance", _ensure_golden_labels_provenance),
     ("027_golden_label_dim_verdicts", _ensure_golden_label_dim_verdicts),
+    ("028_golden_human_confirm", _ensure_golden_human_confirm),
 ]
 
 

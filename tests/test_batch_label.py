@@ -759,7 +759,8 @@ def test_golden_load_validates_and_inserts(mini_db, tmp_path):
 
 
 def test_golden_load_three_state(mini_db, tmp_path):
-    """三态标注：agree 取库内当前 topic、disagree 必须与预测不同、skip 不入库。"""
+    """三态标注：agree 取库内当前 topic、disagree 必须与预测不同、
+    只跳 topic 的行（028）入库但 topic_gold 留空、不吃准确率分母。"""
     for qid, topic in [(1, "JVM"), (2, "MySQL"), (3, "Redis")]:
         _stage(mini_db, qid, topic)
         mini_db.execute("UPDATE questions SET topic=? WHERE qid=?", (topic, qid))
@@ -772,13 +773,14 @@ def test_golden_load_three_state(mini_db, tmp_path):
     p = tmp_path / "three.json"
     p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
     out = bl.golden_load(mini_db, p)
-    assert out["ok"] and out["loaded"] == 2 and out["skipped"] == 1
+    assert out["ok"] and out["loaded"] == 3 and out["skipped"] == 0
+    assert out["topic_skipped"] == 1
     assert out["agree"] == 1 and out["disagree"] == 1
     rows = {r[0]: tuple(r[1:]) for r in mini_db.execute(
         "SELECT q_norm_hash, topic_gold, verdict, sample_source FROM golden_labels")}
     assert rows["hash1"] == ("JVM", "agree", "questions_export")
     assert rows["hash2"] == ("Java基础", "disagree", "questions_export")
-    assert "hash3" not in rows
+    assert rows["hash3"] == ("", "gold", "questions_export")
     # disagree 但 gold 与当前预测相同 → 整批拒绝（"改判"却没改）
     same = {"items": [{"q_norm_hash": "hash4", "topic_verdict": "disagree",
                        "topic_gold": "MySQL"}]}
@@ -2182,3 +2184,126 @@ def test_g6b_counts_golden_orphan_and_warns_over_ratio(mini_db):
     assert d["golden_orphan_ratio"] == round(5 / 55, 4)
     assert d["topic_acc"] == 1.0
     assert g["state"] == "WARN"              # 9.1% > 5%：金标池在脱钩，但不阻断 merge
+
+
+# ---- 028：topic 未判的金标行（只判了 qtype/difficulty）不进 topic 分母 ----
+
+def test_g6b_excludes_topic_unjudged_gold_from_denominator(mini_db):
+    """topic_gold 为空 = 这一维没人判，不是"预测错"——否则凭空压低 topic 准确率。"""
+    from mianjing_kb import verify_ledger as vl
+    for qid in range(5, 55):
+        _add_question(mini_db, qid, f"题{qid}", "JVM")
+        mini_db.execute("INSERT INTO golden_labels (q_norm_hash, q_text, topic_gold, qtype_gold, "
+                        "difficulty_gold, annotator, created_at) VALUES (?,?,?,?,?,?,?)",
+                        (f"hash{qid}", "t", "JVM", "八股", 3, "t", "now"))
+    for qid in range(55, 60):       # 5 条只判了 qtype/difficulty，预测主题还都不一样
+        _add_question(mini_db, qid, f"题{qid}", "计算机网络")
+        mini_db.execute("INSERT INTO golden_labels (q_norm_hash, q_text, topic_gold, qtype_gold, "
+                        "difficulty_gold, topic_verdict, qtype_verdict, annotator, created_at) "
+                        "VALUES (?,?,?,?,?,?,?,?,?)",
+                        (f"hash{qid}", "t", "", "八股", 3, "skip", "agree", "t", "now"))
+    mini_db.commit()
+    g = vl.g6b_golden(mini_db)
+    d = g["detail"]
+    assert d["matched"] == 55                # 样本量照实报
+    assert d["topic_judged"] == 50
+    assert d["topic_unjudged"] == 5
+    assert d["topic_acc"] == 1.0             # 空 topic 的 5 条不进分母（旧口径会是 50/55）
+    assert g["state"] == "PASS"
+
+
+def test_g6b_warns_when_no_topic_was_judged(mini_db):
+    """一条 topic 都没判时 topic_acc 无定义——必须 WARN，不能当成 PASS。"""
+    from mianjing_kb import verify_ledger as vl
+    for qid in range(5, 55):
+        _add_question(mini_db, qid, f"题{qid}", "JVM")
+        mini_db.execute("INSERT INTO golden_labels (q_norm_hash, q_text, topic_gold, qtype_gold, "
+                        "difficulty_gold, annotator, created_at) VALUES (?,?,?,?,?,?,?)",
+                        (f"hash{qid}", "t", "", "八股", 3, "t", "now"))
+    mini_db.commit()
+    g = vl.g6b_golden(mini_db)
+    d = g["detail"]
+    assert d["matched"] == 50 and d["topic_judged"] == 0
+    assert d["topic_acc"] is None            # 不拿 0/50 = 0.0 冒充"全判错"
+    assert d["qtype_acc"] == 1.0
+    assert g["state"] == "WARN"
+    assert d["provisional"] is True
+
+
+def test_golden_load_keeps_row_when_only_topic_is_skipped(mini_db, tmp_path):
+    """028：topic 待确认 + qtype 已改判 → 行要能入库（topic_gold 存空串），不再整行丢弃。"""
+    mini_db.execute("UPDATE questions SET topic='Java基础', qtype='八股' WHERE qid=1")
+    mini_db.commit()
+    todo = {"source": "questions_export", "items": [
+        {"qid": 1, "q_norm_hash": "hash1", "topic_verdict": "skip",
+         "qtype_verdict": "disagree", "qtype_gold": "项目"}]}
+    p = tmp_path / "c.json"
+    p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
+    out = bl.golden_load(mini_db, p)
+    assert out["ok"], out
+    assert out["loaded"] == 1 and out["skipped"] == 0
+    row = mini_db.execute("SELECT topic_gold, qtype_gold, topic_verdict, human_confirmed_at "
+                          "FROM golden_labels WHERE q_norm_hash='hash1'").fetchone()
+    assert tuple(row) == ("", "项目", "skip", None)
+
+
+def test_golden_load_drops_row_when_all_dims_skipped(mini_db, tmp_path):
+    """三维全 skip 仍是"什么都没判"，不入库。"""
+    todo = {"source": "questions_export", "items": [
+        {"qid": 1, "q_norm_hash": "hash1", "topic_verdict": "skip",
+         "qtype_verdict": "skip", "difficulty_verdict": "skip"}]}
+    p = tmp_path / "c.json"
+    p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
+    out = bl.golden_load(mini_db, p)
+    assert out["ok"], out
+    assert out["loaded"] == 0 and out["skipped"] == 1
+
+
+# ---- 028：人工确认留痕（annotator 记的是"谁写库"，不等于"人确认过"）----
+
+def _seed_two_gold(conn):
+    conn.execute("INSERT INTO golden_labels (q_norm_hash, q_text, topic_gold, annotator, "
+                 "created_at) VALUES ('hash1','t','Java基础','assistant-review','now')")
+    conn.execute("INSERT INTO golden_labels (q_norm_hash, q_text, topic_gold, annotator, "
+                 "created_at) VALUES ('hash2','t','Java基础','assistant-review','now')")
+    conn.commit()
+
+
+def test_golden_confirm_marks_rows_without_touching_gold(mini_db, tmp_path):
+    _seed_two_gold(mini_db)
+    p = tmp_path / "filled.csv"
+    p.write_text("qid,q_norm_hash,topic_gold\n1,hash1,Java基础\n2,hash2,Java基础\n",
+                 encoding="utf-8")
+    out = bl.golden_confirm(mini_db, bl.golden_hashes_from(p), confirmer="human:li")
+    assert out["ok"] and out["confirmed"] == 2 and out["total_confirmed"] == 2
+    rows = mini_db.execute("SELECT q_norm_hash, topic_gold, annotator, human_confirmed_at, "
+                           "human_confirmer FROM golden_labels ORDER BY q_norm_hash").fetchall()
+    assert [tuple(r) for r in rows] == [
+        ("hash1", "Java基础", "assistant-review", out["confirmed_at"], "human:li"),
+        ("hash2", "Java基础", "assistant-review", out["confirmed_at"], "human:li")]
+
+
+def test_golden_confirm_rejects_unknown_hash_and_empty_confirmer(mini_db):
+    _seed_two_gold(mini_db)
+    bad_hash = bl.golden_confirm(mini_db, ["hash1", "nope"], confirmer="human:li")
+    assert not bad_hash["ok"] and bad_hash["rejected"] == 1
+    assert mini_db.execute("SELECT COUNT(*) FROM golden_labels "
+                           "WHERE human_confirmed_at IS NOT NULL").fetchone()[0] == 0
+    no_who = bl.golden_confirm(mini_db, ["hash1"], confirmer="  ")
+    assert not no_who["ok"]
+
+
+def test_g6b_reports_human_confirmed_coverage(mini_db):
+    """确认覆盖率只报数、不改判：未确认时是 0，确认后跟着涨。"""
+    from mianjing_kb import verify_ledger as vl
+    for qid in range(5, 55):
+        _add_question(mini_db, qid, f"题{qid}", "JVM")
+        mini_db.execute("INSERT INTO golden_labels (q_norm_hash, q_text, topic_gold, "
+                        "annotator, created_at) VALUES (?,?,?,?,?)",
+                        (f"hash{qid}", "t", "JVM", "assistant-review", "now"))
+    mini_db.commit()
+    assert vl.g6b_golden(mini_db)["detail"]["human_confirmed"] == 0
+    bl.golden_confirm(mini_db, [f"hash{q}" for q in range(5, 15)], confirmer="human:li")
+    d = vl.g6b_golden(mini_db)["detail"]
+    assert d["human_confirmed"] == 10
+    assert d["topic_acc"] == 1.0             # 留痕不影响判定

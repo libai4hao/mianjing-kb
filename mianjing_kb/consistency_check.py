@@ -145,7 +145,7 @@ def _check_db(c: Checker) -> None:
     golden = conn.execute("SELECT COUNT(*) FROM golden_labels").fetchone()[0]
     c.check("docs/68 写的金标条数与库内一致", str(golden) in docs68, str(golden))
     top = conn.execute("SELECT version FROM schema_version ORDER BY rowid DESC LIMIT 1").fetchone()[0]
-    c.check("生产库 schema 顶到 027", top.startswith("027"), top)
+    c.check("生产库 schema 顶到 028", top.startswith("028"), top)
 
     # docs/29 §0.2 基线表：读数与 facts 分布必须等于库内实况
     s02 = docs29.split("### 0.2")[1].split("## 1.")[0]

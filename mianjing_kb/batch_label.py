@@ -1418,7 +1418,7 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
     errs: list[str] = []
     seen_hashes: dict[str, int] = {}
     rows: list[dict] = []
-    counts = {"agree": 0, "disagree": 0, "gold": 0, "skip": 0}
+    counts = {"agree": 0, "disagree": 0, "gold": 0, "skip": 0, "topic_skip": 0}
     for i, it in enumerate(items):
         if not isinstance(it, dict):
             errs.append(f"items[{i}]: 必须是 JSON 对象")
@@ -1472,14 +1472,22 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
                             f"（允许 {'/'.join(GOLDEN_VERDICTS)}）")
             if v == "keep" and old is None:
                 errs.append(f"items[{i}]: {name}=keep 但该 hash 没有既有金标可保留")
-        if tv == "skip":
+        if tv == "skip" and qv == "skip" and dv == "skip":
             counts["skip"] += 1
-            continue                     # 不入库、不进分母（比例上限在循环后统一判）
+            continue                     # 三维都没判：整行不入库（比例上限在循环后统一判）
+        if tv == "skip":
+            counts["topic_skip"] += 1    # 只跳 topic：行能入库，但照样吃 10% 跳过额度
         if blind and ("agree" in (tv, qv, dv)):
             errs.append(f"items[{i}]: 盲标行不能 agree（标注时不应看到预测）")
             continue
         # ---- topic ----
-        if tv == "keep":
+        if tv == "skip":
+            # 028（2026-12-15）：topic 未判不再拖掉整行。只判了 qtype/difficulty 的行照样入库，
+            # `topic_gold` 存空串，G6b 按"有 gold 才进 topic 分母"过滤（与 qtype/difficulty 同口径）。
+            # 旧口径是 `tv=skip → 整行 continue`，于是"qtype 已改、topic 待确认"的行永远进不来。
+            tg = ""
+            verdict = old[3] if (old and old[3]) else "gold"
+        elif tv == "keep":
             if not base_topic:
                 errs.append(f"items[{i}]: topic_verdict=keep 但既有金标没有 topic")
                 continue
@@ -1510,7 +1518,7 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
         if not vocab:
             errs.append("封闭词表不可用（topic_rules.yaml 缺失/损坏）：金标回灌 fail-closed")
             continue
-        if topic_aliases().get(tg, tg) not in vocab:
+        if tg and topic_aliases().get(tg, tg) not in vocab:
             errs.append(f"items[{i}]: topic_gold 非法 {tg!r}（不在封闭词表内）")
             continue
         # ---- qtype ----
@@ -1572,11 +1580,15 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
         return {"ok": False, "errors": errs[:10], "rejected": len(errs),
                 "note": "非法项整批拒绝（全部通过才写入）——修正后重跑"}
     skip_allowed = max(1, int(len(items) * GOLDEN_SKIP_MAX_RATIO))
-    if items and counts["skip"] > skip_allowed:
+    # 只跳 topic 的行（028 起可入库、不进 topic 分母）同样按"跳过"计额度：
+    # 否则"把拿不准的题全标 skip"就绕开了这条防注水线。
+    n_skip = counts["skip"] + counts["topic_skip"]
+    if items and n_skip > skip_allowed:
         return {"ok": False, "errors": [
-                    f"skip {counts['skip']}/{len(items)} 条超过上限 {skip_allowed} 条"
-                    f"（{GOLDEN_SKIP_MAX_RATIO:.0%}）——跳过拿不准的题会抬高准确率"],
-                "rejected": counts["skip"],
+                    f"skip {n_skip}/{len(items)} 条超过上限 {skip_allowed} 条"
+                    f"（{GOLDEN_SKIP_MAX_RATIO:.0%}；只跳 topic 的也计入）——"
+                    "跳过拿不准的题会抬高准确率"],
+                "rejected": n_skip,
                 "note": "把拿不准的题标成 disagree（给出你的判断）或补标后重跑"}
     now = datetime.now().strftime(NOW_FMT)
     # 覆盖口径 C（docs/68 §7.1）：默认拒绝；放行时旧行留档、created_at 保持首次值。
@@ -1636,7 +1648,7 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
     except OSError:
         archived = None          # 留档失败不影响回灌结果
     return {"ok": True, "loaded": len(rows), "total": total,
-            "skipped": counts["skip"], "agree": counts["agree"],
+            "skipped": counts["skip"], "topic_skipped": counts["topic_skip"], "agree": counts["agree"],
             "disagree": counts["disagree"], "gold": counts["gold"],
             "blind": sum(r["blind"] for r in rows),
             "overwritten": len(conflicts),
@@ -1648,6 +1660,65 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
             "hash_conflict_note": "同 hash 的多份拷贝标签互相矛盾；`agree`/比对按最小 qid 那行取，"
                                   "这些行的金标与预测能否一致取决于取到哪份拷贝（docs/68 §9.3①/T95）",
             "archived_to": str(archived) if archived else None}
+
+
+def golden_confirm(conn, hashes, confirmer: str, dry_run: bool = False) -> dict:
+    """028（2026-12-15）：给人工已复核过的金标行补一条确认留痕。
+
+    `annotator` 记的是"谁把行写进库"——历史批次全量是 `assistant-review`（agent 产出），
+    人复核过的那批只留在仓库外的 CSV 里，于是库里永远看不出哪些 gold 有人背书。
+    本命令只写 `human_confirmed_at` / `human_confirmer`：**不动 gold 值、不动 annotator、
+    不改门禁判定**，G6b 只在 detail 里报确认覆盖率。
+
+    拒绝：`confirmer` 为空（留痕必须有主体）、hash 无对应金标行（没有 gold 可确认）。
+    重复确认幂等（只刷新时间/主体），未确认过的行数单独报出来。
+    注意：`--golden-overwrite` 重灌走 INSERT OR REPLACE，会连确认列一起清掉——重灌后需重跑本命令。
+    """
+    who = (confirmer or "").strip()
+    if not who:
+        return {"ok": False, "errors": ["confirmer 为空：人工确认必须记下确认主体"]}
+    uniq = sorted({h.strip() for h in hashes if isinstance(h, str) and h.strip()})
+    if not uniq:
+        return {"ok": False, "errors": ["没有可确认的 q_norm_hash"]}
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(golden_labels)")}
+    if not {"human_confirmed_at", "human_confirmer"} <= cols:
+        return {"ok": False, "errors": ["golden_labels 缺 028 两列（迁移未应用）"],
+                "note": "先跑一次开库迁移（任何一条命令都会触发）"}
+    known = set()
+    for i in range(0, len(uniq), 400):
+        chunk = uniq[i:i + 400]
+        ph = ",".join("?" for _ in chunk)
+        known.update(r[0] for r in conn.execute(
+            f"SELECT q_norm_hash FROM golden_labels WHERE q_norm_hash IN ({ph})", chunk))
+    missing = [h for h in uniq if h not in known]
+    if missing:
+        return {"ok": False, "rejected": len(missing),
+                "errors": [f"{h} 没有对应金标行" for h in missing[:10]],
+                "note": "只有已入库的金标才能被确认——先 --golden-load 再 --golden-confirm"}
+    now = datetime.now().strftime(NOW_FMT)
+    if not dry_run:
+        conn.executemany(
+            "UPDATE golden_labels SET human_confirmed_at=?, human_confirmer=? "
+            "WHERE q_norm_hash=?", [(now, who, h) for h in uniq])
+        conn.commit()
+    return {"ok": True, "requested": len(uniq), "confirmed": len(uniq),
+            "confirmer": who, "confirmed_at": now, "dry_run": dry_run,
+            "total_confirmed": conn.execute(
+                "SELECT COUNT(*) FROM golden_labels WHERE human_confirmed_at IS NOT NULL"
+            ).fetchone()[0]}
+
+
+def golden_hashes_from(path) -> list:
+    """从清单取 q_norm_hash 列表：JSON（--golden-sample 产物）或人工填的 CSV 都吃。"""
+    p = Path(path)
+    raw = p.read_text(encoding="utf-8-sig")
+    if p.suffix.lower() == ".csv":
+        return [r.get("q_norm_hash", "") for r in csv.DictReader(io.StringIO(raw))]
+    data = json.loads(raw)
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise ValueError("JSON 顶层必须是含 items 数组的对象")
+    return [it.get("q_norm_hash", "") for it in items if isinstance(it, dict)]
 
 
 def eval_golden(conn) -> dict:
@@ -2312,6 +2383,9 @@ def main(argv=None) -> int:
     ap.add_argument("--golden-reason", default="",
                     help="--golden-overwrite 的改判理由（写进 golden_labels_history）")
     ap.add_argument("--annotator", default="human", help="金标标注人（--golden-load 用）")
+    ap.add_argument("--golden-confirm", default="", metavar="PATH",
+                    help="给已入库的金标补人工确认留痕（读 JSON 清单或人工填的 CSV 的 "
+                         "q_norm_hash 列；需同时给 --annotator 作为确认人）")
     ap.add_argument("--eval", action="store_true",
                     help="金标抽检评估（G6b 准确率/混淆矩阵）→ build/label_eval.json")
     # 批次三 R3（2026-11-19）：复核执行层——LLM 预审 + 人工终审 + 分歧放行
@@ -2369,6 +2443,7 @@ def main(argv=None) -> int:
     write_action = bool(
         (args.manual_import and not args.manual_dry_run)
         or args.offline or args.golden_load or args.review
+        or (args.golden_confirm and not args.dry_run)
         or args.review_resolve or args.merge or args.mark_orphan_facts_apply
     )
     read_action = bool(
@@ -2471,6 +2546,17 @@ def main(argv=None) -> int:
         if args.golden_load:
             out = golden_load(conn, Path(args.golden_load), annotator=args.annotator,
                               overwrite=args.golden_overwrite, reason=args.golden_reason)
+            print(json.dumps(out, ensure_ascii=False, indent=1))
+            return 0 if out["ok"] else 1
+        if args.golden_confirm:
+            try:
+                hashes = golden_hashes_from(args.golden_confirm)
+            except (OSError, ValueError) as ex:
+                print(json.dumps({"ok": False, "errors": [f"读清单失败: {ex}"]},
+                                 ensure_ascii=False, indent=1))
+                return 1
+            out = golden_confirm(conn, hashes, confirmer=args.annotator,
+                                 dry_run=args.dry_run)
             print(json.dumps(out, ensure_ascii=False, indent=1))
             return 0 if out["ok"] else 1
         if args.eval:

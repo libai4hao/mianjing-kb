@@ -6,6 +6,33 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（第七轮：金标回灌 + 人工确认留痕 + 智力题文档治理）
+
+- **G6b 的 topic 分母口径**：原 `topic_acc = n_exact / n` 把"topic 没判"的行按"预测≠空串"判错，
+  qtype/difficulty 都有空值过滤、topic 没有。现在 topic 的准确率/CI/同族/矩阵/偏差校正只在
+  `topic_gold` 非空的行上算，另出 `topic_judged` / `topic_unjudged`；全未判时 `topic_acc=None`
+  且判 WARN（判不了≠通过）。`matched` 与 `n` 仍报全部匹配行。
+- **`golden_load` 允许"只判一维"的行入库**：`topic_verdict=skip` 不再丢弃整行（写 `topic_gold=''`、
+  verdict 沿用原值），三维全 skip 才丢；只跳 topic 的行**照样计入 10% skip 额度**，堵住
+  "全标 skip 绕开防注水线"。返回体新增 `topic_skipped`。
+- **迁移 028 `028_golden_human_confirm`**：`golden_labels` 增 `human_confirmed_at` / `human_confirmer`，
+  与"谁写库"的 `annotator` 分开存。新增 `batch_label --golden-confirm <清单|CSV> --annotator <确认人>`
+  （`golden_confirm()` / `golden_hashes_from()`）：只写这两列，不动 gold、不动 `annotator`，
+  拒绝空确认人与不在 `golden_labels` 的 hash，重复确认幂等；纳入 `write_action` 写操作审计。
+  注意 `--golden-overwrite` 走 `INSERT OR REPLACE` 会清掉确认列，重灌后需重跑确认。
+- **G6b detail 增 `human_confirmed`**（有确认时间的行数），并在 `topic_acc is None` 时给出
+  `topic_unjudged_note` 说明为何不可判。
+- **数据侧**（不属于代码变更，读数见 `docs/29` §0.2）：3 条只差 qtype/difficulty 的人工金标按新口径入库
+  （`loaded 2`，另有 1 条三维全空未入；1 条 hash 冲突按 overwrite 语义跳过）；119 条金标补人工确认；
+  《技术面试常见智力题》md 按题干重排（`# ` → `N. `、拼回硬换行、页断并题）后定向重抽 + 打标 +
+  `refresh --reembed` 发布（19,689 → 19,722 题）。
+- **评估后不改**：切题器"H1 被硬换行的题干"判据（全库 43 篇命中，CyC2018 28→491 明显劣化，
+  行级谓词分不开 Q&A 型与大纲型，见 `docs/70` §4.2）；`answer_state` 对新行空答案留 NULL 的缺口
+  （记入 `docs/70` §七，不影响 G6c）。
+- 验证：`ruff` 全绿；`pytest --ignore=tests/integration` **1,812 passed / 6 xfailed**；
+  `chunk_regress --check --fixtures` 与基线一致（24 题）；`doc_audit` 74 份通过；
+  `privacy_scan` 0 命中；`consistency_check` 全项通过；`refresh` 门禁 G1–G5 + G8 + G10 PASS、G9 WARN。
+
 ## 2026-12-15（第六轮：code review + 代码/文档一致性核对）
 
 - **修 G1 三库对账的崩溃**：`_count()` 缺表返回 `None` 的守卫没生效——紧接着 `n_ledger_q - n_out_q`
