@@ -43,6 +43,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mianjing_kb import llm_client  # noqa: E402
+from mianjing_kb.answer_state import REJECTED as REJECTED_STATE  # noqa: E402
 from mianjing_kb.kb import config, db, wlock  # noqa: E402
 from mianjing_kb.kb.db import ANSWER_BLANK_SQL  # noqa: E402
 from mianjing_kb.quality_rules import fragment_q_reason  # noqa: E402
@@ -66,7 +67,9 @@ WRITE_BATCH = 50
 _UPDATE_GUARDED = (
     "UPDATE questions SET a_text=?, answer_source=?, answer_model=?, answered_at=? "
     f"WHERE qid=? AND q_text=? AND {ANSWER_BLANK_SQL} "
-    "AND COALESCE(answer_source,'') IN ('', 'llm_error')"
+    "AND COALESCE(answer_source,'') IN ('', 'llm_error') "
+    # 选题到写回之间可能有人把这题判成 rejected（或识别为目录噪声）：人工结论优先
+    "AND COALESCE(answer_state,'') NOT IN ('rejected', 'toc_noise')"
 )
 
 
@@ -108,16 +111,45 @@ def pick_targets(conn, limit: int = 0, states: tuple[str, ...] | None = None,
 
 
 def accept(conn, qids: list[int | str]) -> dict:
-    """人工复核通过：`llm_unverified` → `llm`（只动未复核的行，重复执行无副作用）。"""
+    """人工复核通过：`llm_unverified` → `llm`（只动未复核且有正文的行，重复执行无副作用）。
+
+    `ANSWER_BLANK_SQL` 的否定是防"复核一个空壳"：异常的 `llm_unverified` 空行转正后会
+    变成 `llm`，而 G10 只对 `llm_unverified` 查"必须有正文"，转正即逃出该硬判据。
+    """
     done = 0
     with conn:
         for q in qids:
             cur = conn.execute(
-                "UPDATE questions SET answer_source=? WHERE qid=? AND answer_source=?",
+                "UPDATE questions SET answer_source=? WHERE qid=? AND answer_source=? "
+                f"AND NOT {ANSWER_BLANK_SQL}",
                 (VERIFIED, q, UNVERIFIED))
             done += max(0, cur.rowcount)
     return {"requested": len(qids), "accepted": done,
             "not_unverified": len(qids) - done}
+
+
+def reject(conn, items: dict[int, str], *, source: str = "manual") -> dict:
+    """回滚一条补答并记下"为什么不补"：清正文、标 `rejected`、写 `q_reject_log`。
+
+    守卫：只动"LLM 写的"或"本来就空"的行，绝不碰有原文答案的题。
+    留痕是重点——`rejected` 状态本身不解释原因，理由只存这里（迁移 029）。
+    """
+    rolled = 0
+    logged = 0
+    with conn:
+        for qid, reason in items.items():
+            if conn.execute("SELECT 1 FROM questions WHERE qid=?", (qid,)).fetchone() is None:
+                continue                        # qid 不存在：不写孤儿日志
+            rolled += conn.execute(
+                "UPDATE questions SET a_text='', answer_source='', answer_model=NULL, "
+                "answered_at=NULL, answer_state=? WHERE qid=? "
+                "AND (COALESCE(answer_source,'') IN (?, ?) OR COALESCE(a_text,'')='')",
+                (REJECTED_STATE, qid, UNVERIFIED, VERIFIED)).rowcount
+            conn.execute(
+                "INSERT OR REPLACE INTO q_reject_log (qid, reason, source, created_at) "
+                "VALUES (?,?,?,?)", (qid, reason, source, _now()))
+            logged += 1
+    return {"rejected": rolled, "logged": logged}
 
 
 def stats(conn) -> dict:
@@ -324,6 +356,26 @@ def _parse_qids(spec: str) -> list[int]:
     return seen
 
 
+def _parse_rejects(spec: str) -> dict[int, str]:
+    """`--reject` 的参数：CSV（每行 `qid,理由`），或文件路径。理由允许含逗号（只按首个逗号切）。"""
+    text = spec
+    try:
+        p = Path(spec)
+        if p.is_file():
+            text = p.read_text(encoding="utf-8")
+    except OSError:
+        text = spec
+    out: dict[int, str] = {}
+    for line in text.splitlines():
+        line = line.strip().strip("'\"")
+        if not line or not line[0].isdigit() or "," not in line:
+            continue
+        qid_part, reason = line.split(",", 1)
+        if qid_part.strip().isdigit():
+            out[int(qid_part.strip())] = reason.strip().strip("'\"") or "manual"
+    return out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="空答案批量补答（本地模型，留痕可回滚）")
     ap.add_argument("--db", default=str(config.DB_PATH))
@@ -344,6 +396,9 @@ def main(argv=None) -> int:
     ap.add_argument("--accept", default="",
                     help="人工复核通过：把 llm_unverified 转 llm。传逗号分隔 qid 或文件路径"
                          "（文件里提取所有整数，兼容 review CSV）")
+    ap.add_argument("--reject", default="",
+                    help="人工判定不补答：清正文、标 rejected、写 q_reject_log。"
+                         "传 CSV（每行 `qid,理由`），或文件路径")
     args = ap.parse_args(argv)
     if args.limit is not None and args.limit < 0:
         # SQL 的 LIMIT -1 等于不限制：--limit -1 会把"预览"变成全量调用（ISSUE-07 同类）
@@ -354,8 +409,14 @@ def main(argv=None) -> int:
     limit = args.limit if args.limit is not None else (0 if apply else DRY_RUN_LIMIT)
     path = Path(args.db)
     want_accept = bool(args.accept.strip())
-    write = bool((apply and not args.stats) or want_accept)
-    if write and not want_accept:
+    want_reject = bool(args.reject.strip())
+    if want_accept and want_reject:
+        # 两个分支各自 return，同时给会静默丢掉后者——人以为驳回了，库里其实还留着答案
+        ap.error("--accept 与 --reject 不能同时使用，请分两次执行")
+    if args.stats and (want_accept or want_reject):
+        ap.error("--stats 不写库，不能与 --accept / --reject 同时使用")
+    write = bool((apply and not args.stats) or want_accept or want_reject)
+    if write and not (want_accept or want_reject):
         cfg = llm_client.resolve_config()
         # R6-47 + P1：远程端点价格/预算守卫统一到 llm_client.require_remote_budget，
         # 避免各入口口径分叉（零价、缺价、NaN 价格都会让费用累计失真、封顶失效）。
@@ -376,6 +437,12 @@ def main(argv=None) -> int:
                     if not qids:
                         ap.error("--accept 里没解析到 qid")
                     print(json.dumps(accept(conn, qids), ensure_ascii=False))
+                    return 0
+                if want_reject:
+                    items = _parse_rejects(args.reject)
+                    if not items:
+                        ap.error("--reject 里没解析到 `qid,理由` 行")
+                    print(json.dumps(reject(conn, items), ensure_ascii=False))
                     return 0
                 targets = pick_targets(conn, limit, tuple(args.state) if args.state else None,
                                        skip_fragment=not args.keep_fragment)

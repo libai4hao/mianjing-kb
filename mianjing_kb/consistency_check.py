@@ -20,7 +20,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from mianjing_kb.kb import config
+from mianjing_kb.kb import config, db
 
 REPO = Path(__file__).resolve().parents[1]
 DOCS = REPO / "docs"
@@ -145,7 +145,9 @@ def _check_db(c: Checker) -> None:
     golden = conn.execute("SELECT COUNT(*) FROM golden_labels").fetchone()[0]
     c.check("docs/68 写的金标条数与库内一致", str(golden) in docs68, str(golden))
     top = conn.execute("SELECT version FROM schema_version ORDER BY rowid DESC LIMIT 1").fetchone()[0]
-    c.check("生产库 schema 顶到 028", top.startswith("028"), top)
+    # 与代码里的迁移表比对，而不是钉死版本号：钉死意味着每加一条迁移都要手改这里
+    latest = db.MIGRATIONS[-1][0]
+    c.check("工作库 schema 顶到最新迁移", top == latest, f"{top}（代码 {latest}）")
 
     # docs/29 §0.2 基线表：读数与 facts 分布必须等于库内实况
     s02 = docs29.split("### 0.2")[1].split("## 1.")[0]

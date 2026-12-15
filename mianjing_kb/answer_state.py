@@ -108,8 +108,8 @@ def backfill(conn, apply_result: dict, dry: bool = False) -> dict:
     for qid, st in apply_result["state"].items():
         n += conn.execute(
             "update questions set answer_state=? where qid=? and coalesce(answer_state,'')<>? "
-            f"and coalesce(answer_state,'')<>'{REJECTED}'",
-            (st, qid, st),
+            "and coalesce(answer_state,'')<>?",
+            (st, qid, st, REJECTED),
         ).rowcount
     return {"written": n, "dry": False}
 

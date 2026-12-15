@@ -104,6 +104,30 @@ def test_pick_targets_limit_still_reaches_limit_after_fragment_filter(conn):
     assert len(got) == 2 and all(t != "<props>" for _, t in got)
 
 
+def test_reject_clears_backfill_and_logs_reason(conn):
+    """判定不该补答：清正文 + 标 rejected + 写下理由（迁移 029 的 q_reject_log）。"""
+    conn.execute("UPDATE questions SET a_text='模型答案', answer_source='llm_unverified' WHERE qid=1")
+    conn.execute("UPDATE questions SET a_text='原文答案', answer_source='' WHERE qid=2")
+    conn.commit()
+    res = ab.reject(conn, {1: "事实错误：上市时间", 2: "不该动的有答案题"}, source="test")
+    # 守卫生效：qid=2 有原文答案，不被清空，所以只回滚了 1 行（日志照记，便于事后发现误判）
+    assert res == {"rejected": 1, "logged": 2}
+    row = conn.execute("SELECT a_text, answer_source, answer_state FROM questions WHERE qid=1").fetchone()
+    assert row["a_text"] == "" and row["answer_source"] == "" and row["answer_state"] == "rejected"
+    # 有原文答案的题绝不能被清空——守卫只看"LLM 写的"或"本来就空"
+    kept = conn.execute("SELECT a_text FROM questions WHERE qid=2").fetchone()
+    assert kept["a_text"] == "原文答案"
+    logs = {r[0]: r[1] for r in conn.execute("SELECT qid, reason FROM q_reject_log")}
+    assert logs[1] == "事实错误：上市时间"
+
+
+def test_parse_rejects_accepts_csv_text_and_file(tmp_path):
+    assert ab._parse_rejects("1,事实错误, 补充\n2,题干碎片") == {1: "事实错误, 补充", 2: "题干碎片"}
+    p = tmp_path / "rej.csv"
+    p.write_text("qid,reason\n12,含糊\n", encoding="utf-8")
+    assert ab._parse_rejects(str(p)) == {12: "含糊"}   # 表头行不是数字开头 → 跳过
+
+
 def test_accept_promotes_only_unverified(conn):
     """人工复核把 llm_unverified 转 llm；已确认的、拒答的、原文答案的都不受影响。"""
     conn.execute("UPDATE questions SET a_text='模型答案', answer_source='llm_unverified' WHERE qid=1")
@@ -400,3 +424,15 @@ def test_cli_budget_nan_rejected(conn):
     with pytest.raises(SystemExit) as ei:
         ab.main(["--db", str(tmp_file(conn)), "--apply", "--budget", "nan"])
     assert ei.value.code == 2
+
+
+def test_reject_skips_unknown_qid_and_accept_skips_blank(conn):
+    """两个守卫：不存在的 qid 不写孤儿日志；空壳的 llm_unverified 不被转正。"""
+    conn.execute("UPDATE questions SET a_text='', answer_source='llm_unverified' WHERE qid=1")
+    conn.commit()
+    res = ab.reject(conn, {9999: "库里没这题"})
+    assert res == {"rejected": 0, "logged": 0}
+    assert conn.execute("SELECT COUNT(*) FROM q_reject_log WHERE qid=9999").fetchone()[0] == 0
+    # 空壳转正会逃出 G10「llm_unverified 必须有正文」的硬判据
+    assert ab.accept(conn, [1])["accepted"] == 0
+    assert conn.execute("SELECT answer_source FROM questions WHERE qid=1").fetchone()[0] == "llm_unverified"

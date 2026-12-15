@@ -303,3 +303,16 @@ def test_preview_never_acquires_write_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(answer_state.wlock, "write_lock",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("preview took write lock")))
     assert answer_state.main(["--db", str(path)]) == 0
+
+
+def test_backfill_never_overwrites_rejected():
+    """`rejected` 是人工判定：全库重算不能把它冲回 boundary_gap，否则补答又会选中它。"""
+    from mianjing_kb import answer_state
+
+    conn = _db([(1, "d1", 1, "什么是 A？", ""), (2, "d1", 2, "什么是 B？", "答案")])
+    conn.execute("alter table questions add column answer_state text")   # _db 建的是旧 schema
+    conn.execute("update questions set answer_state='rejected' where qid=1")
+    conn.commit()
+    res = answer_state.backfill(conn, {"state": {1: answer_state.GAP, 2: answer_state.OK}})
+    assert res["written"] == 1                      # 只有 qid=2 被写
+    assert conn.execute("select answer_state from questions where qid=1").fetchone()[0] == "rejected"

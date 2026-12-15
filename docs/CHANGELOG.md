@@ -6,6 +6,24 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（第十二轮：拒绝留痕 029 + 262 条复核转正）
+
+- **迁移 029 `q_reject_log`**：`(qid, reason, source, created_at)` + `idx_q_reject_log_qid`，
+  不设外键（重抽后 qid 会变，历史判定仍要可查）。`answer_state='rejected'` 只说结论，
+  理由存这张表——上一轮 31 条的依据只在临时脚本注释里，删了就没法追溯。
+- **`answer_backfill.reject()` 成为唯一回滚入口**：清正文 + 标 `rejected` + 写日志三件事绑一起；
+  守卫"只动 `llm`/`llm_unverified` 或本来就空的行"，有原文答案的题绝不清空。
+  CLI 加 `--reject <CSV或文件>`（每行 `qid,理由`，只按首个逗号切）。
+- **33 条历史理由回填**（`source='review-2026-12-15'`）。
+- **262 条 `llm_unverified` 复核**：先按事实点正则筛 44 条人核、再抽 16 条概念题，
+  驳回 13 条（Nginx 指令、Spring 回滚规则、Dubbo 默认负载均衡、Eureka 保护阈值、HashMap 树化
+  条件等），其余 249 条 `--accept` 转 `llm`。`llm_unverified` 归零；`rejected` 46 条。
+- **code review 顺手补的守卫**：`accept()` 只转正有正文的行（空壳转正会逃出 G10 硬判据）；
+  `reject()` 跳不存在的 qid（不写孤儿日志）；`_UPDATE_GUARDED` 加
+  `answer_state NOT IN ('rejected','toc_noise')`（选题到写回之间状态可能被改）；
+  `answer_state.backfill()` 的 `REJECTED` 由 f-string 拼 SQL 改参数化；`--accept`/`--reject`/`--stats`
+  互斥（原先静默丢掉后一个）。
+
 ## 2026-12-15（第十一轮：补答放量 262 条 + rejected 状态 + 口头拒答判据）
 
 - **新增 `answer_state='rejected'`**：人工判定不补答。`classify()` 不产出它，只由回滚脚本写入；

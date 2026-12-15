@@ -782,6 +782,28 @@ def _ensure_golden_human_confirm(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE golden_labels ADD COLUMN {col} TEXT")
 
 
+def _ensure_q_reject_log(conn: sqlite3.Connection) -> None:
+    """029：补答拒绝留痕（2026-12-15）。
+
+    `answer_state='rejected'` 表示"人工判定不补答"，但**为什么不补**原先只写在仓库外的
+    一次性脚本注释里。半年后回看只有状态、没有理由，等于把这条结论变成黑盒；
+    重新评估"要不要补"时也无从下手。
+
+    一行一条判定：`qid` + `reason`（自由文本）+ `source`（谁判的：`manual` / 工具名）
+    + `created_at`。不设外键到 questions：题被退役重抽后 qid 会变，历史判定仍应可查。
+    `qid` 上加索引，因为回滚/复核都按 qid 查。
+    """
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS q_reject_log ("
+        " qid INTEGER NOT NULL,"
+        " reason TEXT NOT NULL,"
+        " source TEXT NOT NULL DEFAULT 'manual',"
+        " created_at TEXT NOT NULL,"
+        " PRIMARY KEY (qid, created_at))")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_q_reject_log_qid ON q_reject_log(qid)")
+
+
 MIGRATIONS = [    ("001_init", _init_schema),
     ("002_parent_dir", _ensure_parent_dir),
     ("003_source_spans", _ensure_source_spans),
@@ -810,6 +832,7 @@ MIGRATIONS = [    ("001_init", _init_schema),
     ("026_golden_labels_provenance", _ensure_golden_labels_provenance),
     ("027_golden_label_dim_verdicts", _ensure_golden_label_dim_verdicts),
     ("028_golden_human_confirm", _ensure_golden_human_confirm),
+    ("029_q_reject_log", _ensure_q_reject_log),
 ]
 
 

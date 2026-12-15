@@ -1239,7 +1239,8 @@ def g10_answer_availability(out_conn) -> dict:
                 "FROM questions GROUP BY 1 ORDER BY 2 DESC"):
             by_source[src] = n
             if src == "llm_unverified" and (e or 0):
-                fails.append({"scope": "answer_source=llm_unverified", "empty": e,
+                fails.append({"scope": "answer_source=llm_unverified", "questions": n,
+                              "empty": e,
                               "note": "未复核补答行没有正文：写库逻辑矛盾"})
             source_detail[src] = {"questions": n, "empty": e or 0}
     except Exception as ex:  # noqa: BLE001 —— 缺列/旧库：来源口径未评，不伪造读数
