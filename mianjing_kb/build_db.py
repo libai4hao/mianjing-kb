@@ -51,7 +51,8 @@ CREATE TABLE questions(
   q_text TEXT, a_text TEXT, qtype TEXT, conf TEXT,
   q_norm_hash TEXT, topic TEXT, category TEXT,
   difficulty INTEGER, tags_json TEXT, position TEXT, quality TEXT, q_key TEXT,
-  answer_source TEXT);
+  answer_source TEXT,
+  answer_state TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_qdoc ON questions(doc_hash);
 CREATE INDEX IF NOT EXISTS idx_qnorm ON questions(q_norm_hash);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_qkey ON questions(q_key);
@@ -184,7 +185,7 @@ def build(out_db: Path | None = None) -> dict:
             # 答案出处随库发布（2026-12-15）：`answer_source='llm'` 是本地模型补答的，
             # 与源文档答案必须能区分——补答库事实性不做保证（实测有过编造上市日期），
             # 生产库若丢掉这一列，下游就没法对机器答案降权或加标注。
-            "       COALESCE(q.answer_source,'') "
+            "       COALESCE(q.answer_source,''), COALESCE(q.answer_state,'') "
             "FROM questions q LEFT JOIN source_documents sd ON sd.doc_hash=q.doc_hash")
 
         def _flush_q(rows: list) -> None:
@@ -195,11 +196,11 @@ def build(out_db: Path | None = None) -> dict:
             out.executemany(
                 "INSERT INTO questions(qid, doc_hash, seq, q_text, a_text, qtype, conf, "
                 "  q_norm_hash, topic, category, difficulty, tags_json, position, quality, q_key, "
-                "  answer_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "  answer_source, answer_state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 [(r[0], r[1], r[2], q_text[i], a_text[i], r[5], r[6], r[7],
                   r[8] or mirror_topic.get(r[1], ""), r[9] or mirror_cat.get(r[1], ""),
                   r[10], _tags_json(r[11]), r[12], r[13],
-                  r[14] or f"{r[1]}:{r[7]}", r[16]) for i, r in enumerate(rows)])
+                  r[14] or f"{r[1]}:{r[7]}", r[16], r[17]) for i, r in enumerate(rows)])
             out.executemany(
                 "INSERT INTO questions_fts(rowid, q_text, a_text) VALUES(?,?,?)",
                 [(r[0], q_text[i], a_text[i]) for i, r in enumerate(rows)])

@@ -6,6 +6,11 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-16（G10：生产库发布 answer_state，驳回题不算空答案）
+
+- **`mianjing_kb/build_db.py`**：生产库 `questions` 表新增 `answer_state` 列并随题发布（`rejected` / `toc_noise` 等人工状态下游可见）。
+- **`mianjing_kb/verify_ledger.py`**：`g10_answer_availability` 在生产库带 `answer_state` 列时从空答案分母排除 `rejected` / `toc_noise`（旧库无列保持全量）；新增对应测试。
+
 ## 2026-12-16（答案背书：驳回保留历史确认记录）
 
 - **`mianjing_kb/answer_backfill.py`**：`reject()` 不再清空 `answer_confirmed_at` /
