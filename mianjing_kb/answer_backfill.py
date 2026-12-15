@@ -497,6 +497,9 @@ def main(argv=None) -> int:
         ap.error("--accept 与 --reject 不能同时使用，请分两次执行")
     if want_qids and (want_accept or want_reject):
         ap.error("--qids 是补答选题通道，不能与 --accept / --reject 同时使用")
+    if args.source.strip() != "manual" and not want_reject:
+        # --source 只写进 q_reject_log；配 --accept 用会被静默忽略，明确报错
+        ap.error("--source 只对 --reject 生效")
     if args.stats and (want_accept or want_reject or want_qids):
         ap.error("--stats 不写库，不能与 --accept / --reject / --qids 同时使用")
     write = bool((apply and not args.stats) or want_accept or want_reject)

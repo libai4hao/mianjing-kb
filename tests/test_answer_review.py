@@ -87,3 +87,31 @@ def test_apply_leaves_undecided_rows_untouched(conn, tmp_path):
     assert got[1][1] == "rejected"                    # bad → 清正文 + 标 rejected
     assert got[2][0] == "llm" and got[2][2] == "li"   # ok → 转正并记复核人
     assert got[3][0] == "llm_unverified"              # 留空：一点没动
+
+
+def test_version_pattern_matches_cjk_adjacent_versions():
+    """汉字在 re 里算 \\w，"版本为5.3" 没有 \\b 边界——首版因此漏判。"""
+    assert "version" in ar.fact_hits("版本为5.3")
+    assert "version" in ar.fact_hits("5.3版本")
+    assert "version" in ar.fact_hits("Nginx 1.9.11 起支持")
+    assert ar.fact_hits("JDK8 常用") == []
+
+
+def test_verdict_tolerates_fullwidth_space(tmp_path):
+    """从飞书/微信粘 "　ok" 进来，strip() 去不掉全角空格。"""
+    p = tmp_path / "r.csv"
+    ar.write_csv([{"qid": 1, "verdict": "　ok", "reason": "", "q_text": "", "a_text": "",
+                   "kind": "fact", "hit": "", "doc_hash": "", "seq": 0},
+                  {"qid": 2, "verdict": " BAD ", "reason": "　说错了", "q_text": "", "a_text": "",
+                   "kind": "fact", "hit": "", "doc_hash": "", "seq": 0}], p)
+    ok, bad, pending = ar.read_verdicts(p)
+    assert ok == [1] and bad == {2: "说错了"} and pending == 0
+
+
+def test_limit_keeps_sampling(conn):
+    """--limit 小于候选数时要保住抽样，否则抽样等于没做（夹具里只有 1 条可抽样）。"""
+    stats: dict = {}
+    rows = ar.collect(conn, sample=1, limit=2, stats=stats)
+    assert sum(1 for r in rows if r["kind"] == "sample") == 1
+    assert sum(1 for r in rows if r["kind"] == "fact") == 1
+    assert stats["truncated"] is True and stats["total"] == 3

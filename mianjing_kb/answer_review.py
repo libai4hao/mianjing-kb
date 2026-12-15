@@ -33,17 +33,22 @@ _FACT_PATTERNS = (
     ("year", re.compile(r"(?:19|20)\d{2}\s*年?")),
     ("percent", re.compile(r"\d+(?:\.\d+)?\s*%|百分之[一二三四五六七八九十百\d]+")),
     ("multiple", re.compile(r"\d+(?:\.\d+)?\s*倍")),
-    ("version", re.compile(r"\bv?\d+\.\d+(?:\.\d+)?\b")),
+    # 版本号用 `(?<![\d.])` 而不是 `\b`：汉字在 Python re 里算 `\w`，"版本为5.3" 里
+    # `5` 前面没有 `\b` 边界，首版因此漏掉了这类写法（实测 old=False / new=True）。
+    ("version", re.compile(r"(?<![\d.])\d+\.\d+(?:\.\d+)?")),
     ("default", re.compile(r"默认(?:是|为|使用|采用)?")),
-    # `不小于/不低于` 这类下限表述是实测补上的：`链表长度达到 8 且容量不小于 64 才树化`
-# 首版没命中（原正则只有"至少/最多"），于是这条最该核的答案被归到抽样池里了。
+    # `不小于/不低于/不大于` 这类界限表述是实测补上的：
+    # `链表长度达到 8 且容量不小于 64 才树化` 首版没命中（原正则只有"至少/最多"），
+    # 于是这条最该核的答案被归到抽样池里了。
     ("extreme", re.compile(
-        r"最多|最少|最大|最小|上限|下限|不超过|至少|不少?小?于|不低于|不高于|阈值")),
+        r"最多|最少|最大|最小|上限|下限|不超过|至少|不(?:少|小|大|低|高)于|阈值")),
     ("unique", re.compile(r"唯一|仅有|只有一个")),
     ("support", re.compile(r"不支持|只支持|仅支持|必须(?:是|为)")),
 )
 _MAX_A_CHARS = 600        # CSV 里答案截断：整段答案动辄上千字，核对时看前 600 字够了
 _DEFAULT_SAMPLE = 16
+# 人工填判定时最容易带进来的空白：半角/全角空格、Tab、NBSP
+_PAD = " \t\u3000\u00a0"
 
 
 def fact_hits(text: str | None) -> list[str]:
@@ -54,7 +59,7 @@ def fact_hits(text: str | None) -> list[str]:
 
 def collect(conn, *, states: tuple[str, ...] = ("llm_unverified",),
             sample: int = _DEFAULT_SAMPLE, seed: int = 0,
-            limit: int = 0) -> list[dict]:
+            limit: int = 0, stats: dict | None = None) -> list[dict]:
     """挑出待核行：先按事实点全取，再按 seed 抽 `sample` 条无事实点的作对照。
 
     `states` 默认只看 `llm_unverified`——已转正的 `llm` 不再重复复核。
@@ -87,8 +92,17 @@ def collect(conn, *, states: tuple[str, ...] = ("llm_unverified",),
         rng = random.Random(seed)
         picked += rng.sample(others, min(sample, len(others)))
         picked.sort(key=lambda x: (x["doc_hash"], x["seq"]))
-    if limit:
-        picked = picked[:limit]
+    total = len(picked)
+    if limit and total > limit:
+        # 截断时**保住抽样**：按 doc_hash 排序后直接切前 N，会把抽样整段砍掉
+        # （实测 `--limit 20 --sample 8` 只剩 1 条 sample），等于这趟没抽样。
+        samples = [r for r in picked if r["kind"] == "sample"][:limit]
+        budget = max(0, limit - len(samples))
+        kept_facts = [r for r in picked if r["kind"] == "fact"][:budget]
+        picked = sorted(kept_facts + samples, key=lambda x: (x["doc_hash"], x["seq"]))
+    if stats is not None:
+        stats.update({"total": total, "truncated": len(picked) < total,
+                      "dropped": total - len(picked)})
     return picked
 
 
@@ -107,22 +121,23 @@ def write_csv(rows: list[dict], path: Path) -> int:
 def read_verdicts(path: Path) -> tuple[list[int], dict[int, str], int]:
     """读回人工判定：返回 (通过列表, {驳回 qid: 理由}, 未判定条数)。
 
-    判定只认 `ok` / `bad`（大小写、全角空格都容忍）；留空既不算通过也不算驳回。
+    判定只认 `ok` / `bad`（大小写、半角/全角空格、NBSP 都容忍）；留空既不算通过也不算驳回。
     """
     ok: list[int] = []
     bad: dict[int, str] = {}
     pending = 0
     with path.open(encoding="utf-8-sig", newline="") as f:
         for row in csv.DictReader(f):
-            raw = (row.get("qid") or "").strip()
+            raw = (row.get("qid") or "").strip(_PAD)
             if not raw.isdigit():
                 continue
             qid = int(raw)
-            verdict = (row.get("verdict") or "").strip().strip('"').lower()
+            # 全角空格真的会进来：从飞书/微信粘一行"　ok"到 Excel，strip() 去不掉 `\u3000`
+            verdict = (row.get("verdict") or "").strip(_PAD).strip('"').lower()
             if verdict == "ok":
                 ok.append(qid)
             elif verdict == "bad":
-                bad[qid] = (row.get("reason") or "").strip() or "review:bad"
+                bad[qid] = (row.get("reason") or "").strip(_PAD) or "review:bad"
             else:
                 pending += 1
     return ok, bad, pending
@@ -152,7 +167,7 @@ def main(argv=None) -> int:
     ap.add_argument("--seed", type=int, default=0, help="抽样种子，同种子同结果")
     ap.add_argument("--limit", type=int, default=0, help="清单最多多少行（0 = 不限）")
     ap.add_argument("--confirmer", default="", help="配合 --apply：记谁背的书")
-    ap.add_argument("--source", default="review", help="配合 --apply：写进 q_reject_log 的来源标记")
+    ap.add_argument("--source", default="review", help="配合 --apply：只作用于被驳回的行，写进 q_reject_log.source")
     args = ap.parse_args(argv)
 
     if bool(args.out) == bool(args.apply):
@@ -162,6 +177,9 @@ def main(argv=None) -> int:
 
     path = Path(args.db)
     if args.apply:
+        review_csv = Path(args.apply)
+        if not review_csv.is_file():
+            ap.error(f"--apply 指向的清单不存在：{review_csv}")
         lock = (lambda: wlock.write_lock("kb", tool="answer_review", build_dir=path.parent,
                                          wait_sec=30.0, target=path))
         try:
@@ -169,7 +187,7 @@ def main(argv=None) -> int:
                 conn = db.connect(path, create=False)
                 try:
                     db.migrate(conn)
-                    res = apply(conn, Path(args.apply),
+                    res = apply(conn, review_csv,
                                 confirmer=args.confirmer.strip() or ab._default_confirmer(),
                                 source=args.source)
                 finally:
@@ -181,10 +199,11 @@ def main(argv=None) -> int:
         return 0
 
     conn = db.connect(path, create=False, readonly=True)
+    stats: dict = {}
     try:
         states = tuple(args.state) if args.state else ("llm_unverified",)
         rows = collect(conn, states=states, sample=args.sample, seed=args.seed,
-                       limit=args.limit)
+                       limit=args.limit, stats=stats)
     finally:
         conn.close()
     out = Path(args.out)
@@ -192,6 +211,8 @@ def main(argv=None) -> int:
     print(json.dumps({"csv": str(out), "rows": len(rows),
                       "fact": sum(1 for r in rows if r["kind"] == "fact"),
                       "sample": sum(1 for r in rows if r["kind"] == "sample"),
+                      "candidates": stats.get("total"),
+                      "truncated": stats.get("truncated", False),
                       "states": list(states),
                       "note": "填 verdict 列：ok=通过 / bad=驳回（reason 写理由）/ 留空=未判定，"
                               "留空的行 --apply 时不动"},
