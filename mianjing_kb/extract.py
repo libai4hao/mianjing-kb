@@ -548,6 +548,12 @@ def _prepare_rows_preserving_state(conn, doc_hash: str, rows: list[dict], *,
             row.setdefault(col, "" if col == "answer_source" else None)
         old = old_by_hash_one.get(str(row.get("q_norm_hash") or ""))
         if old is None:
+            # 新行没有旧值可继承：答案有无按 a_text 实际内容定标，**不留 NULL**。
+            # 旧实现直接 continue，于是"全新行 + 空答案"三种状态都不写，`answer_state`
+            # 停在 NULL，跟"未知"不可区分，下游按它过滤无答案题时过滤不到（docs/70 §七）。
+            # 判定与 G10 同口径：`present_scalar` 走 strip()，`"\n\n"` 这类空白算空。
+            if "answer_state" in columns and not present_scalar(row.get("answer_state")):
+                row["answer_state"] = "ok" if present_scalar(row.get("a_text")) else "missing"
             continue
         if not present_scalar(row.get("a_text")):
             row["a_text"] = old.get("a_text")

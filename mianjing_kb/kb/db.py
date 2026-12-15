@@ -45,6 +45,16 @@ BATCH_FAILED = "failed"
 BATCH_STATES = (BATCH_RUNNING, BATCH_COMPLETED, BATCH_FAILED)
 _BATCH_COUNT_FIELDS = ("added", "duplicated", "moved", "quarantined", "ignored")
 
+# 「答案为空」的唯一 SQL 判据（2026-12-15）。SQLite 的 `TRIM(x)` 默认只去**空格**，
+# 不含 `\n` / `\t` / `\r`，于是 `a_text='\n\n'` 这种"只有换行的空壳"在
+# `TRIM(a_text)=''` 下全都算"有答案"——生产库实测漏 347 行（1,017 → 1,364），
+# 八股分层空答案率 0.012 → 0.0306，差 2.5 倍。
+# 这里显式给出空白字符集，与 `extract` 侧按 Python `strip()` 写 `answer_state` 的口径对齐
+# （实测两者在生产库上口径完全一致，无残余差异）：
+# G10 门禁、`answer_state` 统计、`answer_backfill` 的补答目标必须用同一个判据，
+# 否则同一件事会有两个答案（门禁看不见的行，补答也永远选不到）。
+ANSWER_BLANK_SQL = "(a_text IS NULL OR TRIM(a_text, char(9) || char(10) || char(13) || ' ') = '')"
+
 
 def ro_uri(path: Path | str) -> str:
     """只读 SQLite URI：路径必须 percent-encode 后再拼查询串。

@@ -139,6 +139,20 @@ def test_rag_contexts(mini_db):
     assert len(ctx) == 1
     assert ctx[0]["answer"].startswith("哈希表加双向链表")
     assert ctx[0]["source"] == MIRROR_REL
+    assert ctx[0]["has_answer"] is True         # 有答案：消费方可以直接渲染答案块
+
+
+def test_rag_contexts_flags_whitespace_answer_as_no_answer(mini_db):
+    """只剩换行的 `a_text`（`char(10)||char(10)`）在库里非空、strip 后为空。
+
+    context 必须标 `has_answer=False`，否则上游把空壳当"有答案但很短"塞进 prompt，
+    或给用户渲染一个空答案块（docs/70 §七）。
+    """
+    mini_db.execute("UPDATE questions SET a_text=char(10) || char(10) "
+                    "WHERE q_text LIKE '%手写LRU%'")
+    mini_db.commit()
+    ctx = rag_contexts(mini_db, "手写LRU", 3)["contexts"]
+    assert ctx and ctx[0]["answer"] == "" and ctx[0]["has_answer"] is False
 
 
 def test_keyword_filters_difficulty_position_quality_tags(mini_db):

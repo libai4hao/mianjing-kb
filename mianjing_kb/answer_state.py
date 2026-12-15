@@ -37,6 +37,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mianjing_kb.kb import config, db, wlock  # noqa: E402
+from mianjing_kb.kb.db import ANSWER_BLANK_SQL  # noqa: E402
 from mianjing_kb.qsalvage import toc_runs  # noqa: E402
 
 OK = "ok"
@@ -109,7 +110,7 @@ def summary(conn) -> dict:
     counts = {r[0] or "missing": r[1] for r in conn.execute(
         "select answer_state, count(*) from questions group by 1")}
     empty = conn.execute(
-        "select count(*) from questions where a_text is null or trim(a_text)=''").fetchone()[0]
+        f"select count(*) from questions where {ANSWER_BLANK_SQL}").fetchone()[0]
     return {"counts": counts, "empty": empty}
 
 

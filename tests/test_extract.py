@@ -862,11 +862,17 @@ def test_store_allows_unmatched_recomputable_state_with_audit(tmp_env, field, va
     assert report["count"] == 0 and report["provenance_count"] == 0
     assert report["recomputable_state_count"] == 1
     assert report["recomputable_state_qids"] == [old["qid"]]
-    assert report["recomputable_state_fields"] == {field: [old["qid"]]}
+    # `answer_state` 现在对每行都有值（有答案 → `ok`），所以它总会出现在"可重算"清单里；
+    # 被测的那个字段本身也必须在清单里（说明它被识别成"可重算"而不是"真丢失"）。
+    assert field in report["recomputable_state_fields"]
+    assert set(report["recomputable_state_fields"]) <= {field, "answer_state"}
     row = conn.execute(
         f"SELECT {field} FROM questions WHERE doc_hash=? AND q_norm_hash=?",
         (h, "changed-recomputable-hash")).fetchone()
-    assert row[field] is None
+    # 这些字段**不继承**旧值（旧值不再代表当前答案），而是按当前 a_text 重算：
+    # `answer_state` 有答案 → `ok`（2026-12-15 起新行也定标，不再留 NULL）；
+    # `answered_at` 不可从文本推出，只能留空。
+    assert row[field] == ("ok" if field == "answer_state" else None)
 
 
 @pytest.mark.parametrize("source,model", [("", "m"), ("llm", "")])
@@ -1012,6 +1018,37 @@ def test_store_inherits_real_governed_qtype(tmp_env):
     got = conn.execute(
         "SELECT qtype FROM questions WHERE doc_hash=? AND seq=1", (h,)).fetchone()
     assert got["qtype"] == "算法"
+
+
+MD_NO_ANSWER = """# 分布式系统面试题整理
+
+1. 什么是一致性哈希？
+
+一致性哈希把节点和键都映射到同一个环上，扩缩容时只影响相邻区间，因此大部分键的归属不变。虚拟节点可以缓解数据倾斜问题，通常一个物理节点对应上百个虚拟节点，这样环上的分布更均匀，节点的加入和退出对整体影响也更小。实践中还会配合副本因子来保证可用性，避免单个节点故障导致整个区间不可用。
+
+2. Redis 的持久化方式有哪些？
+
+RDB 是快照，AOF 是追加日志。RDB 恢复快但可能丢数据，AOF 更安全但文件更大，生产一般两者混用，AOF 采用 everysec 策略在性能和安全之间取平衡。RDB 的 fork 会造成内存翻倍，大实例要控制快照频率，AOF 重写同样依赖 fork，需要关注主线程的卡顿。
+
+3. 什么是布隆过滤器？
+"""
+
+
+def test_store_labels_new_row_answer_state_by_actual_text(tmp_env):
+    """全新行 + 空答案必须写 `answer_state='missing'`，不能留 NULL。
+
+    旧实现只在"旧行存在且新答案非空"时写 `ok`，全新行直接 continue，于是空答案留 NULL，
+    与"未知"不可区分：下游按 `answer_state` 过滤无答案题时过滤不到（docs/70 §七）。
+    """
+    corpus, conn = tmp_env
+    h, _ = _seed_doc(conn, corpus, "no-answer.md", MD_NO_ANSWER)
+    rows = extract.extract_doc(h, corpus / "no-answer.md")
+    extract.store(conn, h, rows)
+    got = dict(conn.execute(
+        "SELECT q_text, answer_state FROM questions WHERE doc_hash=?", (h,)).fetchall())
+    assert len(got) == 3
+    assert got["什么是一致性哈希?"] == "ok"
+    assert got["什么是布隆过滤器?"] == "missing"
 
 
 def test_store_refuses_to_orphan_last_label_fact(tmp_env):

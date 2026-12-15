@@ -6,6 +6,30 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（第八轮：空白答案判据 + answer_state 定标 + 检索侧 has_answer）
+
+- **空答案判据修正**：`TRIM(a_text)=''` 在 SQLite 里只去空格，`a_text='\n\n'` 的空壳全漏判
+  （生产库 1,017 → 1,364 行，八股分层 0.012 → 0.0306）。判定统一到
+  `mianjing_kb/kb/db.py:ANSWER_BLANK_SQL`（显式 `\t\n\r空格`），G10 /
+  `answer_state.summary` / `answer_backfill` 三处共用——原来后两者也看不见这些行，
+  补答永远选不到它们。
+- **G10 阈值按修正后的基线重算**：全局 0.08 → 0.09、八股 0.03 → 0.045，其余分层不变。
+  首版阈值是"漏判口径实测 + 40% 余量"，判据修正后按同一条规则重算，门禁看到的是多 347 行
+  真实空答案，比原来更严（`docs/70` §8.2）。
+- **`extract` 对全新行写 `answer_state`**：旧实现只在"旧行存在且新答案非空"时写 `ok`，
+  全新行直接跳过 → 空答案留 NULL，与"未知"不可区分。现在按 `a_text` 实际内容定标
+  （`ok` / `missing`），与 G10 同判据。用例 `test_store_labels_new_row_answer_state_by_actual_text`。
+  `test_store_allows_unmatched_recomputable_state_with_audit` 的期望随之改为"重算而非继承"。
+- **`rag_contexts` 加 `has_answer`**：空白答案的 `answer` 统一 strip，并给出 `has_answer=False`，
+  消费方按它分流；`llm_smoke` 的 RAG 评测把无答案条目排除出参考资料（空壳进 prompt 会让模型
+  顺着编，`grounded` 失真）。工作库回填 269 行 `answer_state='missing'`。
+- **评估后不改**：`d471fb88a08825d2`（历年百度笔试题面试题集总）不做 md 重排重抽——离线实测
+  "半句"只从 75 降到 65，而题数会从 64 涨到 153，净变差；该卷的 `N：` 同时表达大题/小题/选项，
+  行级判据分不开（`docs/70` §8.5）。`annotator` 历史值不动，人工直填批次改用 `human:<批次>`。
+- 验证：`ruff` 全绿；`pytest --ignore=tests/integration` **1,815 passed / 6 xfailed**；
+  `chunk_regress --check --fixtures` 基线一致；`refresh` published（19,722 题，
+  G1–G5 + G8 + G10 PASS、G9 WARN，快照 `面经库-20261215-212143.db`）。
+
 ## 2026-12-15（第七轮：金标回灌 + 人工确认留痕 + 智力题文档治理）
 
 - **G6b 的 topic 分母口径**：原 `topic_acc = n_exact / n` 把"topic 没判"的行按"预测≠空串"判错，

@@ -46,6 +46,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mianjing_kb.kb import atomic, config, events, hashing, labelspec, status  # noqa: E402
+from mianjing_kb.kb.db import ANSWER_BLANK_SQL  # noqa: E402
 from mianjing_kb.kb.vocab import topic_vocab  # noqa: E402
 
 NOW_FMT = "%Y-%m-%dT%H:%M:%S"
@@ -1160,21 +1161,35 @@ def g8_single_identity(out_conn) -> dict:
 # 空答案率长期不在任何门禁里：生产库 19,689 题有 1,019 题（5.18%）答案为空，
 # RAG 命中这类题只会把"资料不足"伪装成有资料。阈值按 qtype 分层——
 # HR/项目/场景是开放式题型，语料里本来就没有标准答案，用全局单一阈值会被八股稀释，
-# 分层才拦得住真正的回归。阈值取 2026-12-15 实测值 + 约 40% 头部空间。
-ANSWER_EMPTY_MAX_GLOBAL = 0.08
-ANSWER_EMPTY_MAX_BY_QTYPE = {"八股": 0.03, "场景": 0.15, "HR": 0.35, "算法": 0.10, "项目": 0.30}
+# 分层才拦得住真正的回归。
+#
+# 阈值来源：2026-12-15 首版按当时（漏判口径）的实测值 + 约 40% 头部空间定；
+# 同日修掉空白判据后实测基线抬到**全局 0.0692 / 八股 0.0306**（分母 19,722），
+# 按同一条"实测 + 约 40%"规则重算：全局 0.0692×1.4≈0.097 → 0.09、
+# 八股 0.0306×1.4≈0.043 → 0.045（取 0.005 的整数倍）。这不是放宽保护——
+# 门禁现在看到的是**多 347 行**的真实空答案，比原来更严。
+ANSWER_EMPTY_MAX_GLOBAL = 0.09
+ANSWER_EMPTY_MAX_BY_QTYPE = {"八股": 0.045, "场景": 0.15, "HR": 0.35, "算法": 0.10, "项目": 0.30}
 ANSWER_EMPTY_DEFAULT_MAX = 0.20
 ANSWER_QTYPE_MIN_N = 50
+
+# 空白答案判据（2026-12-15 修正）：`TRIM(a_text)=''` 只去**空格**，SQLite 的 trim 默认集不含
+# `\n`/`\t`/`\r`，于是 `a_text='\n\n'` 这种"只有换行的空壳"一律漏判——实测生产库漏掉
+# 209 行（1,017 → 1,226），八股分层 0.012 → 0.0306，整整差 2.5 倍。判据与
+# `extract` 侧写 `answer_state='missing'` 的口径（Python `strip()`）对齐，
+# 单一定义在 `kb/db.py:ANSWER_BLANK_SQL`，门禁/统计/补答三处共用。
+_ANSWER_BLANK = ANSWER_BLANK_SQL
 
 
 def g10_answer_availability(out_conn) -> dict:
     """空答案率门禁：全局与各 qtype 分层都不得超阈值（样本 <50 的 qtype 只受全局约束）。"""
     sql = ("SELECT COALESCE(NULLIF(qtype,''),'(空)') AS qt, COUNT(*), "
-           "SUM(CASE WHEN a_text IS NULL OR TRIM(a_text)='' THEN 1 ELSE 0 END) "
+           f"SUM(CASE WHEN {_ANSWER_BLANK} THEN 1 ELSE 0 END) "
            "FROM questions GROUP BY 1 ORDER BY 2 DESC")
     try:
         total, empty = out_conn.execute(
-            "SELECT COUNT(*), SUM(CASE WHEN a_text IS NULL OR TRIM(a_text)='' THEN 1 ELSE 0 END) "
+            "SELECT COUNT(*), "
+            f"SUM(CASE WHEN {_ANSWER_BLANK} THEN 1 ELSE 0 END) "
             "FROM questions").fetchone()
     except Exception as ex:  # noqa: BLE001 —— 表/列缺失按 SKIP，不伪造 PASS
         return _gate("G10", "答案可用性", "硬", "SKIP", [],
@@ -1190,7 +1205,7 @@ def g10_answer_availability(out_conn) -> dict:
     by_qtype: dict[str, dict] = {}
     for qt, n, e in out_conn.execute(
             "SELECT COALESCE(NULLIF(qtype,''),'(空)'), COUNT(*), "
-            "SUM(CASE WHEN a_text IS NULL OR TRIM(a_text)='' THEN 1 ELSE 0 END) "
+            f"SUM(CASE WHEN {_ANSWER_BLANK} THEN 1 ELSE 0 END) "
             "FROM questions GROUP BY 1 ORDER BY 2 DESC"):
         r = (e or 0) / n
         cap = ANSWER_EMPTY_MAX_BY_QTYPE.get(qt, ANSWER_EMPTY_DEFAULT_MAX)

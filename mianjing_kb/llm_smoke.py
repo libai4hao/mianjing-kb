@@ -167,8 +167,11 @@ def run(model: str, n: int, seed: int, tasks: tuple[str, ...] = ("t1", "t2"),
         # T1 RAG 问答
         if "t1" in tasks:
             ctx = rag_contexts(con, q["q_text"][:60], 3)
-            ctx_txt = "\n\n".join(f"[{j+1}] {c['question']}\n{c['answer'][:400]}"
-                                  for j, c in enumerate(ctx["contexts"]))
+            # 空白答案（`has_answer=False`）不拼进参考资料：把空壳当资料等同"给了答案但空白"，
+            # 模型会顺着编，评测出来的 grounded 也是假的。
+            ctx_txt = "\n\n".join(
+                f"[{j+1}] {c['question']}\n{c['answer'][:400]}"
+                for j, c in enumerate(ctx["contexts"]) if c.get("has_answer", True))
             prompt = (f"根据以下参考资料回答面试题。若资料不足以回答，请明确说\"资料不足\"。\n\n"
                       f"题目：{q['q_text']}\n\n参考资料：\n{ctx_txt}")
             try:

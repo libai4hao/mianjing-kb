@@ -682,11 +682,17 @@ def _dedupe_clusters(con, rows: list[dict]) -> list[dict]:
 
 def _context_of(row: dict, a_max: int) -> dict:
     sources = _source_values(row)
+    # 空白答案（`"\n\n"`、纯空格）在库里 `a_text` 非空，`strip()` 之后才是空。上游若直接看
+    # 字符串非空，就会把"这题没有答案"当成"有答案但很短"，把空壳塞进 prompt、
+    # 或者对用户渲染一个空的答案块。这里统一 strip 后给出 `has_answer`，
+    # 让消费方按它分流，而不是各自猜（与 G10 / `answer_state` 同一口径）。
+    answer = (row.get("a_text") or "").strip()
     return {
         "qid": row["qid"], "q_key": row.get("q_key"),
         "doc_hash": row.get("doc_hash"),
         "question": (row.get("q_text") or "")[:300],
-        "answer": (row.get("a_text") or "")[:a_max],
+        "answer": answer[:a_max],
+        "has_answer": bool(answer),
         "source": sources[0] if sources else None,
         # 评审 T53：`_SELECT` 特意区分 source=COALESCE(d.file_name, md_rel) 与 source_path=md_rel，
         # 原实现两个字段都取 sources[0]，RAG 消费方拿到的 source_path 是源文件名、定位不到原文 md。

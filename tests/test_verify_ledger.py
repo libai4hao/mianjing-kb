@@ -324,15 +324,28 @@ def test_g10_pass_when_empty_rate_under_caps():
 
 
 def test_g10_fails_when_qtype_layer_exceeds_cap():
-    con = _g10_db([("八股", None)] * 5 + [("八股", "答案")] * 95)   # 5% > 3%，全局 5% < 8%
+    con = _g10_db([("八股", None)] * 6 + [("八股", "答案")] * 94)   # 6% > 4.5%，全局 6% < 9%
     g = vl.g10_answer_availability(con)
     assert g["state"] == "FAIL"
-    assert g["fails"][0]["scope"] == "qtype=八股" and g["fails"][0]["max"] == 0.03
+    assert g["fails"][0]["scope"] == "qtype=八股" and g["fails"][0]["max"] == 0.045
+    con.close()
+
+
+def test_g10_counts_whitespace_only_answer_as_empty():
+    """`a_text="\n\n"` 在 SQLite 的 `TRIM(a_text)` 下不算空（默认只去空格）。
+
+    旧判据因此漏掉"只有换行的空壳"：生产库实测 1,017 → 1,226 行，八股分层 0.012 → 0.0306。
+    判据改成显式空白字符集后必须算成空——否则门禁看不见、补答也永远选不到（docs/70 §七）。
+    """
+    con = _g10_db([("八股", "\n\n")] * 6 + [("八股", "答案")] * 94)
+    g = vl.g10_answer_availability(con)
+    assert g["detail"]["by_qtype"]["八股"]["empty"] == 6
+    assert g["state"] == "FAIL"
     con.close()
 
 
 def test_g10_fails_on_global_rate():
-    con = _g10_db([("其它", None)] * 20 + [("其它", "答案")] * 180)   # 10% > 8% 全局
+    con = _g10_db([("其它", None)] * 20 + [("其它", "答案")] * 180)   # 10% > 9% 全局
     g = vl.g10_answer_availability(con)
     assert g["state"] == "FAIL" and g["fails"][0]["scope"] == "全局"
     con.close()

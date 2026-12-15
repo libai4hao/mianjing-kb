@@ -2,7 +2,7 @@
 """空答案批量补答（迁移 019 配套）：本地模型逐题作答，写回 `questions.a_text` 并留痕。
 
 口径（docs/49）：
-- 目标 = `TRIM(a_text)=''` 且 `answer_source=''`，默认排除 `toc_noise`（目录伪题）；
+- 目标 = `ANSWER_BLANK_SQL`（空白含 `\n`/`\t`）且 `answer_source=''`，默认排除 `toc_noise`（目录伪题）；
 - 模型输出 `NO_ANSWER` → 不写正文，记 `answer_source='llm_refused'`，下轮不再重试；
 - 写回带 `answer_source='llm'`、`answer_model`、`answered_at`，可用一条 SQL 全量回滚；
 - 可断点续跑：已 `answer_source != ''` 的题自动跳过。
@@ -40,6 +40,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mianjing_kb import llm_client  # noqa: E402
 from mianjing_kb.kb import config, db, wlock  # noqa: E402
+from mianjing_kb.kb.db import ANSWER_BLANK_SQL  # noqa: E402
 
 SYSTEM = (
     "你是 Java/后端面试题答题助手。只输出答案正文，不要复述题目、不要加编号、不要客套。"
@@ -53,7 +54,7 @@ WRITE_BATCH = 50
 # 状态守卫：选题与写回之间可能隔很久（等模型），期间答案可能已被别的工具补上。
 _UPDATE_GUARDED = (
     "UPDATE questions SET a_text=?, answer_source=?, answer_model=?, answered_at=? "
-    "WHERE qid=? AND q_text=? AND TRIM(COALESCE(a_text,''))='' "
+    f"WHERE qid=? AND q_text=? AND {ANSWER_BLANK_SQL} "
     "AND COALESCE(answer_source,'') IN ('', 'llm_error')"
 )
 
@@ -69,7 +70,7 @@ def pick_targets(conn, limit: int = 0, states: tuple[str, ...] | None = None) ->
     states = states or ("boundary_gap", "no_answer_source", "ok")
     marks = ",".join("?" * len(states))
     sql = ("SELECT qid, q_text FROM questions "
-           "WHERE TRIM(COALESCE(a_text,''))='' "
+           f"WHERE {ANSWER_BLANK_SQL} "
            f"AND (COALESCE(answer_source,'')='' OR COALESCE(answer_source,'')='llm_error') "
            f"AND COALESCE(answer_state,'') IN ({marks}) "
            "ORDER BY answer_state, qid")
@@ -83,10 +84,10 @@ def pick_targets(conn, limit: int = 0, states: tuple[str, ...] | None = None) ->
 def stats(conn) -> dict:
     rows = conn.execute(
         "SELECT COALESCE(answer_source,'') AS src, COUNT(*) FROM questions "
-        "WHERE TRIM(COALESCE(a_text,''))='' GROUP BY src").fetchall()
+        f"WHERE {ANSWER_BLANK_SQL} GROUP BY src").fetchall()
     by = {k or "(原文空)": v for k, v in rows}
     left = conn.execute(
-        "SELECT COUNT(*) FROM questions WHERE TRIM(COALESCE(a_text,''))='' "
+        f"SELECT COUNT(*) FROM questions WHERE {ANSWER_BLANK_SQL} "
         "AND (COALESCE(answer_source,'')='' OR COALESCE(answer_source,'')='llm_error') "
         "AND COALESCE(answer_state,'') "
         "IN ('boundary_gap','no_answer_source','ok')").fetchone()[0]
