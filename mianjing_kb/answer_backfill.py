@@ -77,6 +77,11 @@ def _now() -> str:
     return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
 
 
+def _now_ms() -> str:
+    """驳回日志的时间戳：到毫秒。秒级主键会让同一秒的两次判定互相覆盖。"""
+    return datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
+
+
 def pick_targets(conn, limit: int = 0, states: tuple[str, ...] | None = None,
                  skip_fragment: bool = True) -> list[tuple]:
     """待补答：空答案、未留痕（或历史遗留的 llm_error）、非目录伪题。
@@ -143,13 +148,50 @@ def reject(conn, items: dict[int, str], *, source: str = "manual") -> dict:
             rolled += conn.execute(
                 "UPDATE questions SET a_text='', answer_source='', answer_model=NULL, "
                 "answered_at=NULL, answer_state=? WHERE qid=? "
-                "AND (COALESCE(answer_source,'') IN (?, ?) OR COALESCE(a_text,'')='')",
+                # 判空必须走 ANSWER_BLANK_SQL：`a_text='\r'` 这类只含空白字符的行
+                # 用 `COALESCE(a_text,'')=''` 会判成"有答案"，于是要点句被守卫挡下、
+                # 状态改不成 rejected（2026-12-15 实测 9 条）。
+                "AND (COALESCE(answer_source,'') IN (?, ?) OR " + ANSWER_BLANK_SQL + ")",
                 (REJECTED_STATE, qid, UNVERIFIED, VERIFIED)).rowcount
             conn.execute(
-                "INSERT OR REPLACE INTO q_reject_log (qid, reason, source, created_at) "
-                "VALUES (?,?,?,?)", (qid, reason, source, _now()))
+                # append-only：同一题可以被驳回多次（先驳回、后来放宽再驳回），每次理由都要留下。
+                # 主键 (qid, created_at) 配毫秒时间戳，重复执行不会互相覆盖。
+                "INSERT INTO q_reject_log (qid, reason, source, created_at) "
+                "VALUES (?,?,?,?)", (qid, reason, source, _now_ms()))
             logged += 1
     return {"rejected": rolled, "logged": logged}
+
+
+def pick_by_qids(conn, qids: list[int], skip_fragment: bool = True) -> tuple[list[tuple], dict]:
+    """按 qid 显式点名，绕过 `MIN_Q_CHARS`（`自我介绍`/`手写快排` 这类 4–5 字题干）。
+
+    自动选题按长度截断是为了挡碎片，但"短"本身不是坏事：`自我介绍` 补一段开场模板
+    对 HR 题（G10 里空答案率最高的一层）是有用的。长度判据挡不住"答案小标题"
+    （`受众分析`/`痛点剖析`），那类只能人工 `--reject`——结构判据分不开它与
+    `项目介绍`，所以这里只提供点名通道，不做自动放宽。
+
+    返回 (可补的 (qid, q_text), 被挡的 {"why": qid})。
+    """
+    out: list[tuple] = []
+    skipped: dict[str, list[int]] = {}
+    for q in dict.fromkeys(int(x) for x in qids):
+        row = conn.execute(
+            "SELECT qid, q_text FROM questions WHERE qid=? "
+            f"AND {ANSWER_BLANK_SQL} "
+            "AND (COALESCE(answer_source,'')='' OR COALESCE(answer_source,'')='llm_error') "
+            "AND COALESCE(answer_state,'') NOT IN ('rejected', 'toc_noise')", (q,)).fetchone()
+        if row is None:
+            skipped.setdefault("not_empty_or_settled", []).append(q)
+            continue
+        why = fragment_q_reason(row["q_text"]) if skip_fragment else None
+        if why:
+            skipped.setdefault(why, []).append(q)
+            continue
+        if not (row["q_text"] or "").strip():
+            skipped.setdefault("empty", []).append(q)
+            continue
+        out.append((row["qid"], row["q_text"]))
+    return out, skipped
 
 
 def stats(conn) -> dict:
@@ -185,10 +227,17 @@ _REFUSAL_HEAD = re.compile(
     r"(无法回答|无法作答|不能回答|无法给出答案|并非一道|不是一道|"
     r"该文本(?:并非|不是)|未提出具体问题|信息不足[，,]\s*无法|缺(?:少|乏)(?:足够)?的?上下文|"
     r"描述(?:模糊|不清)|表述不完整|未指明具体|无法确定(?:需要|要)回答|请补充(?:详细)?(?:信息|背景))")
+# 正文任意位置命中即判拒答的**强**措辞：这些短语的主语只能是"这次回答"，正常答案里
+# 不会出现。刻意不含 `请补充`/`信息不足`——正常答案末尾常写"若信息不足请补充"，
+# 那是给用户的建议，不是拒答（实测 60 字窗口外的误杀就出在这里）。
+_REFUSAL_STRONG = re.compile(
+    r"(无法作答|无法给出答案|无法回答这个问题|并非一道完整的?面试题|"
+    r"不是一道完整的?面试题|该文本并非|未提出具体问题|无法据此作答)")
 
 
 def _looks_like_refusal(text: str) -> bool:
-    return bool(_REFUSAL_HEAD.search((text or "")[:60]))
+    t = text or ""
+    return bool(_REFUSAL_HEAD.search(t[:60]) or _REFUSAL_STRONG.search(t))
 
 
 def _ask(cfg, q_text: str) -> tuple[str, str, dict, str]:
@@ -226,7 +275,7 @@ def _ask(cfg, q_text: str) -> tuple[str, str, dict, str]:
 
 def run(conn, qids: list[tuple], *, concurrency: int = 2, dry_run: bool = False,
         out_dir: Path | None = None, lock=None, lock_held: bool = False,
-        budget: float = 0.0) -> dict:
+        budget: float = 0.0, min_q_chars: int = MIN_Q_CHARS) -> dict:
     """lock 是写锁上下文工厂；lock_held 表示调用方已持锁，不能重复获取。
 
     budget>0 且 provider 配了单价时：按 usage 累计费用，超限后取消排队中的请求、
@@ -237,7 +286,8 @@ def run(conn, qids: list[tuple], *, concurrency: int = 2, dry_run: bool = False,
     # P1：预览（dry-run）同样会真实调用模型，远程端点下也必须先过价格/预算守卫。
     llm_client.require_remote_budget(cfg, budget, tool="answer_backfill 补答")
     price = cfg.get("price") or (0.0, 0.0)
-    todo = [(q, t) for q, t in qids if len((t or "").strip()) >= MIN_Q_CHARS]
+    # min_q_chars=0 供 `--qids` 点名用：人已经点了名，长度判据不该再挡一次
+    todo = [(q, t) for q, t in qids if len((t or "").strip()) >= min_q_chars]
     skipped_short = len(qids) - len(todo)
     stats_out = {"todo": len(qids), "skipped_short": skipped_short, "answered": 0,
                  "refused": 0, "error": 0, "written": 0, "guard_skipped": 0,
@@ -396,6 +446,9 @@ def main(argv=None) -> int:
     ap.add_argument("--accept", default="",
                     help="人工复核通过：把 llm_unverified 转 llm。传逗号分隔 qid 或文件路径"
                          "（文件里提取所有整数，兼容 review CSV）")
+    ap.add_argument("--qids", default="",
+                    help="显式点名补这些题（逗号分隔 qid 或文件路径），绕过 MIN_Q_CHARS；"
+                         "仍走碎片过滤与写库守卫。用于 `自我介绍` 这类短题干")
     ap.add_argument("--reject", default="",
                     help="人工判定不补答：清正文、标 rejected、写 q_reject_log。"
                          "传 CSV（每行 `qid,理由`），或文件路径")
@@ -410,11 +463,14 @@ def main(argv=None) -> int:
     path = Path(args.db)
     want_accept = bool(args.accept.strip())
     want_reject = bool(args.reject.strip())
+    want_qids = bool(args.qids.strip())
     if want_accept and want_reject:
         # 两个分支各自 return，同时给会静默丢掉后者——人以为驳回了，库里其实还留着答案
         ap.error("--accept 与 --reject 不能同时使用，请分两次执行")
-    if args.stats and (want_accept or want_reject):
-        ap.error("--stats 不写库，不能与 --accept / --reject 同时使用")
+    if want_qids and (want_accept or want_reject):
+        ap.error("--qids 是补答选题通道，不能与 --accept / --reject 同时使用")
+    if args.stats and (want_accept or want_reject or want_qids):
+        ap.error("--stats 不写库，不能与 --accept / --reject / --qids 同时使用")
     write = bool((apply and not args.stats) or want_accept or want_reject)
     if write and not (want_accept or want_reject):
         cfg = llm_client.resolve_config()
@@ -444,16 +500,26 @@ def main(argv=None) -> int:
                         ap.error("--reject 里没解析到 `qid,理由` 行")
                     print(json.dumps(reject(conn, items), ensure_ascii=False))
                     return 0
-                targets = pick_targets(conn, limit, tuple(args.state) if args.state else None,
-                                       skip_fragment=not args.keep_fragment)
-                print(json.dumps({"picked": len(targets), "limit": limit, "apply": apply,
-                                  "skip_fragment": not args.keep_fragment},
-                                 ensure_ascii=False))
-                if not targets:
-                    return 0
+                if want_qids:
+                    picked, blocked = pick_by_qids(conn, _parse_qids(args.qids),
+                                                   skip_fragment=not args.keep_fragment)
+                    print(json.dumps({"picked": len(picked), "blocked": blocked,
+                                      "apply": apply, "by_qids": True}, ensure_ascii=False))
+                    if not picked:
+                        return 0
+                    targets = picked
+                else:
+                    targets = pick_targets(conn, limit, tuple(args.state) if args.state else None,
+                                           skip_fragment=not args.keep_fragment)
+                    print(json.dumps({"picked": len(targets), "limit": limit, "apply": apply,
+                                      "skip_fragment": not args.keep_fragment},
+                                     ensure_ascii=False))
+                    if not targets:
+                        return 0
                 out = Path(args.out or (path.parent / "answer-backfill"))
                 res = run(conn, targets, concurrency=args.concurrency, dry_run=not write,
-                          out_dir=out, lock=lock, lock_held=write, budget=args.budget)
+                          out_dir=out, lock=lock, lock_held=write, budget=args.budget,
+                          min_q_chars=0 if want_qids else MIN_Q_CHARS)
                 print(json.dumps(res, ensure_ascii=False))
                 return 0
             finally:

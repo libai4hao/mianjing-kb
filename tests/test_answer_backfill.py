@@ -436,3 +436,53 @@ def test_reject_skips_unknown_qid_and_accept_skips_blank(conn):
     # 空壳转正会逃出 G10「llm_unverified 必须有正文」的硬判据
     assert ab.accept(conn, [1])["accepted"] == 0
     assert conn.execute("SELECT answer_source FROM questions WHERE qid=1").fetchone()[0] == "llm_unverified"
+
+
+def test_refusal_strong_phrase_anywhere_in_body():
+    """模型先铺垫两句再拒答：措辞落在 60 字之后也要判拒答。"""
+    body = ("这个问题需要结合具体场景来看。先说明一下背景：不同版本的实现差异较大，"
+            "单看这句话无法给出答案。" + "补充说明。" * 20 + "综合以上，无法作答。")
+    assert ab._looks_like_refusal(body)
+    # 正常答案末尾写"若信息不足请补充"是给用户的建议，不是拒答
+    ok = ("事务传播行为有七种。REQUIRED 沿用当前事务，REQUIRES_NEW 挂起当前事务。"
+          "若业务上信息不足，请补充调用链上下文再判断。")
+    assert not ab._looks_like_refusal(ok)
+
+
+def test_reject_log_keeps_multiple_verdicts_for_same_qid(conn):
+    """同一题被驳回两次（先驳回、后来放宽再驳回），两条理由都要留下。"""
+    conn.execute("UPDATE questions SET a_text='模型答案', answer_source='llm' WHERE qid=1")
+    conn.commit()
+    ab.reject(conn, {1: "第一次：事实错误"}, source="t1")
+    conn.execute("UPDATE questions SET a_text='模型答案2', answer_source='llm' WHERE qid=1")
+    conn.commit()
+    ab.reject(conn, {1: "第二次：仍然不对"}, source="t2")
+    reasons = [r[0] for r in conn.execute(
+        "SELECT reason FROM q_reject_log WHERE qid=1 ORDER BY created_at").fetchall()]
+    assert reasons == ["第一次：事实错误", "第二次：仍然不对"]
+
+
+def test_pick_by_qids_bypasses_length_but_keeps_guards(conn):
+    """--qids 点名可以补短题干，但已被驳回/非空的题不能被点回来。"""
+    conn.execute("UPDATE questions SET q_text='自我介绍' WHERE qid=1")
+    conn.execute("UPDATE questions SET q_text='受众分析', answer_state='rejected' WHERE qid=2")
+    conn.execute("UPDATE questions SET a_text='有原文答案' WHERE qid=3")
+    conn.commit()
+    picked, blocked = ab.pick_by_qids(conn, [1, 2, 3])
+    assert [q for q, _ in picked] == [1]
+    assert blocked["not_empty_or_settled"] == [2, 3]
+    # 碎片仍然被挡
+    conn.execute("UPDATE questions SET q_text='</list>' WHERE qid=1")
+    conn.commit()
+    picked, blocked = ab.pick_by_qids(conn, [1])
+    assert picked == [] and "xml_tag_only" in blocked
+
+
+def test_reject_treats_whitespace_only_answer_as_empty(conn):
+    """`a_text='\r'` 只含空白：判空要走 ANSWER_BLANK_SQL，否则要点句被守卫挡下、状态改不成 rejected。"""
+    conn.execute("UPDATE questions SET a_text='\r', answer_source='' WHERE qid=1")
+    conn.commit()
+    res = ab.reject(conn, {1: "答案小标题不是题干"}, source="t")
+    assert res == {"rejected": 1, "logged": 1}
+    row = conn.execute("SELECT a_text, answer_state FROM questions WHERE qid=1").fetchone()
+    assert row["a_text"] == "" and row["answer_state"] == "rejected"
