@@ -117,6 +117,11 @@ def fragment_q_reason(text: str | None) -> str | None:
         return "xml_tag_only"
     if re.match(r"^</?[A-Za-z][\w.-]*\s*/?>$", s):
         return "xml_tag_only"
+    # 带内容的配置片段：`<servlet-name>dispatcher</servlet-name>`、`<url-pattern>/app/*</url-pattern>`。
+    # 真题目不会长这样；首版只判"纯标签"，这类漏了 5 条（216472/216478/216486 等）。
+    if re.search(r"<[^<>]{1,80}>", s) and not _QUESTION_END.search(s) \
+            and not re.search(r"什么|如何|为什么|怎么|哪些|区别|是否|能否|作用|原理", s):
+        return "xml_tag_only"
     if _UNIT_START.match(s):
         return "leading_unit"
     if _DOT_START.match(s):

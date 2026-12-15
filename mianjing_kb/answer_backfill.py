@@ -146,6 +146,19 @@ def stats(conn) -> dict:
             "by_source": whole}
 
 
+# 模型没用哨兵、改用自然语言说"我答不了"的情况（2026-12-15 实跑命中 218010）：
+# "该文本并非一道完整的面试题……因此无法作答。"整段被当答案写库。
+# 只在文本开头 60 字内找拒答措辞，避免长答案里偶尔提到"信息不足"被误杀。
+_REFUSAL_HEAD = re.compile(
+    r"(无法回答|无法作答|不能回答|无法给出答案|并非一道|不是一道|"
+    r"该文本(?:并非|不是)|未提出具体问题|信息不足[，,]\s*无法|缺(?:少|乏)(?:足够)?的?上下文|"
+    r"描述(?:模糊|不清)|表述不完整|未指明具体|无法确定(?:需要|要)回答|请补充(?:详细)?(?:信息|背景))")
+
+
+def _looks_like_refusal(text: str) -> bool:
+    return bool(_REFUSAL_HEAD.search((text or "")[:60]))
+
+
 def _ask(cfg, q_text: str) -> tuple[str, str, dict, str]:
     """返回 (答案文本, source, usage, err)；拒答/截断/失败都给空文本 + 对应 source。
 
@@ -174,6 +187,8 @@ def _ask(cfg, q_text: str) -> tuple[str, str, dict, str]:
     # 只要正文里出现这个哨兵，语义就是"拒答"，按拒答处理，别让垃圾进库。
     if "NO_ANSWER" in text.upper():
         return "", REFUSED, usage, ""
+    if _looks_like_refusal(text):
+        return "", REFUSED, usage, "refusal_text"
     return text, UNVERIFIED, usage, ""
 
 

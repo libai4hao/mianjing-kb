@@ -7,7 +7,10 @@
 - `no_answer_source` 源文档本身只列问题（面经回忆、题库清单、PDF 目录被当正文），
                      不是切块 bug，抽检的"答案缺失"缺陷率不该算它；
 - `boundary_gap`     同文档多数题有答案、这一条却空 —— 疑似切块错位/答案被邻题吃掉，要修；
-- `toc_noise`        目录区/清单区整段推入的伪题（连续空答案 + 标题式占比高），候选退役。
+- `toc_noise`        目录区/清单区整段推入的伪题（连续空答案 + 标题式占比高），候选退役；
+- `rejected`         **人工判定不补答**（题干碎片、事实无法核验、答案补出来没意义）。
+                     不是判定产物，只由人工/回滚脚本写入；补答选题池按白名单排除它——
+                     否则回滚（清空 a_text + 改回 boundary_gap）会让同一题被反复选中重答。
 
 判定口径（确定性、只看结构，不猜语义）：
 
@@ -44,7 +47,8 @@ OK = "ok"
 NO_SOURCE = "no_answer_source"
 GAP = "boundary_gap"
 TOC = "toc_noise"
-STATES = (OK, NO_SOURCE, GAP, TOC)
+REJECTED = "rejected"      # 人工判定不补答：不由 classify() 产出，见模块文档
+STATES = (OK, NO_SOURCE, GAP, TOC, REJECTED)
 
 
 def classify(conn, doc_coverage_min: float = 0.5, run_min_len: int = 8) -> dict:
@@ -93,13 +97,18 @@ def classify(conn, doc_coverage_min: float = 0.5, run_min_len: int = 8) -> dict:
 
 
 def backfill(conn, apply_result: dict, dry: bool = False) -> dict:
-    """把归类写进 questions.answer_state；幂等。"""
+    """把归类写进 questions.answer_state；幂等。
+
+    `rejected` 是人工判定，不由 `classify()` 产出：全库重算时必须跳过，否则
+    `--apply` 一次就把人工结论冲掉，补答又会把这些题选回来。
+    """
     if dry:
         return {"written": 0, "dry": True}
     n = 0
     for qid, st in apply_result["state"].items():
         n += conn.execute(
-            "update questions set answer_state=? where qid=? and coalesce(answer_state,'')<>?",
+            "update questions set answer_state=? where qid=? and coalesce(answer_state,'')<>? "
+            f"and coalesce(answer_state,'')<>'{REJECTED}'",
             (st, qid, st),
         ).rowcount
     return {"written": n, "dry": False}

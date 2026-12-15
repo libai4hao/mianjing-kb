@@ -123,6 +123,29 @@ def test_parse_qids_accepts_list_and_file(tmp_path):
     assert ab._parse_qids(str(p))[:2] == [12, 34]
 
 
+def test_run_treats_natural_language_refusal_as_refused(conn, monkeypatch):
+    """模型没用哨兵、用自然语言说答不了（218010 实况）也不能入库。"""
+    monkeypatch.setattr(
+        ab.llm_client, "chat",
+        lambda *a, **k: {"text": "该文本并非一道完整的面试题，缺乏具体的问题（如“为什么 IO 多路复用快？”）。"
+                                 "仅凭这段描述无法确定需要回答的核心知识点，因此无法作答。"})
+    res = ab.run(conn, [(1, "什么是 JVM 类加载？")], concurrency=1)
+    assert res["answered"] == 0 and res["refused"] == 1
+    row = conn.execute("SELECT a_text, answer_source FROM questions WHERE qid=1").fetchone()
+    assert row["a_text"] == "" and row["answer_source"] == "llm_refused"
+
+
+def test_run_keeps_normal_answer_mentioning_uncertainty(conn, monkeypatch):
+    """正常答案里出现"不确定/信息不足"不能误判成拒答——只认开头 60 字的拒答措辞。"""
+    body = ("事务传播行为决定新事务与当前事务的关系，共有 REQUIRED、REQUIRES_NEW、NESTED 等七种。"
+            "当存在事务时沿用当前事务；不存在时按配置创建新事务，信息不足时应结合实际场景确认。")
+    monkeypatch.setattr(ab.llm_client, "chat", lambda *a, **k: {"text": body})
+    res = ab.run(conn, [(1, "什么是 JVM 类加载？")], concurrency=1)
+    assert res["answered"] == 1
+    row = conn.execute("SELECT a_text, answer_source FROM questions WHERE qid=1").fetchone()
+    assert row["a_text"] == body and row["answer_source"] == "llm_unverified"
+
+
 def test_run_dry_run_does_not_write(conn, monkeypatch):
     monkeypatch.setattr(ab.llm_client, "chat", lambda *a, **k: {"text": "答案"})
     ab.run(conn, [(1, "什么是 JVM 类加载？")], concurrency=1, dry_run=True)
