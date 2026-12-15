@@ -19,6 +19,10 @@
 # - 3 条 GET/POST 期望项已按归一器换版后的现值重新锚定
 #   （`1856ba1374e40477` → `96a5ca754bda895d`，同一 doc_hash `1239c157c5f26cf6`、同一题干，
 #   差异来自 NFKC 折叠康熙部首"⼀"）。
+# - 2026-12-15 重新锚定 doc_hash（不影响指标，recall 按 q_norm_hash 匹配）：
+#   `275174f08f05d653:2fd8fb3617134425` 的源文档已退役，同一归一题干现存于
+#   `5f97801529d6416f` / `86b3c1f5ed09baa5`，改指前者。**这类漂移现有门禁查不出来**——
+#   期望项存活校验只看 q_norm_hash；本次是靠生成人工审核清单时"库内找不到"才发现的。
 version: 1
 queries:
   # 精确技术问题（10）
@@ -132,8 +136,8 @@ queries:
   - query: "Spring 里用了哪些设计模式"
     topic: "Spring"
     category: paraphrase
-    expect_q_keys: ["275174f08f05d653:2fd8fb3617134425"]
-    relevance: [{q_key: "275174f08f05d653:2fd8fb3617134425", grade: 3}]
+    expect_q_keys: ["5f97801529d6416f:2fd8fb3617134425"]
+    relevance: [{q_key: "5f97801529d6416f:2fd8fb3617134425", grade: 3}]
     reviewed: false
     reviewer: "待人工审核（首版候选）"
   - query: "HTTP 常见状态码都有哪些"
@@ -210,10 +214,10 @@ queries:
     topic: "Spring"
     category: multi_keyword
     expect_q_keys:
-      ["17105e3e8c332400:b5ce9ed2fbde8e2e", "275174f08f05d653:2fd8fb3617134425"]
+      ["17105e3e8c332400:b5ce9ed2fbde8e2e", "5f97801529d6416f:2fd8fb3617134425"]
     relevance:
       [{q_key: "17105e3e8c332400:b5ce9ed2fbde8e2e", grade: 3},
-       {q_key: "275174f08f05d653:2fd8fb3617134425", grade: 2}]
+       {q_key: "5f97801529d6416f:2fd8fb3617134425", grade: 2}]
     reviewed: false
     reviewer: "待人工审核（首版候选）"
   - query: "GET POST 区别和 HTTP 状态码"

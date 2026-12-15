@@ -6,6 +6,24 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（第二轮：遗留项评估与处置 + 第三次 refresh）
+
+- **kw 相关性下限：评估后决定不加阈值**。实测三个候选信号都无法把域外与域内分开
+  （"只走 n-gram 兜底层"域内 59% / 域外 67%；top1 bm25 区间重叠；词项覆盖率域内最低 0.17 落在域外区间内），
+  硬凑阈值会误弃 3/40 域内。改为**堵降级漏口**：`hybrid_search` 降级成纯 kw 或调用方关闭下限时，
+  diagnostics 写 `relevance_checked: false`；`rag_contexts` 的 `insufficient` 变三态
+  （`True`/`False`/`None`=没判过），不再静默返回 `false` 谎报"资料充分"；CLI `--mode kw` 输出
+  `relevance_checked: false`。纯 kw 的检索行为未改。
+- **`⺩`(U+2EA9) → `王`**：逐条核对线上 9 处出现全部是扑克牌题的"小王/大王"，无一处是玉；第三次 refresh 后
+  部首残留从 10 字符降到 **1 字符**。`⺓`(U+2E93) 仍不映射（1 处 OCR 误识"什⺓帽子"，按 Unicode 语义映射会改坏原文）。
+- **金标期望项 doc_hash 漂移**（生成人工审核清单时发现）：存活校验只看 `q_norm_hash`、不看 `doc_hash`，
+  「Spring 里用了哪些设计模式」2 条的完整键已失效但指标不受影响；已改指 `5f97801529d6416f`。
+  指标复测不变（hybrid 0.6023 / 0.4701 / nDCG 0.5130 / 域外误命中 0.0）。
+- **金标 50 条人工审核清单**已生成（仓库外）：`vibe-coding-review\mianjing-kb\2026-12-15-mianjing-kb-金标50条人工审核清单.md`。
+  agent 不代标 `reviewed`。
+- 验证：`ruff` 全绿；`pytest --ignore=tests/integration` **1,799 passed / 6 xfailed**；
+  `privacy_scan` 0 命中；`doc_audit` 73 份通过；三次 refresh 硬门全 PASS。
+
 ## 2026-12-15（refresh 落地：部首映射表补全 + HashMap 死期望改指 + 两次 refresh）
 
 - **修复首版归一器的漏洞**：CJK 部首补充块（U+2E80–U+2EFF）**没有 NFKC 兼容分解**，首版只做 NFKC 等于没处理。

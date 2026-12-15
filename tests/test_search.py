@@ -521,6 +521,42 @@ def test_rag_contexts_reports_insufficient(mini_db, monkeypatch):
     monkeypatch.setattr(S, "vector_search", _fake_vec(0.99))
     out = rag_contexts(mini_db, "如何训练一只猫做微积分", 3)
     assert out["insufficient"] is True and out["contexts"] == []
+    assert out["relevance_checked"] is True
+
+
+# ---------- P0-3 补口：降级成纯 kw 时必须如实说"没判过" ----------
+
+def test_hybrid_kw_only_degradation_marks_relevance_unchecked(mini_db):
+    """没有向量表 → 降级纯 kw：没有做任何相关性判定，diagnostics 必须写明。"""
+    diag = {}
+    hits = hybrid_search(mini_db, "ThreadLocal 是什么", 5, diagnostics=diag)
+    assert hits and diag["vector"] == "absent"
+    assert diag["relevance_checked"] is False
+    assert "insufficient" not in diag          # 不是"判过且足够"，而是根本没判
+
+
+def test_rag_contexts_insufficient_is_none_when_unchecked(mini_db):
+    """rag_contexts 的 insufficient 是三态：没判过 → None，不能静默返回 False。"""
+    out = rag_contexts(mini_db, "ThreadLocal 是什么", 3)
+    assert out["relevance_checked"] is False
+    assert out["insufficient"] is None
+    assert out["contexts"]                     # 纯 kw 照常给结果，只是没有弃答保证
+
+
+def test_rag_contexts_insufficient_false_when_checked_and_enough(mini_db, monkeypatch):
+    mini_db.execute("CREATE TABLE vec_questions(x)")
+    monkeypatch.setattr(S, "vector_search", _fake_vec(0.31))
+    out = rag_contexts(mini_db, "ThreadLocal 是什么", 3)
+    assert out["relevance_checked"] is True and out["insufficient"] is False
+
+
+def test_relevance_floor_disabled_marks_unchecked(mini_db, monkeypatch):
+    """调用方主动关掉下限 = 主动放弃判定，同样如实标注。"""
+    mini_db.execute("CREATE TABLE vec_questions(x)")
+    monkeypatch.setattr(S, "vector_search", _fake_vec(0.99))
+    diag = {}
+    hybrid_search(mini_db, "域外问题", 5, diagnostics=diag, relevance_floor=None)
+    assert diag["relevance_checked"] is False
 
 
 def test_quality_filter_refuses_when_field_unpopulated():

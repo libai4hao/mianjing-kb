@@ -465,6 +465,9 @@ def hybrid_search(con, query: str, limit: int = 10, topic: str | None = None,
     if not has_vec_table(con):
         if diagnostics is not None:
             diagnostics["vector"] = "absent"
+            # P0-3 补口（2026-12-15）：降级成纯 kw 时**没有做**任何相关性判定，
+            # 不能让上游以为"资料充分"。见 rag_contexts 的 relevance_checked。
+            diagnostics["relevance_checked"] = False
         return kw_fallback()
     try:
         vs = vector_search(con, query, pool, topic, qtype, difficulty, position, quality, tags)
@@ -473,6 +476,7 @@ def hybrid_search(con, query: str, limit: int = 10, topic: str | None = None,
         if diagnostics is not None:
             diagnostics["vector"] = "unavailable"
             diagnostics["why"] = str(ex)
+            diagnostics["relevance_checked"] = False
         return kw_fallback()
     if diagnostics is not None:
         diagnostics["vector"] = "ok"
@@ -483,6 +487,8 @@ def hybrid_search(con, query: str, limit: int = 10, topic: str | None = None,
     if diagnostics is not None:
         diagnostics["best_distance"] = (round(best_distance, 4)
                                         if best_distance is not None else None)
+        diagnostics["relevance_checked"] = (relevance_floor is not None
+                                            and best_distance is not None)
     if (relevance_floor is not None and best_distance is not None
             and best_distance > relevance_floor):
         if diagnostics is not None:
@@ -527,6 +533,13 @@ def rag_contexts(con, query: str, limit: int = 6, topic: str | None = None,
     代表条目聚合来源。D-36：按检索排序分配全局字符预算，不平均截断所有答案。
     P0-3：向量通道最近距离高于 `relevance_floor` 时返回 `insufficient: true`、
     `contexts: []`，由生成层转"资料不足"，不再把域外问题硬凑成 10 条资料。
+
+    P0-3 补口（2026-12-15）：`insufficient` 现在是**三态**——
+    `True`（判过、确实没有相近题）/ `False`（判过、有相近题）/
+    `None`（**没判过**，例如向量通道不可用降级成纯 kw，或调用方关了 `relevance_floor`）。
+    纯 kw 通道没有任何相关性下限（bm25 跨查询不可比；实测"只走 n-gram 兜底层"
+    在域内 59% / 域外 67% 的查询上都成立，不具备区分度），所以降级时必须如实说
+    "没判过"，而不是静默返回 `false` 让上游以为资料充分。`relevance_checked` 与之配套。
     """
     if max_context_chars < 0:
         raise ValueError("max_context_chars 不能为负")
@@ -545,8 +558,11 @@ def rag_contexts(con, query: str, limit: int = 6, topic: str | None = None,
     rows = _dedupe_clusters(con, rows)
     contexts = [_context_of(r, a_max) for r in rows][:limit]
     contexts, chars = _apply_context_budget(contexts, max_context_chars)
+    checked = bool(diag.get("relevance_checked"))
     return {"query": query, "diagnostics": diag,
-            "insufficient": bool(diag.get("insufficient")),
+            # 三态：True 判过且不足 / False 判过且足够 / None 没判过（见 docstring）
+            "insufficient": (bool(diag.get("insufficient")) if checked else None),
+            "relevance_checked": checked,
             "context_chars": chars,
             "max_context_chars": max_context_chars, "contexts": contexts}
 
@@ -712,7 +728,8 @@ def _apply_context_budget(contexts: list[dict], budget: int) -> tuple[list[dict]
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="面经混合检索")
     ap.add_argument("query", nargs="+")
-    ap.add_argument("--mode", choices=["kw", "vec", "hybrid"], default="hybrid")
+    ap.add_argument("--mode", choices=["kw", "vec", "hybrid"], default="hybrid",
+                    help="kw=纯关键词（**无相关性下限**，不做弃答判定）；hybrid=默认，带相关性下限")
     ap.add_argument("--topic", default=None)
     ap.add_argument("--qtype", default=None,
                     help="题型硬过滤（标注准确率约 0.75，会漏掉正确题；优先用 --prefer-qtype）")
@@ -783,6 +800,9 @@ def main(argv=None) -> int:
     out = {"query": query, "mode": args.mode, "hits": len(rows), "rows": rows}
     if args.mode == "hybrid":
         out["diagnostics"] = diag
+    elif args.mode == "kw":
+        # 纯 kw 没有任何相关性下限（bm25 跨查询不可比），如实标注"没判过"
+        out["relevance_checked"] = False
     print(json.dumps(out, ensure_ascii=False, indent=1))
     return 0
 

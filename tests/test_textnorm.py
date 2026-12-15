@@ -25,12 +25,18 @@ def test_supplement_radicals_fold_via_explicit_table():
     assert normalize_search_text("\u2edd堂") == "食堂"
 
 
-def test_ambiguous_radicals_are_deliberately_kept():
-    """⺩（Unicode 名 JADE→玉）在语料里是扑克牌的"王"，映射会改坏原文——故意保留。"""
-    assert "\u2ea9" not in _RADICAL_MAP
+def test_ambiguous_radical_resolved_by_corpus_evidence():
+    """⺩（Unicode 名 JADE→玉）字形与"王"重合；线上 9/9 处都是扑克牌的"小王/大王"，故映射为王。"""
+    assert _RADICAL_MAP["\u2ea9"] == "\u738b"
+    assert normalize_search_text("小\u2ea91张，大\u2ea91张") == "小王1张，大王1张"
+    assert not has_radical("小王1张")
+
+
+def test_ocr_misread_radical_is_deliberately_kept():
+    """⺓（Unicode 名 THREAD→糸）在语料里是"什⺓帽子"的 OCR 误识，不是部首变体——不映射。"""
     assert "\u2e93" not in _RADICAL_MAP
-    assert normalize_search_text("小\u2ea91张") == "小\u2ea91张"
-    assert has_radical("小\u2ea91张")
+    assert normalize_search_text("什\u2e93帽子") == "什\u2e93帽子"
+    assert has_radical("什\u2e93帽子")
 
 
 def test_normal_text_and_punctuation_untouched():
