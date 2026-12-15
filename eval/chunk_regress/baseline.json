@@ -1,19 +1,19 @@
 {
- "docs": 24,
+ "docs": 23,
  "missing": 0,
  "structure_loss": 0,
  "total": {
-  "questions": 10522,
-  "empty_answers": 1567,
-  "weak_questions": 504,
-  "probe": 38,
-  "answer_head_dropped": 217,
+  "questions": 9226,
+  "empty_answers": 1306,
+  "weak_questions": 421,
+  "probe": 35,
+  "answer_head_dropped": 206,
   "a_bleed": 5,
-  "prod_questions": 9794,
-  "prod_empty_answers": 1493,
-  "prod_weak_questions": 824,
-  "prod_probe": 20,
-  "prod_answer_head_dropped": 310,
+  "prod_questions": 8699,
+  "prod_empty_answers": 1257,
+  "prod_weak_questions": 755,
+  "prod_probe": 19,
+  "prod_answer_head_dropped": 288,
   "prod_a_bleed": 5
  },
  "per_doc": {
@@ -233,35 +233,6 @@
     "layer": null
    }
   },
-  "541e8a8a2bcd0318": {
-   "questions": 1296,
-   "empty_answers": 261,
-   "weak_questions": 83,
-   "probe": 3,
-   "answer_head_dropped": 11,
-   "a_bleed": 0,
-   "prod_questions": 1095,
-   "prod_empty_answers": 236,
-   "prod_weak_questions": 69,
-   "prod_probe": 1,
-   "prod_answer_head_dropped": 22,
-   "prod_a_bleed": 0,
-   "prod_empty": false,
-   "structure_loss": false,
-   "md_hash": "09c1_697a_9378_e819_ff88_0478_ece9_0c26_5824_8d6f_2e7d_fce4_0bcc_d44a_49c7_f0d5",
-   "features": {
-    "code_fences": 4017,
-    "table_rows": 764,
-    "max_answer_chars": 35643,
-    "long_answer_items": 269,
-    "no_qnum_ratio": 0.7747
-   },
-   "meta": {
-    "layer": null,
-    "dup_group": "java-1685-核心讲义",
-    "dup_note": "与 74976f50a5f7b858 同书异版（核心讲 / 核心手册）：内容指纹不同，但 9 项计量完全相同、库内题数同为 763，等于同一份材料在门禁里权重翻倍。按决定标注保留两篇，不从清单移除。"
-   }
-  },
   "74976f50a5f7b858": {
    "questions": 1296,
    "empty_answers": 261,
@@ -288,7 +259,7 @@
    "meta": {
     "layer": null,
     "dup_group": "java-1685-核心讲义",
-    "dup_note": "与 541e8a8a2bcd0318 同书异版，见对方 dup_note。"
+    "dup_note": "与 541e8a8a2bcd0318 同书异版，见对方 dup_note。2026-12-15 起对方那条已从 docs.txt 移除（md 在磁盘上没了），本条目成为该书的唯一代表。"
    }
   },
   "ffb5d631ecbee8b6": {
@@ -534,7 +505,7 @@
     "layer": null
    }
   },
-  "65c8c775b1c6f540": {
+  "715b6ce70403d4c3": {
    "questions": 484,
    "empty_answers": 55,
    "weak_questions": 15,
@@ -549,7 +520,7 @@
    "prod_a_bleed": 0,
    "prod_empty": false,
    "structure_loss": false,
-   "md_hash": "c4e0_23fd_5e63_c5b7_cd38_59aa_cda2_e5ec_a38a_2b8b_2d93_e33c_6d6d_d859_e541_1edf",
+   "md_hash": "77d4_1d8c_7141_2bfd_44b7_9a15_675e_897d_8480_dc37_8f38_e086_6ad5_71a5_7d64_27ad",
    "features": {
     "code_fences": 0,
     "table_rows": 4,
@@ -558,7 +529,9 @@
     "no_qnum_ratio": 0.8843
    },
    "meta": {
-    "layer": null
+    "layer": null,
+    "replaces": "65c8c775b1c6f540",
+    "shape_note": "2026-12-15 替换：与 65c8c775b1c6f540 同书（5.0 / 5.0 暗黑版），题干 hash 集合完全相同（171 条、库内题数同为 171）；旧条目因 md 改名而读不到。"
    }
   },
   "fdb97d5363ea5965": {

@@ -1,5 +1,5 @@
 {
-  "note": "切题回归集的分层与重复对标注（2026-12-06）。docs.txt 的注释只记了「8 目录噪声 / 6 切块错位 / 6 正常」的构成，没有记逐篇归属，因此 layer 一律留 null 待人工补，不做推断。形态特征（代码围栏数 / 表格行数 / 最长答案 / 无题号题占比）由 chunk_regress.features() 自动落进 baseline.json，不在这里维护。",
+  "note": "切题回归集的分层与重复对标注（2026-12-06）。docs.txt 的注释只记了「8 目录噪声 / 6 切块错位 / 6 正常」的构成，没有记逐篇归属，因此 layer 一律留 null 待人工补，不做推断。形态特征（代码围栏数 / 表格行数 / 最长答案 / 无题号题占比）由 chunk_regress.features() 自动落进 baseline.json，不在这里维护。2026-12-15 起本文件同时登记「已退役条目」：带 retired / retired_reason 的 doc_hash 仍在台账里、但已不在 docs.txt（原文 md 在磁盘上改名或消失），只作追溯用；其现役替代者用 replaces 指回旧 hash。",
   "layer_values": ["目录噪声", "切块错位", "正常"],
   "shape_values": ["无题号纯问答", "多代码块", "长答案", "表格密集"],
   "docs": {
@@ -13,13 +13,15 @@
     "d78ad551ecb437a0": {"layer": null},
     "541e8a8a2bcd0318": {
       "layer": null,
+      "retired": "2026-12-15",
+      "retired_reason": "md `题库/Java基础/1685页 Java面试突击核心讲__541e8a8a.md` 已不在磁盘（改名/删除），resolve_text 判镜像缺失导致 --check FAIL；同书异版 74976f50a5f7b858 仍在清单、题干 hash 集合完全相同（763 条），故从 docs.txt 去掉本条，仅保留在台账与本注记里。",
       "dup_group": "java-1685-核心讲义",
       "dup_note": "与 74976f50a5f7b858 同书异版（核心讲 / 核心手册）：内容指纹不同，但 9 项计量完全相同、库内题数同为 763，等于同一份材料在门禁里权重翻倍。按决定标注保留两篇，不从清单移除。"
     },
     "74976f50a5f7b858": {
       "layer": null,
       "dup_group": "java-1685-核心讲义",
-      "dup_note": "与 541e8a8a2bcd0318 同书异版，见对方 dup_note。"
+      "dup_note": "与 541e8a8a2bcd0318 同书异版，见对方 dup_note。2026-12-15 起对方那条已从 docs.txt 移除（md 在磁盘上没了），本条目成为该书的唯一代表。"
     },
     "ffb5d631ecbee8b6": {"layer": null},
     "34cf2454aebfe34d": {"layer": null},
@@ -30,7 +32,16 @@
     "d85bda695f8470f7": {"layer": null},
     "3da09be76d8cb124": {"layer": null},
     "1239c157c5f26cf6": {"layer": null},
-    "65c8c775b1c6f540": {"layer": null},
+    "65c8c775b1c6f540": {
+      "layer": null,
+      "retired": "2026-12-15",
+      "retired_reason": "md `题库/综合/JavaGuide面试突击版5.0.md` 已改名为 `…5.0(暗黑版).md`；docs.txt 里换成改名后的 715b6ce70403d4c3（题干 hash 集合相同，171 条）。本条只留作台账追溯。"
+    },
+    "715b6ce70403d4c3": {
+      "layer": null,
+      "replaces": "65c8c775b1c6f540",
+      "shape_note": "2026-12-15 替换：与 65c8c775b1c6f540 同书（5.0 / 5.0 暗黑版），题干 hash 集合完全相同（171 条、库内题数同为 171）；旧条目因 md 改名而读不到。"
+    },
     "fdb97d5363ea5965": {
       "layer": null,
       "shape": "无题号纯问答",
