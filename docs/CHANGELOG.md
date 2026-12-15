@@ -11,6 +11,10 @@
 - **`mianjing_kb/build_db.py`**：生产库 `questions` 表新增 `answer_state` 列并随题发布（`rejected` / `toc_noise` 等人工状态下游可见）。
 - **`mianjing_kb/verify_ledger.py`**：`g10_answer_availability` 在生产库带 `answer_state` 列时从空答案分母排除 `rejected` / `toc_noise`（旧库无列保持全量）；新增对应测试。
 
+## 2026-12-16（canonical：合并候选审核出口实测）
+
+- 71 条 `merge_candidates` 人工审核：通过 61、驳回 10，`--apply-candidates` 后 pending 清零、`question_variants` +61；备份 `backups/kb-20261216-mcreview.db`。
+
 ## 2026-12-16（答案背书：驳回保留历史确认记录）
 
 - **`mianjing_kb/answer_backfill.py`**：`reject()` 不再清空 `answer_confirmed_at` /
