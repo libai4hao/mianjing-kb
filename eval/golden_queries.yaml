@@ -1,6 +1,20 @@
 # Golden Query 首版候选（D-34）
 # 状态：50 条候选查询，全部 reviewed: false，等待人工逐条审核后再作为发布门禁基线。
 # 相关项 q_key 来自生产检索库 20,010 题的真实题目；未由模型生成答案后自证。
+#
+# 2026-12-15 口径修正（评审 P0-1）：
+# - `topic` 只作标注（分主题统计），**不参与检索**；要测"带筛选"必须显式写 `filter_topic`
+#   （值取库内题级 topic 的现值）。原因：金标 topic 与库内题级 topic 不同源
+#   （标注准确率 topic 0.83 / qtype 0.75 / difficulty 0.75），恒等值硬过滤会把正确题滤掉，
+#   同一份金标 hybrid Recall@5 带过滤 0.2955 / 不过滤 0.4773。
+# - 期望项按 q_norm_hash 校验是否仍在库内；失效项由 eval_retrieval 自动从分母剔除并记入
+#   `stale_expectations`（`--strict-expectations` 下 exit 2）。当前已知失效：
+#   * `07ae97283fe38bfa:e9dbca11bfb5ffce`（"HashMap 的工作原理是什么"）——源文档
+#     `集合框架.md` 经 T41 定向重切后该题已不存在，2 条查询（exact / short）暂不可记分，
+#     待人工决定是删除还是改指现存题。
+# - 3 条 GET/POST 期望项已按归一器换版后的现值重新锚定
+#   （`1856ba1374e40477` → `96a5ca754bda895d`，同一 doc_hash `1239c157c5f26cf6`、同一题干，
+#   差异来自 NFKC 折叠康熙部首"⼀"）。
 version: 1
 queries:
   # 精确技术问题（10）
@@ -63,8 +77,8 @@ queries:
   - query: "说一下 GET 和 POST 的区别"
     topic: "计算机网络"
     category: exact
-    expect_q_keys: ["1239c157c5f26cf6:1856ba1374e40477"]
-    relevance: [{q_key: "1239c157c5f26cf6:1856ba1374e40477", grade: 3}]
+    expect_q_keys: ["1239c157c5f26cf6:96a5ca754bda895d"]
+    relevance: [{q_key: "1239c157c5f26cf6:96a5ca754bda895d", grade: 3}]
     reviewed: false
     reviewer: "待人工审核（首版候选）"
   - query: "JDK 中有哪几个常用的设计模式"
@@ -202,9 +216,9 @@ queries:
     topic: "计算机网络"
     category: multi_keyword
     expect_q_keys:
-      ["1239c157c5f26cf6:1856ba1374e40477", "1239c157c5f26cf6:4dea637f42faf7d7"]
+      ["1239c157c5f26cf6:96a5ca754bda895d", "1239c157c5f26cf6:4dea637f42faf7d7"]
     relevance:
-      [{q_key: "1239c157c5f26cf6:1856ba1374e40477", grade: 3},
+      [{q_key: "1239c157c5f26cf6:96a5ca754bda895d", grade: 3},
        {q_key: "1239c157c5f26cf6:4dea637f42faf7d7", grade: 2}]
     reviewed: false
     reviewer: "待人工审核（首版候选）"
@@ -288,8 +302,8 @@ queries:
   - query: "GET POST"
     topic: "计算机网络"
     category: short
-    expect_q_keys: ["1239c157c5f26cf6:1856ba1374e40477"]
-    relevance: [{q_key: "1239c157c5f26cf6:1856ba1374e40477", grade: 3}]
+    expect_q_keys: ["1239c157c5f26cf6:96a5ca754bda895d"]
+    relevance: [{q_key: "1239c157c5f26cf6:96a5ca754bda895d", grade: 3}]
     reviewed: false
     reviewer: "待人工审核（首版候选）"
   - query: "FIFO"
@@ -310,6 +324,7 @@ queries:
   # 带筛选条件（6）
   - query: "索引"
     topic: "MySQL"
+    filter_topic: "数据库"
     category: filtered
     expect_q_keys: ["0028b779a93a1305:79b17b168c5169de"]
     relevance: [{q_key: "0028b779a93a1305:79b17b168c5169de", grade: 3}]
@@ -317,6 +332,7 @@ queries:
     reviewer: "待人工审核（首版候选）"
   - query: "类加载"
     topic: "JVM"
+    filter_topic: "JVM"
     category: filtered
     expect_q_keys: ["4cedf299823e404c:115a51809f9e1502"]
     relevance: [{q_key: "4cedf299823e404c:115a51809f9e1502", grade: 3}]
@@ -324,6 +340,7 @@ queries:
     reviewer: "待人工审核（首版候选）"
   - query: "设计模式"
     topic: "设计模式"
+    filter_topic: "Java基础"
     category: filtered
     expect_q_keys: ["3afb55d83ce320e0:bf5666ba52855415"]
     relevance: [{q_key: "3afb55d83ce320e0:bf5666ba52855415", grade: 3}]
@@ -331,6 +348,7 @@ queries:
     reviewer: "待人工审核（首版候选）"
   - query: "页面置换"
     topic: "操作系统"
+    filter_topic: "操作系统"
     category: filtered
     expect_q_keys: ["1538233dc6083e19:009dbdb7dbb49933"]
     relevance: [{q_key: "1538233dc6083e19:009dbdb7dbb49933", grade: 3}]
@@ -338,6 +356,7 @@ queries:
     reviewer: "待人工审核（首版候选）"
   - query: "状态码"
     topic: "计算机网络"
+    filter_topic: "计算机网络"
     category: filtered
     expect_q_keys: ["1239c157c5f26cf6:4dea637f42faf7d7"]
     relevance: [{q_key: "1239c157c5f26cf6:4dea637f42faf7d7", grade: 3}]
@@ -345,6 +364,7 @@ queries:
     reviewer: "待人工审核（首版候选）"
   - query: "Spring Boot"
     topic: "SpringBoot"
+    filter_topic: "Spring"
     category: filtered
     expect_q_keys: ["068b68b93591a044:dfc5d8f3ae1d497d"]
     relevance: [{q_key: "068b68b93591a044:dfc5d8f3ae1d497d", grade: 3}]

@@ -1563,27 +1563,15 @@ def _reclaim_stem_continuation(q_text: str, a_text: str, a_segs: list | None):
 
 
 RE_WRAP_TERMINAL = re.compile(r"[。！？!?；;：:”』」）)】>\]]\s*$")
-def chunk(md_text: str, *, split_long: bool = True) -> Dict:
-    lines, starts = _split_inline_hierarchical_lines(md_text)
-    n = len(lines)
-    total = starts[n]
-    # 试卷/真题型文档：空括号、下划线、A-D 选项行密集，编号行默认是题。
-    # 只用绝对计数：实测加密度条件会让 4 篇长题库（87e8e690/496d8f48/34cf2454/65c8c775）
-    # 丢掉 182 道真题并把答案片段提成题，净损失远大于收益（2026-12-05 消融）。
-    exam_mode = sum(1 for ln in lines if RE_BLANK_OR_OPTION.search(ln)) >= 8
-    # T38（docs/61）：编程题题库的陈述句题干后紧跟 示例/输入描述/输出描述，这类文档的
-    # 编号陈述句是题，不能按答案列表降级。
-    coding_exam = _is_coding_doc(lines)
-    qlist_doc = _is_question_list_doc(lines)
-    # 句中问号行被摘掉的尾巴（行号 → 文本），组块时放回答案区首行。
-    inline_tails: Dict[int, str] = {}
-    # 题干后首行被当成水印/页码吞掉的记录（why, 行号）：coverage 之外的答案丢失告警。
-    head_drops: List[Tuple[str, int]] = []
 
-    # ---- 第一遍：行分类 ----
-    kinds: List[str] = ["text"] * n
-    toc_lines = _toc_mask(lines)
-    toc_lines |= _local_outline_mask(lines, toc_lines)
+
+def _classify_lines(lines: List[str], toc_lines: set) -> List[str]:
+    """第一遍·行分类（纯函数，2026-12-15 从 chunk() 抽出）。
+
+    输入行列表与目录/大纲掩码，输出与行一一对应的 kind 列表。
+    调用方仍可原地改写返回的列表（chunk() 会把层级节标题行改标 hier_section）。
+    """
+    kinds: List[str] = ["text"] * len(lines)
     # 只开不关的围栏（OCR / docx 转 md 常见）：奇数个 ``` 说明最后一个是未闭合开围栏。
     # 旧实现照样进代码态，其后所有题被并进上一题答案，而 coverage 仍报 1.0、probe 为空，
     # 诊断完全失明。未闭合点之后的行不再按代码态处理。
@@ -1631,18 +1619,237 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
         # 配图段标题（convert 派生的结构段）：非文档头也非题，整段落 leftovers
         if re.match(r'^#{1,6}\s+配图', ln):
             kinds[i] = "doc_header"
+    return kinds
 
-    # 水印：≥3 次重复出现的短正文行；排除 `答案：/优点：` 这类结构化标签和像题目的行
-    def _watermark_candidate(t: str) -> bool:
-        t = t.strip()
-        if t.lower() in JUDGE_ANSWERS:      # 判断题答案不是水印（2026-12-05）
-            return False
-        return (0 < len(t) <= 12 and not t.endswith(("：", ":"))
-                and not RE_LIST_ITEM.match(t) and not _looks_questionish(t))
 
+def _is_watermark_candidate(t: str) -> bool:
+    """水印候选：短正文行，且不是结构化标签/列表项/像题目的行。"""
+    t = t.strip()
+    if t.lower() in JUDGE_ANSWERS:      # 判断题答案不是水印（2026-12-05）
+        return False
+    return (0 < len(t) <= 12 and not t.endswith(("：", ":"))
+            and not RE_LIST_ITEM.match(t) and not _looks_questionish(t))
+
+
+def _detect_watermarks(lines: List[str], kinds: List[str]) -> set:
+    """水印集合（纯函数）：≥3 次重复出现的水印候选短正文行。"""
     cnt = Counter(ln.strip() for i, ln in enumerate(lines)
-                  if kinds[i] == "text" and _watermark_candidate(ln.strip()))
-    watermark = {t for t, c in cnt.items() if c >= 3}
+                  if kinds[i] == "text" and _is_watermark_candidate(ln.strip()))
+    return {t for t, c in cnt.items() if c >= 3}
+
+
+def _dedupe_bounds_by_line(bounds: List[dict]) -> List[dict]:
+    """F1-1：同一虚拟行只保留第一个 bound（纯函数，2026-12-15 从 chunk() 抽出）。
+
+    裸题号分支（"33." 单独一行）会把**下一行 j** 登记为块起点；循环走到第 j 行时，
+    "独立问句行"/"面试官"分支可能对同一行再 append 一次。两条 bound 指向同一行时，
+    组装阶段首条的 end_line = bounds[bi+1]["line"] = 自身 → source_span 退化为零长、
+    a_text 为空（849e1430 / e06807c2 / ea2ce5ac 实测）。保留先登记的那条（带 qid）。
+    """
+    seen: set = set()
+    uniq: List[dict] = []
+    for bd in bounds:
+        if bd["line"] in seen:
+            continue
+        seen.add(bd["line"])
+        uniq.append(bd)
+    return uniq
+
+
+def _rejoin_stem_continuations(lines: List[str], kinds: List[str], watermark: set,
+                               bounds: List[dict]) -> Tuple[List[dict], set]:
+    """D1 题干续行回接（纯函数，2026-12-15 从 chunk() 抽出）。
+
+    悬空题干 + 问句形态短续行 → 并入题干。返回 (新 bounds, 被并入题干的行号集合 consumed)，
+    consumed 由组装阶段继续使用（续行不再进答案、也不再算疑似漏题）。
+    """
+    n = len(lines)
+    bound_lines = {bd["line"] for bd in bounds}
+    consumed: set[int] = set()
+
+    def _is_noise(j: int) -> bool:
+        s = lines[j].strip()
+        return (not s or kinds[j] in ("page", "toc", "ack")
+                or (kinds[j] == "text" and s in watermark) or j in consumed)
+
+    def _next_content(i: int) -> int:
+        j = i + 1
+        while j < n and _is_noise(j):
+            j += 1
+        return j
+
+    rejoined: List[dict] = []
+    bi = 0
+    while bi < len(bounds):
+        bd = bounds[bi]
+        parts = list(bd["parts"])
+        last_line = bd["line"]
+        while True:
+            j = _next_content(last_line)
+            if j >= n or kinds[j] != "text":
+                break
+            if j in bound_lines:
+                nb = bounds[bi + 1] if bi + 1 < len(bounds) else None
+                if (nb is not None and nb["line"] == j and nb["style"] in ("问句", "标题")
+                        and len(nb["parts"]) == 1
+                        and all(_is_noise(k) for k in range(last_line + 1, j))
+                        and _is_stem_continuation(parts[-1][1], lines[j])):
+                    parts[-1] = (parts[-1][0], _join_stem(parts[-1][1], nb["parts"][0][1]))
+                    consumed.add(j)
+                    last_line = j
+                    bi += 1
+                    continue
+                break
+            if not _is_stem_continuation(parts[-1][1], lines[j]):
+                break
+            parts[-1] = (parts[-1][0], _join_stem(parts[-1][1], strip_bold(lines[j].strip())))
+            consumed.add(j)
+            last_line = j
+        rejoined.append({"line": bd["line"], "parts": parts, "style": bd["style"]})
+        bi += 1
+    return rejoined, consumed
+
+
+def _assemble_blocks(md_text: str, lines: List[str], starts: List[int], kinds: List[str],
+                     watermark: set, bounds: List[dict], consumed: set,
+                     hier_section_lines: set,
+                     inline_tails: Dict[int, str]) -> Tuple[List[dict], List[dict], List[Tuple[str, int]]]:
+    """答案切分 + 组块（纯函数，2026-12-15 从 chunk() 抽出）。
+
+    按 bounds 把文档切成块：答案区剔除页码/目录/水印/章节标题（→ leftovers），
+    剔除后的行用 `starts` 映射回原文偏移（a_segs）。返回 (blocks, leftovers, head_drops)，
+    head_drops 记录"题干后首行被当成水印/页码吞掉"的 (why, 行号)，供 coverage 外的答案丢失告警。
+    """
+    n = len(lines)
+    total = starts[n]
+    blocks: List[dict] = []
+    leftovers: List[dict] = []
+    head_drops: List[Tuple[str, int]] = []
+
+    def emit_gap(lo_line: int, hi_line: int):
+        """[lo_line, hi_line) 的非题内容 → leftovers（合并同类相邻行）。"""
+        runs: List[Tuple[str, int, int]] = []
+        for i in range(lo_line, hi_line):
+            k = kinds[i]
+            s = lines[i].strip()
+            if not s and runs:
+                runs[-1] = (runs[-1][0], runs[-1][1], i + 1)   # 空行并入当前 run
+                continue
+            why = {"page": "页码", "toc": "目录行", "doc_header": "文档头",
+                   "section": "章节标题", "hier_section": "章节标题",
+                   "quote": "引用块(来源)", "code": "块前代码", "table": "块前表格",
+                   "ack": "致谢/广告"
+                   }.get(k, None)
+            if why is None:
+                why = "水印" if (k == "text" and s in watermark) else "未识别正文"
+            if runs and runs[-1][0] == why:
+                runs[-1] = (why, runs[-1][1], i + 1)
+            else:
+                runs.append((why, i, i + 1))
+        for why, a, b in runs:
+            leftovers.append({"span": [starts[a], starts[b] if b < n else total], "why": why})
+
+    cur_line = 0
+    for bi, bd in enumerate(bounds):
+        i = bd["line"]
+        if i > cur_line:
+            emit_gap(cur_line, i)
+        end_line = bounds[bi + 1]["line"] if bi + 1 < len(bounds) else n
+        # P0-2a：一级章节标题（# 新章节）是文档分节硬边界，其后的正文不属于
+        # 上一题答案（S0060 串节）。把 end_line 收紧到该行；标题行与后续正文
+        # 由下一轮 emit_gap 收进 leftovers（文档头），不进入本题 a_text。
+        for k in range(i + 1, end_line):
+            if kinds[k] == "doc_header" or k in hier_section_lines:
+                end_line = k
+                break
+        b_start, b_end = starts[i], starts[end_line] if end_line < n else total
+        # 答案区：剔除页码/目录行/水印（→ leftovers，span 保留在块区间内）
+        inc, exc_runs, inc_idx = [], [], []
+        # 题干后第一个非空行：答案形态时不受水印/页码规则影响（P1，2026-12-05）
+        first_content = next((j for j in range(i + 1, end_line)
+                              if j not in consumed and lines[j].strip()), None)
+        for j in range(i + 1, end_line):
+            if j in consumed:      # D1 续行已并入题干，不再进答案
+                continue
+            k = kinds[j]
+            if j == first_content and _looks_like_answer_head(lines[j]):
+                inc.append(lines[j])
+                inc_idx.append(j)
+                continue
+            why = None
+            if k == "page":
+                why = "页码"
+            elif k == "toc":
+                why = "目录行"
+            elif k == "section" or k == "hier_section":
+                why = "章节标题"
+            elif k == "ack":
+                why = "致谢/广告"
+            elif kinds[j] == "text" and lines[j].strip() in watermark:
+                why = "水印"
+            if why:
+                if j == first_content:
+                    head_drops.append((why, j))
+                if exc_runs and exc_runs[-1][0] == why and exc_runs[-1][2] == j:
+                    exc_runs[-1] = (why, exc_runs[-1][1], j + 1)
+                else:
+                    exc_runs.append((why, j, j + 1))
+            else:
+                inc.append(lines[j])
+                inc_idx.append(j)
+        for why, a, b in exc_runs:
+            leftovers.append({"span": [starts[a], starts[b] if b < n else total], "why": why})
+        # 行级原文偏移：a_text 剔掉噪声行后长度会变，span 必须按"行 → 原文"映射（不能累计长度）
+        a_segs = [(starts[j], starts[j + 1] if j + 1 < n else total) for j in inc_idx]
+        a_text = "".join(inc).rstrip("\n")
+        tail = inline_tails.get(i)
+        if tail:
+            a_text = tail + "\n" + a_text
+            a_segs.insert(0, (starts[i], starts[i + 1]))
+        # review2：强证据题干续行从答案区收回题干（a_segs 同步裁剪）。
+        if bd["parts"]:
+            rq, a_text, a_segs = _reclaim_stem_continuation(bd["parts"][-1][1], a_text, a_segs)
+            bd["parts"][-1] = (bd["parts"][-1][0], rq)
+        seg = md_text[b_start:b_end]
+        for j, (qid, qtext) in enumerate(bd["parts"]):
+            blocks.append({
+                "qid": qid,
+                "q_text": qtext,
+                "a_text": a_text if j == len(bd["parts"]) - 1 else "",
+                "style": bd["style"] if j == 0 else "题号",
+                "source_span": [b_start, b_end],
+                "a_segs": a_segs,
+                "icons": RE_IMG.findall(seg),
+            })
+        cur_line = end_line
+    if cur_line < n:
+        emit_gap(cur_line, n)
+    return blocks, leftovers, head_drops
+
+
+def chunk(md_text: str, *, split_long: bool = True) -> Dict:
+    lines, starts = _split_inline_hierarchical_lines(md_text)
+    n = len(lines)
+    total = starts[n]
+    # 试卷/真题型文档：空括号、下划线、A-D 选项行密集，编号行默认是题。
+    # 只用绝对计数：实测加密度条件会让 4 篇长题库（87e8e690/496d8f48/34cf2454/65c8c775）
+    # 丢掉 182 道真题并把答案片段提成题，净损失远大于收益（2026-12-05 消融）。
+    exam_mode = sum(1 for ln in lines if RE_BLANK_OR_OPTION.search(ln)) >= 8
+    # T38（docs/61）：编程题题库的陈述句题干后紧跟 示例/输入描述/输出描述，这类文档的
+    # 编号陈述句是题，不能按答案列表降级。
+    coding_exam = _is_coding_doc(lines)
+    qlist_doc = _is_question_list_doc(lines)
+    # 句中问号行被摘掉的尾巴（行号 → 文本），组块时放回答案区首行。
+    inline_tails: Dict[int, str] = {}
+    # head_drops（题干后首行被当成水印/页码吞掉的记录）由 _assemble_blocks 产出。
+
+    # ---- 第一遍：行分类 ----
+    toc_lines = _toc_mask(lines)
+    toc_lines |= _local_outline_mask(lines, toc_lines)
+    kinds: List[str] = _classify_lines(lines, toc_lines)
+
+    # ---- 水印 ----
+    watermark = _detect_watermarks(lines, kinds)
 
     # ---- 第二遍：题块起点 ----
     bounds: List[dict] = []
@@ -2134,167 +2341,15 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
         last_problem_mark = False
 
     # ---- F1-1：同一虚拟行只保留第一个 bound ----
-    # 裸题号分支（"33." 单独一行）会把**下一行 j** 登记为块起点；循环走到第 j 行时，
-    # "独立问句行"/"面试官"分支可能对同一行再 append 一次。两条 bound 指向同一行时，
-    # 组装阶段首条的 end_line = bounds[bi+1]["line"] = 自身 → source_span 退化为零长、
-    # a_text 为空（849e1430 / e06807c2 / ea2ce5ac 实测）。保留先登记的那条（带 qid）。
-    _seen_bound_lines: set = set()
-    _uniq_bounds: List[dict] = []
-    for bd in bounds:
-        if bd["line"] in _seen_bound_lines:
-            continue
-        _seen_bound_lines.add(bd["line"])
-        _uniq_bounds.append(bd)
-    bounds = _uniq_bounds
+    bounds = _dedupe_bounds_by_line(bounds)
 
     # ---- D1 题干续行回接：悬空题干 + 问句形态短续行 → 并入题干 ----
-    bound_lines = {bd["line"] for bd in bounds}
-    consumed: set[int] = set()
+    bounds, consumed = _rejoin_stem_continuations(lines, kinds, watermark, bounds)
 
-    def _is_noise(j: int) -> bool:
-        s = lines[j].strip()
-        return (not s or kinds[j] in ("page", "toc", "ack")
-                or (kinds[j] == "text" and s in watermark) or j in consumed)
-
-    def _next_content(i: int) -> int:
-        j = i + 1
-        while j < n and _is_noise(j):
-            j += 1
-        return j
-
-    rejoined: List[dict] = []
-    bi = 0
-    while bi < len(bounds):
-        bd = bounds[bi]
-        parts = list(bd["parts"])
-        last_line = bd["line"]
-        while True:
-            j = _next_content(last_line)
-            if j >= n or kinds[j] != "text":
-                break
-            if j in bound_lines:
-                nb = bounds[bi + 1] if bi + 1 < len(bounds) else None
-                if (nb is not None and nb["line"] == j and nb["style"] in ("问句", "标题")
-                        and len(nb["parts"]) == 1
-                        and all(_is_noise(k) for k in range(last_line + 1, j))
-                        and _is_stem_continuation(parts[-1][1], lines[j])):
-                    parts[-1] = (parts[-1][0], _join_stem(parts[-1][1], nb["parts"][0][1]))
-                    consumed.add(j)
-                    last_line = j
-                    bi += 1
-                    continue
-                break
-            if not _is_stem_continuation(parts[-1][1], lines[j]):
-                break
-            parts[-1] = (parts[-1][0], _join_stem(parts[-1][1], strip_bold(lines[j].strip())))
-            consumed.add(j)
-            last_line = j
-        rejoined.append({"line": bd["line"], "parts": parts, "style": bd["style"]})
-        bi += 1
-    bounds = rejoined
-
-    # ---- 组块 + leftovers ----
-    blocks: List[dict] = []
-    leftovers: List[dict] = []
-
-    def emit_gap(lo_line: int, hi_line: int):
-        """[lo_line, hi_line) 的非题内容 → leftovers（合并同类相邻行）。"""
-        runs: List[Tuple[str, int, int]] = []
-        for i in range(lo_line, hi_line):
-            k = kinds[i]
-            s = lines[i].strip()
-            if not s and runs:
-                runs[-1] = (runs[-1][0], runs[-1][1], i + 1)   # 空行并入当前 run
-                continue
-            why = {"page": "页码", "toc": "目录行", "doc_header": "文档头",
-                   "section": "章节标题", "hier_section": "章节标题",
-                   "quote": "引用块(来源)", "code": "块前代码", "table": "块前表格",
-                   "ack": "致谢/广告"
-                   }.get(k, None)
-            if why is None:
-                why = "水印" if (k == "text" and s in watermark) else "未识别正文"
-            if runs and runs[-1][0] == why:
-                runs[-1] = (why, runs[-1][1], i + 1)
-            else:
-                runs.append((why, i, i + 1))
-        for why, a, b in runs:
-            leftovers.append({"span": [starts[a], starts[b] if b < n else total], "why": why})
-
-    cur_line = 0
-    for bi, bd in enumerate(bounds):
-        i = bd["line"]
-        if i > cur_line:
-            emit_gap(cur_line, i)
-        end_line = bounds[bi + 1]["line"] if bi + 1 < len(bounds) else n
-        # P0-2a：一级章节标题（# 新章节）是文档分节硬边界，其后的正文不属于
-        # 上一题答案（S0060 串节）。把 end_line 收紧到该行；标题行与后续正文
-        # 由下一轮 emit_gap 收进 leftovers（文档头），不进入本题 a_text。
-        for k in range(i + 1, end_line):
-            if kinds[k] == "doc_header" or k in hier_section_lines:
-                end_line = k
-                break
-        b_start, b_end = starts[i], starts[end_line] if end_line < n else total
-        # 答案区：剔除页码/目录行/水印（→ leftovers，span 保留在块区间内）
-        inc, exc_runs, inc_idx = [], [], []
-        # 题干后第一个非空行：答案形态时不受水印/页码规则影响（P1，2026-12-05）
-        first_content = next((j for j in range(i + 1, end_line)
-                              if j not in consumed and lines[j].strip()), None)
-        for j in range(i + 1, end_line):
-            if j in consumed:      # D1 续行已并入题干，不再进答案
-                continue
-            k = kinds[j]
-            if j == first_content and _looks_like_answer_head(lines[j]):
-                inc.append(lines[j])
-                inc_idx.append(j)
-                continue
-            why = None
-            if k == "page":
-                why = "页码"
-            elif k == "toc":
-                why = "目录行"
-            elif k == "section" or k == "hier_section":
-                why = "章节标题"
-            elif k == "ack":
-                why = "致谢/广告"
-            elif kinds[j] == "text" and lines[j].strip() in watermark:
-                why = "水印"
-            if why:
-                if j == first_content:
-                    head_drops.append((why, j))
-                if exc_runs and exc_runs[-1][0] == why and exc_runs[-1][2] == j:
-                    exc_runs[-1] = (why, exc_runs[-1][1], j + 1)
-                else:
-                    exc_runs.append((why, j, j + 1))
-            else:
-                inc.append(lines[j])
-                inc_idx.append(j)
-        for why, a, b in exc_runs:
-            leftovers.append({"span": [starts[a], starts[b] if b < n else total], "why": why})
-        # 行级原文偏移：a_text 剔掉噪声行后长度会变，span 必须按"行 → 原文"映射（不能累计长度）
-        a_segs = [(starts[j], starts[j + 1] if j + 1 < n else total) for j in inc_idx]
-        a_text = "".join(inc).rstrip("\n")
-        tail = inline_tails.get(i)
-        if tail:
-            a_text = tail + "\n" + a_text
-            a_segs.insert(0, (starts[i], starts[i + 1]))
-        # review2：强证据题干续行从答案区收回题干（a_segs 同步裁剪）。
-        if bd["parts"]:
-            rq, a_text, a_segs = _reclaim_stem_continuation(bd["parts"][-1][1], a_text, a_segs)
-            bd["parts"][-1] = (bd["parts"][-1][0], rq)
-        seg = md_text[b_start:b_end]
-        for j, (qid, qtext) in enumerate(bd["parts"]):
-            blocks.append({
-                "qid": qid,
-                "q_text": qtext,
-                "a_text": a_text if j == len(bd["parts"]) - 1 else "",
-                "style": bd["style"] if j == 0 else "题号",
-                "source_span": [b_start, b_end],
-                "a_segs": a_segs,
-                "icons": RE_IMG.findall(seg),
-            })
-        cur_line = end_line
-    if cur_line < n:
-        emit_gap(cur_line, n)
+    # ---- 组块 + leftovers（答案切分）----
+    blocks, leftovers, head_drops = _assemble_blocks(
+        md_text, lines, starts, kinds, watermark, bounds, consumed,
+        hier_section_lines, inline_tails)
 
     # 诊断（不改切题结果）：`_match_question` 命中却最终没有成为任何 bound、也没被
     # D1 续行回接消费掉的编号行。规模大但成因杂（章节说明 / 答案列举 / hier_section

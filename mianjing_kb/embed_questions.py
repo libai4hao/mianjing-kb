@@ -210,11 +210,24 @@ def vec_metadata_ready(con, name: str = "vec_questions", schema: str = "main") -
 
 
 def question_set_hash(con) -> str:
-    """题集指纹：按稳定键排序后 sha256。copy_vec 用它拒绝"向量旧、题集新"的错配。"""
+    """题集指纹：按稳定键排序后 sha256。copy_vec 用它拒绝"向量旧、题集新"的错配。
+
+    2026-12-15：指纹从"只含身份键"扩到"身份键 + 题面"。向量是对 `q_text` 算的，
+    只按 q_key 记指纹时，题面被改写（例如 build_db 新增的部首归一）指纹不变，
+    refresh 会把旧向量原样拷进新库——向量与文本静默错配。带上题面后，
+    任何题面变化都会让 copy_vec 失配并自动 reembed。
+
+    极简/遗留库（questions 没有 q_text 列）退回只算身份键——那种库本来就没有可嵌入文本。
+    """
     import hashlib
-    rows = [str(r[0] or "") for r in con.execute(
-        "SELECT COALESCE(NULLIF(q_key,''), doc_hash || ':' || q_norm_hash) AS k "
-        "FROM questions ORDER BY k")]
+    try:
+        rows = [f"{r[0] or ''}\x1f{r[1] or ''}" for r in con.execute(
+            "SELECT COALESCE(NULLIF(q_key,''), doc_hash || ':' || q_norm_hash) AS k, q_text "
+            "FROM questions ORDER BY k")]
+    except Exception:  # noqa: BLE001 —— 没有 q_text 列的极简库（测试夹具/旧库）
+        rows = [str(r[0] or "") for r in con.execute(
+            "SELECT COALESCE(NULLIF(q_key,''), doc_hash || ':' || q_norm_hash) AS k "
+            "FROM questions ORDER BY k")]
     return hashlib.sha256("\n".join(rows).encode("utf-8")).hexdigest()
 
 

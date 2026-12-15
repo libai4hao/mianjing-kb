@@ -101,12 +101,13 @@ def mini_env(tmp_path, monkeypatch):
     out.execute("INSERT INTO doc_contents (md_rel, doc_hash, mirror_hash, content) VALUES (?,?,?,?)",
                 (MD_B, _h(b"yi"), vl.mirror_hash_of(MD_B), "# 乙"))
     # P0-1 单身份：md 产物题行也用源 doc_hash（不再挂 md-mirror 身份）
-    out.execute("INSERT INTO questions (qid, doc_hash, seq, q_text, q_norm_hash, topic) "
-                "VALUES (1, ?, 1, '什么是 JVM？', 'x', 'JVM')", (_h(b"jia"),))
-    out.execute("INSERT INTO questions (qid, doc_hash, seq, q_text, q_norm_hash, topic) "
-                "VALUES (2, ?, 1, '什么是 MySQL？', 'y', 'MySQL')", (_h(b"yi"),))
-    out.execute("INSERT INTO questions_fts (rowid, q_text, a_text) VALUES (1, '什么是 JVM？', '')")
-    out.execute("INSERT INTO questions_fts (rowid, q_text, a_text) VALUES (2, '什么是 MySQL？', '')")
+    # G10（2026-12-15）：题行必须带 a_text/qtype，否则迷你库空答案率 100% 会把门禁打 FAIL
+    out.execute("INSERT INTO questions (qid, doc_hash, seq, q_text, a_text, qtype, q_norm_hash, topic) "
+                "VALUES (1, ?, 1, '什么是 JVM？', 'JVM 内存区域。', '八股', 'x', 'JVM')", (_h(b"jia"),))
+    out.execute("INSERT INTO questions (qid, doc_hash, seq, q_text, a_text, qtype, q_norm_hash, topic) "
+                "VALUES (2, ?, 1, '什么是 MySQL？', 'InnoDB 索引。', '八股', 'y', 'MySQL')", (_h(b"yi"),))
+    out.execute("INSERT INTO questions_fts (rowid, q_text, a_text) VALUES (1, '什么是 JVM？', 'JVM 内存区域。')")
+    out.execute("INSERT INTO questions_fts (rowid, q_text, a_text) VALUES (2, '什么是 MySQL？', 'InnoDB 索引。')")
     out.commit()
 
     yield {"corpus": corpus, "build": build, "kb": kb, "out": out,
@@ -281,6 +282,47 @@ def test_g8_ignores_orphan_md(mini_env):
                 "VALUES (4, ?, 1, '孤儿题', 'z', '综合')", (vl.mirror_hash_of(rel),))
     out.commit()
     assert vl.g8_single_identity(out)["state"] == "PASS"
+
+
+# ---------------- G10 答案可用性（P1-6） ----------------
+def _g10_db(rows):
+    """rows: [(qtype, a_text)]"""
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.execute("CREATE TABLE questions(qid INTEGER PRIMARY KEY, qtype TEXT, a_text TEXT)")
+    con.executemany("INSERT INTO questions(qtype, a_text) VALUES(?,?)", rows)
+    con.commit()
+    return con
+
+
+def test_g10_pass_when_empty_rate_under_caps():
+    con = _g10_db([("八股", None)] + [("八股", "答案")] * 98 + [("HR", None), ("HR", "答案")])
+    g = vl.g10_answer_availability(con)
+    assert g["id"] == "G10" and g["state"] == "PASS"
+    assert g["detail"]["by_qtype"]["HR"]["judged"] is False      # n<50 不单独判定
+    con.close()
+
+
+def test_g10_fails_when_qtype_layer_exceeds_cap():
+    con = _g10_db([("八股", None)] * 5 + [("八股", "答案")] * 95)   # 5% > 3%，全局 5% < 8%
+    g = vl.g10_answer_availability(con)
+    assert g["state"] == "FAIL"
+    assert g["fails"][0]["scope"] == "qtype=八股" and g["fails"][0]["max"] == 0.03
+    con.close()
+
+
+def test_g10_fails_on_global_rate():
+    con = _g10_db([("其它", None)] * 20 + [("其它", "答案")] * 180)   # 10% > 8% 全局
+    g = vl.g10_answer_availability(con)
+    assert g["state"] == "FAIL" and g["fails"][0]["scope"] == "全局"
+    con.close()
+
+
+def test_g10_skips_when_table_missing():
+    con = sqlite3.connect(":memory:")
+    g = vl.g10_answer_availability(con)
+    assert g["state"] == "SKIP"                                   # 缺表不伪造 PASS
+    con.close()
 
 
 # ---------------- G5 ----------------

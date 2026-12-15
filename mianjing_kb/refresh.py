@@ -48,12 +48,13 @@ KB_LOCK_WAIT_SEC = 10          # 等别的写库工具让路的上限；超时�
 LOG_NAME = "refresh_log.jsonl"
 ERROR_LOG_DIR = "logs"         # T4：完整 traceback 落 build/logs/errors-YYYY-MM-DD.log
 ERROR_LOG_KEEP_DAYS = 30       # 只留 30 天
-REQUIRED_GATES = ("G1", "G2", "G3", "G4", "G5", "G8")
+REQUIRED_GATES = ("G1", "G2", "G3", "G4", "G5", "G8", "G10")
 KNOWN_STATES = ("PASS", "WARN", "FAIL", "SKIP")
 PUBLISH_MANIFEST = "shadow_publish.json"
 PUBLISH_HISTORY_DIR = Path("manifests") / "refresh"
 REPO_ROOT = Path(__file__).resolve().parents[1]
-GOLDEN_MIN_RECALL = 0.10      # 首版候选基线 0.159；低于 0.10 视为检索质量退化
+GOLDEN_MIN_RECALL = 0.40      # 2026-12-15 口径修正后实测 kw 0.50 / hybrid 0.58（k=10），
+# 留 20% 余量；旧值 0.10 是金标 topic 硬过滤 + 死期望项下的塌陷值，已不适用。
 
 
 def _atomic_write_json(path: Path, data: dict) -> None:
@@ -613,7 +614,12 @@ def check_reembed(shadow: Path, emb: dict) -> str | None:
 
 
 def g9_golden_queries(shadow: Path) -> dict:
-    """D-34：全量 Golden Query 检索质量门禁（软门，首版候选未人工审核时只告警）。"""
+    """D-34：全量 Golden Query 检索质量门禁（软门，首版候选未人工审核时只告警）。
+
+    2026-12-15（评审 P0-1）：门禁口径与产品默认通道对齐——影子库有向量表就跑 hybrid，
+    否则退 kw（旧实现恒跑 kw，量的不是用户实际用的那条路）。期望项失效不再静默，
+    stale 一律写进 details 并降级为 WARN，避免"指标塌了但门禁还是绿的"。
+    """
     path = REPO_ROOT / "eval" / "golden_queries.yaml"
     base = {"id": "G9", "name": "Golden Query 检索质量", "level": "软",
             "details": [], "fails": []}
@@ -622,12 +628,31 @@ def g9_golden_queries(shadow: Path) -> dict:
     try:
         from mianjing_kb import eval_retrieval as ER
         queries = ER.load_queries(path)
-        res = ER.evaluate_golden(shadow, queries, k=10, mode="kw")
+        mode = "kw"
+        try:   # 只读探表，不走 search._con（那会加载扩展，且对不存在的库会建空文件）
+            import sqlite3 as _sq
+            con = _sq.connect(f"file:{shadow}?mode=ro", uri=True)
+            try:
+                has_vec = con.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='vec_questions'").fetchone()
+            finally:
+                con.close()
+            mode = "hybrid" if has_vec else "kw"
+        except Exception:  # noqa: BLE001 —— 探不到就按 kw 口径，不让门禁因探表失败而 FAIL
+            mode = "kw"
+        res = ER.evaluate_golden(shadow, queries, k=10, mode=mode)
     except Exception as ex:  # noqa: BLE001 —— 门禁必须给出明确失败，不吞异常
         return {**base, "state": "FAIL", "fails": [f"{type(ex).__name__}: {ex}"]}
     recall = res.get("recall_at_5")
     reviewed = res.get("reviewed_count") or 0
-    details = [f"recall@5={recall}", f"reviewed={reviewed}/{res.get('queries')}"]
+    stale = res.get("stale_expectations") or []
+    details = [f"recall@5={recall}", f"mode={mode}", f"reviewed={reviewed}/{res.get('queries')}",
+               f"scored={res.get('scored_queries')}"]
+    if stale:
+        details.append(f"stale_expectations={len(stale)}")
+        return {**base, "state": "WARN", "details": details,
+                "fails": [f"{len(stale)} 个金标期望项已不在库内（归一器换版或定向重切），"
+                          "指标口径已漂移，需重新锚定 expect_q_keys"]}
     if reviewed < (res.get("queries") or 0):
         return {**base, "state": "WARN", "details": details,
                 "fails": ["Golden Query 尚未全量人工审核，不阻断发布"]}
@@ -640,7 +665,7 @@ def g9_golden_queries(shadow: Path) -> dict:
 def run_gates(shadow: Path) -> list[dict]:
     """G1-G5 + G8 对影子库实跑（G6 打标、G7 文档一致性不在此跑）；G9 为软门。"""
     from mianjing_kb.verify_ledger import (g1_coverage, g2_chain, g3_topic, g4_index, g5_disk,
-                               g8_single_identity, load_skip_entries)
+                               g8_single_identity, g10_answer_availability, load_skip_entries)
     kb_conn = sqlite3.connect(_ro_uri(Path(config.DB_PATH)), uri=True)
     kb_conn.row_factory = sqlite3.Row
     out_conn = sqlite3.connect(_ro_uri(shadow), uri=True)
@@ -662,6 +687,7 @@ def run_gates(shadow: Path) -> list[dict]:
             g4_index(out_conn),
             g5_disk(kb_conn, Path(config.CORPUS_ROOT), Path(config.BUILD_DIR)),
             g8_single_identity(out_conn),
+            g10_answer_availability(out_conn),
             g9_golden_queries(shadow),
         ]
         return gates

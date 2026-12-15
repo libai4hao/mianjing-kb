@@ -28,6 +28,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "mianjing_kb"))
 from mianjing_kb.kb import config, db, mdmap, status, wlock  # noqa: E402
+from mianjing_kb.kb.textnorm import normalize_search_text  # noqa: E402
 
 OUT_DB = Path(config.BUILD_DIR) / "面经库.db"
 MD_ROOT = Path(config.CORPUS_ROOT) / "20-题库MD"
@@ -182,17 +183,21 @@ def build(out_db: Path | None = None) -> dict:
             "FROM questions q LEFT JOIN source_documents sd ON sd.doc_hash=q.doc_hash")
 
         def _flush_q(rows: list) -> None:
+            # 2026-12-15：题面/答案写库前做部首归一（康熙部首 → 规范汉字）。索引侧与查询侧
+            # 必须同口径——生产库 11.21% 的题含这类码位，不归一则 FTS 与向量通道都检索不到。
+            q_text = [normalize_search_text(r[3]) for r in rows]
+            a_text = [(normalize_search_text(r[4]) or "")[:8000] for r in rows]
             out.executemany(
                 "INSERT INTO questions(qid, doc_hash, seq, q_text, a_text, qtype, conf, "
                 "  q_norm_hash, topic, category, difficulty, tags_json, position, quality, q_key) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                [(r[0], r[1], r[2], r[3], (r[4] or "")[:8000], r[5], r[6], r[7],
+                [(r[0], r[1], r[2], q_text[i], a_text[i], r[5], r[6], r[7],
                   r[8] or mirror_topic.get(r[1], ""), r[9] or mirror_cat.get(r[1], ""),
                   r[10], _tags_json(r[11]), r[12], r[13],
-                  r[14] or f"{r[1]}:{r[7]}") for r in rows])
+                  r[14] or f"{r[1]}:{r[7]}") for i, r in enumerate(rows)])
             out.executemany(
                 "INSERT INTO questions_fts(rowid, q_text, a_text) VALUES(?,?,?)",
-                [(r[0], r[3], (r[4] or "")[:8000]) for r in rows])
+                [(r[0], q_text[i], a_text[i]) for i, r in enumerate(rows)])
             # T22：标签规范化索引。json 数组里的每个值落一行；同一题同标签去重，供 --tag 过滤。
             tag_rows = []
             for r in rows:

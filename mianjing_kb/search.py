@@ -20,9 +20,48 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "mianjing_kb"))
 from mianjing_kb.kb import config  # noqa: E402
+from mianjing_kb.kb.textnorm import normalize_search_text  # noqa: E402
 
 OUT_DB = Path(config.BUILD_DIR) / "面经库.db"
 RRF_K = 60
+
+# ---------- 相关性下限 / 弃答（2026-12-15，P0-3）----------
+# 没有下限时，域外问题（"海水稻在火星上的种植方案"）永远能拿到 10 条结果，RAG 上游永远
+# 以为"有资料"。下限标定在向量通道的最近距离上（vec0 默认 L2，bge 向量已归一）：
+#   生产库 19,689 题 / bge-small-zh-v1.5，2026-12-15 实测
+#   域内 44 条金标：最近距离 max 0.8235；域外 6 条：min 0.8856 → 取中点 0.85。
+# 换向量模型（如 bge-m3）必须重新标定；阈值只作用在向量通道，kw 降级路径没有距离可用。
+RELEVANCE_FLOOR = 0.85
+
+# ---------- 未回填过滤字段的自诊断（P1-2）----------
+# 生产库 19,689 题里 `quality` 只有 2 行有值（0.01%），却作为公开过滤条件暴露：
+# 用户 `--quality 重复` 拿到 0 条，会误判"库里没有重复题"。字段本身没坏（枚举与
+# 回填链路都在 batch_label），只是回填没跑，所以这里不做"删功能"，而是让过滤在
+# 覆盖率过低时直接报错，把假功能变成显式失败。
+QUALITY_MIN_COVERAGE = 0.01
+
+# P1-4：偏好加权（qtype/difficulty 准确率 0.75，不适合当硬过滤）的 RRF 奖励分。
+# RRF 单路第 1 名约 0.0164，0.004 相当于往前挪 2~3 个名次：能提权但不盖过双路命中。
+PREFERENCE_BONUS = 0.004
+
+
+class FilterUnavailable(RuntimeError):
+    """过滤字段在当前库里几乎没有数据，继续过滤只会得到误导性的空结果。"""
+
+
+def _guard_quality_filter(con, quality: str | None) -> None:
+    if not quality:
+        return
+    total = con.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
+    filled = con.execute(
+        "SELECT COUNT(*) FROM questions WHERE quality IS NOT NULL "
+        "AND TRIM(quality) NOT IN ('', '[]')").fetchone()[0]
+    if total and filled / total < QUALITY_MIN_COVERAGE:
+        raise FilterUnavailable(
+            f"quality 字段在当前库只有 {filled}/{total} 行有值"
+            f"（{filled / total:.2%} < {QUALITY_MIN_COVERAGE:.0%}），"
+            f"按 quality={quality!r} 过滤只会得到误导性的空结果；"
+            "该字段需先由 batch_label 回填后才能作为过滤条件")
 
 # ---------- F1：英文实体词路由与加权（2026-11-22）----------
 # bge-small-zh 分词器把词表外拉丁词整词映射成单个 [UNK]，ThreadLocal/Kafka/JVM/Redis/HashMap
@@ -61,6 +100,39 @@ def entity_route_terms(query: str) -> list[str]:
     if len(terms) != 1 or _cjk_count(query) > ENTITY_ROUTE_MAX_CJK:
         return []
     return terms
+
+
+# ---------- 第三级降级：拉丁词项 + 中文 3-gram 的 OR 检索（2026-12-15，P0-2）----------
+# 现状：自然语言问句（"HashMap 的工作原理是什么"）在整句 FTS 短语、单实体路由、整句 LIKE
+# 三级之后恒为 0 行——实测 44 条可记分金标里 27 条关键词通道返回空，RRF 退化成纯向量。
+# 这里补最后一层：把查询拆成"拉丁实体词 + 中文 3-gram"，FTS 用 OR 组合后按 bm25 排序。
+# 只用 3-gram：FTS5 trigram 索引无法匹配 <3 字符的短语（实测 `"索引"` 命中 0 行），
+# 2-gram 只能走 LIKE 全表扫，收益低、代价高，不进这一层。
+CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
+NGRAM_MAX_TERMS = 24
+
+
+def ngram_terms(query: str) -> list[str]:
+    """第三级降级的 OR 词项：拉丁实体词 + 中文 3-gram，按出现顺序去重。"""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def add(term: str) -> None:
+        if term and term not in seen:
+            seen.add(term)
+            out.append(term)
+
+    for term in latin_terms(query):
+        add(term)
+    for run in CJK_RUN_RE.findall(query or ""):
+        for i in range(len(run) - 2):
+            add(run[i:i + 3])
+    return out[:NGRAM_MAX_TERMS]
+
+
+def _or_fts_query(terms: list[str]) -> str:
+    """OR 组合的 FTS5 查询串：每个词项都加引号当字面量，避免 MATCH 语法字符炸掉。"""
+    return " OR ".join('"' + t.replace('"', '""') + '"' for t in terms)
 
 
 class VectorUnavailable(RuntimeError):
@@ -147,7 +219,11 @@ def _sql_filters(topic: str | None = None, qtype: str | None = None,
 def keyword_search(con, query: str, limit: int = 10, topic: str | None = None,
                    qtype: str | None = None, difficulty: int | None = None,
                    position: str | None = None, quality: str | None = None,
-                   tags=None, allow_entity_route: bool = True) -> list[dict]:
+                   tags=None, allow_entity_route: bool = True,
+                   allow_ngram_fallback: bool = True) -> list[dict]:
+    # 查询侧与索引侧必须同口径归一（build_db 写库时已做部首归一）
+    query = normalize_search_text(query)
+    _guard_quality_filter(con, quality)
     filt, params = _sql_filters(topic, qtype, difficulty, position, quality, tags)
 
     def run_fts(fts_query: str) -> list:
@@ -194,6 +270,12 @@ def keyword_search(con, query: str, limit: int = 10, topic: str | None = None,
         rows = run_like([query])
     if not rows and route:
         rows = run_like(route)
+    if not rows and allow_ngram_fallback:
+        # P0-2：前四级都空（自然语言问句的常态）→ 拉丁词项 + 中文 3-gram 的 OR 检索，
+        # 按 bm25 排序取前 N。放在最后是为了不改动已有查询的命中口径。
+        terms = ngram_terms(query)
+        if len(terms) >= 2:
+            rows = run_fts(_or_fts_query(terms))
     return [dict(r) for r in rows]
 
 
@@ -217,9 +299,11 @@ def vector_search(con, query: str, limit: int = 10, topic: str | None = None,
         import sqlite_vec  # noqa: F401 —— 仅探活：真正加载在 `_con()`
     except ImportError as ex:
         raise VectorUnavailable(f"sqlite_vec 未安装，向量通道不可用：{ex}") from ex
+    _guard_quality_filter(con, quality)
     from mianjing_kb.embed_questions import embed_texts, vec_metadata_ready  # 惰性加载模型
     try:
-        vec = embed_texts([query])[0]
+        # 与索引侧同口径归一：库里 11.21% 的题面含康熙部首，不归一会让向量通道也失明
+        vec = embed_texts([normalize_search_text(query)])[0]
     except Exception as ex:  # noqa: BLE001 —— 模型下载/ONNX/推理失败统一视为可降级
         raise VectorUnavailable(f"向量模型不可用：{type(ex).__name__}: {ex}") from ex
     # 评审 T71：扩展可 import 但 `load()` 失败时（`_con()` 已降级），vec0 虚表不可用，
@@ -305,17 +389,78 @@ def entity_tiebreak(fused: list[tuple[int, float]], by_qid: dict[int, dict],
     return sorted(fused, key=lambda x: (-x[1], not hit(x[0])))
 
 
+def _dedupe_by_qnorm(con, fused: list[tuple[int, float]], by_qid: dict[int, dict],
+                     diagnostics: dict | None = None) -> list[tuple[int, float]]:
+    """P1-3：按归一题干（q_norm_hash + topic）去重，保留分数最高的那条并聚合来源。
+
+    生产库 38% 的行是重复题（4,626 组 / 7,486 条冗余），不去重时 top10 里不同归一题
+    中位只有 7 个。去重必须发生在截断之前，否则重复行会把后面不同的题挤出去。
+    """
+    qnorms = _qnorm_hashes(con, [qid for qid, _s in fused])
+    seen: dict[str, dict] = {}
+    out: list[tuple[int, float]] = []
+    for qid, score in fused:
+        row = by_qid[qid]
+        row["_qnorm_hash"] = qnorms.get(qid)
+        key = _exact_key(row)
+        rep = seen.get(key)
+        if rep is not None:
+            _merge_sources(rep, row)
+            continue
+        row["_duplicates"] = 1
+        seen[key] = row
+        out.append((qid, score))
+    if diagnostics is not None:
+        diagnostics["deduped"] = len(out)
+    return out
+
+
+def _apply_preference(fused: list[tuple[int, float]], by_qid: dict[int, dict],
+                      prefer_qtype: str | None, prefer_difficulty: int | None,
+                      ) -> list[tuple[int, float]]:
+    """P1-4：qtype/difficulty 的标注准确率只有 0.75，硬过滤会静默丢掉四分之一的正确题。
+
+    保留 `--qtype/--difficulty` 的硬过滤语义（用户明确要求时就该过滤），另给一组
+    "偏好"参数：命中的行加一个 RRF 奖励分（约等于往前挪 2~3 个名次），不命中的不剔除。
+    """
+    if prefer_qtype is None and prefer_difficulty is None:
+        return fused
+    out: list[tuple[int, float]] = []
+    for qid, score in fused:
+        row = by_qid.get(qid) or {}
+        bonus = 0.0
+        if prefer_qtype is not None and row.get("qtype") == prefer_qtype:
+            bonus += PREFERENCE_BONUS
+        if prefer_difficulty is not None and row.get("difficulty") == prefer_difficulty:
+            bonus += PREFERENCE_BONUS
+        out.append((qid, score + bonus))
+    # 稳定排序：奖励分相同的行保持原融合顺序
+    return sorted(out, key=lambda x: -x[1])
+
+
 def hybrid_search(con, query: str, limit: int = 10, topic: str | None = None,
                   qtype: str | None = None, difficulty: int | None = None,
                   position: str | None = None, quality: str | None = None,
-                  tags=None, pool: int = 30, diagnostics: dict | None = None) -> list[dict]:
+                  tags=None, pool: int = 30, diagnostics: dict | None = None,
+                  allow_ngram_fallback: bool = True,
+                  relevance_floor: float | None = RELEVANCE_FLOOR,
+                  dedupe: bool = True,
+                  prefer_qtype: str | None = None,
+                  prefer_difficulty: int | None = None) -> list[dict]:
     kw = keyword_search(con, query, pool, topic, qtype, difficulty, position, quality, tags,
-                        allow_entity_route=False)
+                        allow_entity_route=False, allow_ngram_fallback=allow_ngram_fallback)
 
     def kw_fallback() -> list[dict]:
         # 无向量层时才用实体词项兜底：有向量层时词项路由的 30 条泛实体行会淹掉向量邻居
-        return keyword_search(con, query, pool, topic, qtype, difficulty, position, quality, tags,
-                              allow_entity_route=True)[:limit]
+        rows = keyword_search(con, query, pool, topic, qtype, difficulty, position, quality, tags,
+                              allow_entity_route=True,
+                              allow_ngram_fallback=allow_ngram_fallback)
+        by = {r["qid"]: r for r in rows}
+        fused = [(r["qid"], 0.0) for r in rows]
+        if dedupe:
+            fused = _dedupe_by_qnorm(con, fused, by, diagnostics)
+        fused = _apply_preference(fused, by, prefer_qtype, prefer_difficulty)
+        return [by[qid] for qid, _s in fused[:limit]]
 
     if not has_vec_table(con):
         if diagnostics is not None:
@@ -331,6 +476,19 @@ def hybrid_search(con, query: str, limit: int = 10, topic: str | None = None,
         return kw_fallback()
     if diagnostics is not None:
         diagnostics["vector"] = "ok"
+    # P0-3：弃答判定用**向量通道**的最近距离（融合前、实体聚焦前），
+    # 不能用融合后的 top-N——RRF 会把最相近的向量行挤到 kw 行后面，误判成"没有相近题"。
+    best_distance = min((r.get("distance") for r in vs if r.get("distance") is not None),
+                        default=None)
+    if diagnostics is not None:
+        diagnostics["best_distance"] = (round(best_distance, 4)
+                                        if best_distance is not None else None)
+    if (relevance_floor is not None and best_distance is not None
+            and best_distance > relevance_floor):
+        if diagnostics is not None:
+            diagnostics["insufficient"] = True
+            diagnostics["relevance_floor"] = relevance_floor
+        return []
     terms = latin_terms(query)
     route = entity_route_terms(query)
     if route:
@@ -343,11 +501,14 @@ def hybrid_search(con, query: str, limit: int = 10, topic: str | None = None,
                 diagnostics["entity_focus"] = route[0]
     by_qid = {r["qid"]: r for r in kw + vs}
     fused = entity_tiebreak(rrf_fuse([r["qid"] for r in kw], [r["qid"] for r in vs]),
-                            by_qid, terms)[:limit]
+                            by_qid, terms)
     if diagnostics is not None and terms:
         diagnostics["entity_terms"] = terms
+    if dedupe:
+        fused = _dedupe_by_qnorm(con, fused, by_qid, diagnostics)
+    fused = _apply_preference(fused, by_qid, prefer_qtype, prefer_difficulty)
     out = []
-    for qid, score in fused:
+    for qid, score in fused[:limit]:
         out.append({**by_qid[qid], "rrf": round(score, 5)})
     return out
 
@@ -356,11 +517,16 @@ def rag_contexts(con, query: str, limit: int = 6, topic: str | None = None,
                  qtype: str | None = None, difficulty: int | None = None,
                  position: str | None = None, quality: str | None = None,
                  tags=None, a_max: int = 800,
-                 max_context_chars: int = 6000) -> dict:
+                 max_context_chars: int = 6000,
+                 relevance_floor: float | None = RELEVANCE_FLOOR,
+                 prefer_qtype: str | None = None,
+                 prefer_difficulty: int | None = None) -> dict:
     """P3-③：RAG 管线结构化输出——直接可作为 LLM prompt 的 context 组装体。
 
     D-35：先按 q_norm_hash/规范化题干做精确去重，再按 canonical_id 做同簇软去重；
     代表条目聚合来源。D-36：按检索排序分配全局字符预算，不平均截断所有答案。
+    P0-3：向量通道最近距离高于 `relevance_floor` 时返回 `insufficient: true`、
+    `contexts: []`，由生成层转"资料不足"，不再把域外问题硬凑成 10 条资料。
     """
     if max_context_chars < 0:
         raise ValueError("max_context_chars 不能为负")
@@ -368,7 +534,9 @@ def rag_contexts(con, query: str, limit: int = 6, topic: str | None = None,
     # 去重会减少条数，先多取一些候选，保持去重后的排序不变。
     pool = max(limit, min(limit * 4, 24))
     rows = hybrid_search(con, query, pool, topic, qtype, difficulty, position, quality, tags,
-                        diagnostics=diag)
+                        diagnostics=diag, relevance_floor=relevance_floor,
+                        prefer_qtype=prefer_qtype, prefer_difficulty=prefer_difficulty,
+                        dedupe=False)   # 下面自己做精确去重 + 同簇软去重，别在这里先做一遍
     rows = [dict(r) for r in rows]
     qnorms = _qnorm_hashes(con, [r["qid"] for r in rows])
     for r in rows:
@@ -377,7 +545,9 @@ def rag_contexts(con, query: str, limit: int = 6, topic: str | None = None,
     rows = _dedupe_clusters(con, rows)
     contexts = [_context_of(r, a_max) for r in rows][:limit]
     contexts, chars = _apply_context_budget(contexts, max_context_chars)
-    return {"query": query, "diagnostics": diag, "context_chars": chars,
+    return {"query": query, "diagnostics": diag,
+            "insufficient": bool(diag.get("insufficient")),
+            "context_chars": chars,
             "max_context_chars": max_context_chars, "contexts": contexts}
 
 
@@ -544,44 +714,68 @@ def main(argv=None) -> int:
     ap.add_argument("query", nargs="+")
     ap.add_argument("--mode", choices=["kw", "vec", "hybrid"], default="hybrid")
     ap.add_argument("--topic", default=None)
-    ap.add_argument("--qtype", default=None)
-    ap.add_argument("--difficulty", type=int, default=None, help="1-5 难度等值过滤")
+    ap.add_argument("--qtype", default=None,
+                    help="题型硬过滤（标注准确率约 0.75，会漏掉正确题；优先用 --prefer-qtype）")
+    ap.add_argument("--difficulty", type=int, default=None,
+                    help="1-5 难度等值硬过滤（标注准确率约 0.75；优先用 --prefer-difficulty）")
+    ap.add_argument("--prefer-qtype", default=None,
+                    help="题型偏好：命中的行提权，不剔除其它题（hybrid/kw 生效）")
+    ap.add_argument("--prefer-difficulty", type=int, default=None,
+                    help="难度偏好：命中的行提权，不剔除其它题（hybrid/kw 生效）")
     ap.add_argument("--position", default=None, help="岗位（position JSON 数组任一命中）")
-    ap.add_argument("--quality", default=None, help="质量标记（quality JSON 数组任一命中）")
+    ap.add_argument("--quality", default=None,
+                    help="质量标记（quality JSON 数组任一命中）；字段未回填时会直接报错")
     ap.add_argument("--tag", action="append", default=None,
                     help="标签，可重复；多个 tag 为 AND（题必须同时带这些标签）")
     ap.add_argument("--limit", type=int, default=10)
     ap.add_argument("--format", choices=["json", "rag"], default="json",
                     help="rag=面向 LLM 管线的 contexts 结构（hybrid）")
+    ap.add_argument("--relevance-floor", type=float, default=RELEVANCE_FLOOR,
+                    help=f"向量最近距离高于此值即弃答（默认 {RELEVANCE_FLOOR}，换模型需重标定）")
+    ap.add_argument("--no-relevance-floor", action="store_true",
+                    help="关闭弃答（域外问题也会返回结果）")
     ap.add_argument("--db", default=str(OUT_DB))
     args = ap.parse_args(argv)
     query = " ".join(args.query)
     con = _con(Path(args.db))
     extra = dict(difficulty=args.difficulty, position=args.position,
                  quality=args.quality, tags=args.tag)
-    if args.format == "rag":
-        out = rag_contexts(con, query, args.limit, args.topic, args.qtype, **extra)
-        con.close()
-        print(json.dumps(out, ensure_ascii=False, indent=1))
-        return 0
-    diag: dict = {}
-    if args.mode == "kw":
-        rows = keyword_search(con, query, args.limit, args.topic, args.qtype, **extra)
-    elif args.mode == "vec":
-        if not has_vec_table(con):
-            print(json.dumps({"err": "vec_questions 不存在，先跑 python -m mianjing_kb.embed_questions"},
-                             ensure_ascii=False))
-            return 2
-        try:
-            rows = vector_search(con, query, args.limit, args.topic, args.qtype, **extra)
-        except VectorUnavailable as ex:
+    prefer = dict(prefer_qtype=args.prefer_qtype, prefer_difficulty=args.prefer_difficulty)
+    floor = None if args.no_relevance_floor else args.relevance_floor
+    try:
+        if args.format == "rag":
+            out = rag_contexts(con, query, args.limit, args.topic, args.qtype,
+                               relevance_floor=floor, **extra, **prefer)
             con.close()
-            print(json.dumps({"err": str(ex), "hint": "用 --mode kw 或修复向量模型"},
-                             ensure_ascii=False))
-            return 2
-    else:
-        rows = hybrid_search(con, query, args.limit, args.topic, args.qtype,
-                             diagnostics=diag, **extra)
+            print(json.dumps(out, ensure_ascii=False, indent=1))
+            return 0
+        diag: dict = {}
+        if args.mode == "kw":
+            rows = keyword_search(con, query, args.limit, args.topic, args.qtype, **extra)
+            if args.prefer_qtype is not None or args.prefer_difficulty is not None:
+                by = {r["qid"]: r for r in rows}
+                rows = [by[qid] for qid, _s in _apply_preference(
+                    [(r["qid"], 0.0) for r in rows], by,
+                    args.prefer_qtype, args.prefer_difficulty)]
+        elif args.mode == "vec":
+            if not has_vec_table(con):
+                print(json.dumps({"err": "vec_questions 不存在，先跑 python -m mianjing_kb.embed_questions"},
+                                 ensure_ascii=False))
+                return 2
+            try:
+                rows = vector_search(con, query, args.limit, args.topic, args.qtype, **extra)
+            except VectorUnavailable as ex:
+                con.close()
+                print(json.dumps({"err": str(ex), "hint": "用 --mode kw 或修复向量模型"},
+                                 ensure_ascii=False))
+                return 2
+        else:
+            rows = hybrid_search(con, query, args.limit, args.topic, args.qtype,
+                                 diagnostics=diag, relevance_floor=floor, **extra, **prefer)
+    except FilterUnavailable as ex:
+        con.close()
+        print(json.dumps({"err": str(ex)}, ensure_ascii=False))
+        return 2
     con.close()
     for r in rows:
         r["q_text"] = r["q_text"][:80]

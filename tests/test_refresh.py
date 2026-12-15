@@ -55,8 +55,10 @@ def mini_env(tmp_path, monkeypatch):
                          "topic TEXT, category TEXT);")
     online.execute("INSERT INTO doc_contents (md_rel, doc_hash, mirror_hash, content) VALUES (?,?,?,?)",
                    ("题库/综合/甲.md", H1, "m" * 16, "# 甲"))
-    online.execute("INSERT INTO questions (qid, doc_hash, seq, q_text, q_norm_hash, topic, category) "
-                   "VALUES (1, ?, 1, '什么是 JVM？', 'x', 'JVM', '题库')", (H1,))
+    # G10（2026-12-15）：题行必须带 a_text/qtype，否则空答案率 100% 会把硬门打 FAIL
+    online.execute("INSERT INTO questions (qid, doc_hash, seq, q_text, a_text, qtype, "
+                   "q_norm_hash, topic, category) "
+                   "VALUES (1, ?, 1, '什么是 JVM？', 'JVM 内存区域。', '八股', 'x', 'JVM', '题库')", (H1,))
     online.commit()
     online.close()
 

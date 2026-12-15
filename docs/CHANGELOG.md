@@ -6,6 +6,29 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（外部评审复核 + 全部 P0/P1 落地，见 `docs/69`）
+
+- **门禁**：新增 **G10 答案可用性**（空答案率按 `qtype` 分层，全局 ≤8%），进 `verify_ledger.ENFORCED_GATES`
+  与 `refresh.REQUIRED_GATES`（强制硬门由 6 道变 7 道）；G1 detail 增 `three_db_reconcile` 三库对账；
+  G9 改按影子库是否有 `vec_questions` 选 hybrid/kw、失效期望项一律 WARN，`GOLDEN_MIN_RECALL` 0.10 → 0.40。
+- **检索**：`search` 新增 n-gram OR 第三级降级、相关性下限弃答（`RELEVANCE_FLOOR=0.85`）、
+  融合后按归一题干去重、`quality` 覆盖率守卫（`QUALITY_MIN_COVERAGE=0.01`）、qtype/difficulty 偏好加权
+  （`PREFERENCE_BONUS=0.004`）；CLI 增 `--relevance-floor` / `--no-relevance-floor` / `--prefer-qtype` / `--prefer-difficulty`。
+- **口径**：`eval_retrieval` 的 topic 只在显式 `filter_topic` 时下推硬过滤，新增期望项存活校验与
+  `--strict-expectations`；金标 6 条 `filtered` 查询补 `filter_topic`、3 条 GET/POST 期望项重新锚定。
+- **文本归一**：新增 `kb/textnorm.py`，`build_db` 写库前与 `search` 查询侧对**康熙部首 / CJK 兼容汉字**同口径归一
+  （生产库 2,207 题 = 11.21% 受影响）；`embed_questions.question_set_hash` 扩到含 `q_text`，防止题面变化后 refresh 静默拷旧向量。
+- **切题器**：`chunk()` 抽出 5 个纯函数（行分类 / 水印 / F1-1 去重 / D1 题干回接 / 答案切分组装），
+  **788 → 579 行、236 → 156 分支，判据一行未改**；全量差分（生产库 1,314 篇 / 39,538 块）逐篇比对**差异 0**，
+  `chunk_regress --fixtures` 仍 PASS（题 24 = 基线 24）。
+- **测试**：新增 `eval/retrieval_fixture/` + `tests/test_retrieval_fixture.py`（检索回归夹具，kw `--min-recall 0.93`）；
+  `test_golden_gate` / `test_refresh` / `test_search` / `test_verify_ledger` 随口径更新。
+- 验证：`ruff` 全绿、`pytest --ignore=tests/integration` **1,788 passed / 6 xfailed / 0 failed**、
+  `privacy_scan` 0 命中、`doc_audit` 73 份通过、`chunk_regress --fixtures --check` PASS。
+- **本轮未跑 `refresh`**：生产检索库仍是旧行为，修复在下次 refresh 生效；下次 refresh 因 `question_set_hash`
+  含 `q_text` 必然 reembed（约 19,689 题）。
+- 文档：新增 `docs/69`，`docs/29` 增 §0.3 三库对账恒等式，`docs/32` §2 门禁表与 G9 阈值同步，`docs/15` 增 G10 行。
+
 ## 2026-12-15（复核：T44 收口、R10 随 T90 收口、排期表按现状重写）
 
 - T44（外部审计 84 条）：`docs/67 §三` 原写"44 条已处置、其余 ~40 条未验证"已过时。核对方式——

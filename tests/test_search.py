@@ -437,8 +437,184 @@ def test_keyword_entity_term_route_handles_space_variant(mini_db):
 
 
 def test_keyword_entity_route_does_not_flood_long_queries(entity_db):
-    """长问句不启用词项路由：否则 'Spring' 这类泛实体会用 30 条噪声行淹掉向量结果。"""
-    assert keyword_search(entity_db, "什么是 Spring 框架，它有哪些主要模块", 10) == []
+    """长问句不启用**词项路由**：否则 'Spring' 这类泛实体会用 30 条噪声行淹掉向量结果。
+
+    P0-2（2026-12-15）之后长问句仍不走路线路由，但末尾多了一层"拉丁词项 + 中文 3-gram"
+    的 OR 降级——它按 bm25 排序，只在前面几级全空时兜底，不会退化成泛实体行洪泛。
+    """
+    q = "什么是 Spring 框架，它有哪些主要模块"
+    assert S.entity_route_terms(q) == []                       # 路由仍然关闭
+    assert keyword_search(entity_db, q, 10, allow_ngram_fallback=False) == []
+    hits = keyword_search(entity_db, q, 10)                   # 降级层按 bm25 给出候选
+    assert [h["qid"] for h in hits] == [2]                    # 命中"什么是"那一行，不是噪声洪泛
+
+
+def test_ngram_terms_and_or_query():
+    """P0-2：OR 词项 = 拉丁实体词 + 中文 3-gram；单个词项不触发降级。"""
+    assert S.ngram_terms("HashMap 的工作原理是什么") == [
+        "HashMap", "的工作", "工作原", "作原理", "原理是", "理是什", "是什么"]
+    assert S.ngram_terms("MySQL 中有哪几种锁") == [
+        "MySQL", "中有哪", "有哪几", "哪几种", "几种锁"]
+    assert S.ngram_terms("并发") == []                        # 2 字跑不出 3-gram
+    assert S._or_fts_query(["a", "b"]) == '"a" OR "b"'
+    assert S._or_fts_query(['say "hi"']) == '"say ""hi"""'
+
+
+def test_ngram_fallback_rescues_natural_language_query(entity_db):
+    """P0-2 核心：整句短语/实体路由/LIKE 全空的自然语言问句，降级层必须给出候选。
+
+    OR 组合按 bm25 排序，泛 gram（如"是什么"）命中的行也会进候选——这里只断言目标题在候选里，
+    排序质量由金标基线（kw Recall@5 0.1667→0.5）把关。
+    """
+    q = "ThreadLocal 的工作原理是什么"
+    assert keyword_search(entity_db, q, 10, allow_ngram_fallback=False) == []
+    hits = keyword_search(entity_db, q, 10)
+    assert 2 in [h["qid"] for h in hits]
+
+
+def test_query_is_radical_normalized(entity_db):
+    """索引侧归一后，查询侧也必须归一：康熙部首"⼀"要能匹配规范汉字"一"。"""
+    con = entity_db
+    con.execute("INSERT INTO questions(qid, doc_hash, q_text, a_text, qtype, topic, q_key) "
+                "VALUES (3, 'h1', '说⼀下 GET 和 POST 的区别？', '幂等性。', '八股', '计算机网络', 'h1:q3')")
+    con.execute("INSERT INTO questions_fts(rowid, q_text, a_text) VALUES (3, '说一下 GET 和 POST 的区别？', '幂等性。')")
+    con.commit()
+    assert [h["qid"] for h in keyword_search(con, "说⼀下 GET 和 POST 的区别", 5)] == [3]
+
+
+# ---------- P0-3 相关性下限 / 弃答 ----------
+
+def _fake_vec(distance: float):
+    def _search(con, query, limit=10, *a, **k):
+        return [{"qid": 2, "q_key": "h1:q2", "doc_hash": "h1", "q_text": "什么是 ThreadLocal?",
+                 "a_text": "线程本地变量。", "topic": "并发编程", "distance": distance}]
+    return _search
+
+
+def test_hybrid_relevance_floor_rejects_out_of_domain(mini_db, monkeypatch):
+    """域外问题：向量最近距离高于下限 → 空结果 + diagnostics.insufficient。"""
+    mini_db.execute("CREATE TABLE vec_questions(x)")       # 让 has_vec_table 为真
+    monkeypatch.setattr(S, "vector_search", _fake_vec(0.95))
+    diag = {}
+    assert hybrid_search(mini_db, "海水稻在火星上的种植方案", 5, diagnostics=diag) == []
+    assert diag["insufficient"] is True and diag["best_distance"] == 0.95
+
+
+def test_hybrid_relevance_floor_keeps_in_domain(mini_db, monkeypatch):
+    mini_db.execute("CREATE TABLE vec_questions(x)")
+    monkeypatch.setattr(S, "vector_search", _fake_vec(0.31))
+    diag = {}
+    hits = hybrid_search(mini_db, "ThreadLocal 是什么", 5, diagnostics=diag)
+    assert [h["qid"] for h in hits] == [2]
+    assert "insufficient" not in diag
+
+
+def test_hybrid_relevance_floor_can_be_disabled(mini_db, monkeypatch):
+    mini_db.execute("CREATE TABLE vec_questions(x)")
+    monkeypatch.setattr(S, "vector_search", _fake_vec(0.95))
+    hits = hybrid_search(mini_db, "域外问题", 5, relevance_floor=None)
+    assert [h["qid"] for h in hits] == [2]
+
+
+def test_rag_contexts_reports_insufficient(mini_db, monkeypatch):
+    mini_db.execute("CREATE TABLE vec_questions(x)")
+    monkeypatch.setattr(S, "vector_search", _fake_vec(0.99))
+    out = rag_contexts(mini_db, "如何训练一只猫做微积分", 3)
+    assert out["insufficient"] is True and out["contexts"] == []
+
+
+def test_quality_filter_refuses_when_field_unpopulated():
+    """P1-2：quality 覆盖率过低时必须显式报错，不能静默返回空结果。"""
+    con = _dup_db()                                   # 3 行，quality 列全空
+    with pytest.raises(S.FilterUnavailable, match="quality"):
+        keyword_search(con, "ThreadLocal", 5, quality="重复")
+    # 不带 quality 过滤时照常可用
+    assert keyword_search(con, "ThreadLocal", 5)
+
+
+def test_quality_filter_works_when_populated(mini_db):
+    """字段有数据时过滤照常生效（mini_db 里 1/4 行带 quality）。"""
+    hits = keyword_search(mini_db, "主从", 10, quality="重复")
+    assert [h["qid"] for h in hits] == [2]
+
+
+# ---------- P1-4 qtype/difficulty 偏好加权 ----------
+
+def test_preference_boosts_without_filtering(monkeypatch):
+    """偏好是提权不是过滤：未命中的题仍在结果里，只是排在后面。"""
+    con = _dup_db()
+    con.execute("UPDATE questions SET qtype='算法' WHERE qid=3")
+    con.commit()
+    monkeypatch.setattr(S, "vector_search", lambda c, q, limit=10, *a, **k: [
+        {"qid": 1, "q_key": "d1:same", "q_text": "什么是 ThreadLocal?", "a_text": "副本一。",
+         "topic": "并发编程", "qtype": "八股", "difficulty": 3, "distance": 0.2},
+        {"qid": 3, "q_key": "d3:other", "q_text": "volatile 的用途", "a_text": "可见性。",
+         "topic": "并发编程", "qtype": "算法", "difficulty": 4, "distance": 0.4}])
+    plain = hybrid_search(con, "线程本地变量", 5)
+    assert [h["qid"] for h in plain] == [1, 3]
+    boosted = hybrid_search(con, "线程本地变量", 5, prefer_qtype="算法")
+    assert [h["qid"] for h in boosted] == [3, 1]          # 提权后换位
+    assert boosted[0]["rrf"] > plain[1]["rrf"]            # 奖励分确实加上了
+    assert len(boosted) == len(plain)                     # 没有题被剔除
+
+
+# ---------- P1-3 融合后按归一题干去重 ----------
+
+def _dup_db():
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.executescript("""
+        CREATE TABLE documents(doc_hash TEXT PRIMARY KEY, file_name TEXT);
+        CREATE TABLE doc_contents(doc_id INTEGER PRIMARY KEY, md_rel TEXT, doc_hash TEXT,
+                                  mirror_hash TEXT, content TEXT);
+        CREATE TABLE question_tags(qid INTEGER, tag TEXT, tag_norm TEXT, PRIMARY KEY(qid, tag_norm));
+        CREATE TABLE questions(qid INTEGER PRIMARY KEY, doc_hash TEXT, q_text TEXT,
+            a_text TEXT, qtype TEXT, topic TEXT, category TEXT, difficulty INTEGER,
+            tags_json TEXT, position TEXT, quality TEXT, q_norm_hash TEXT, q_key TEXT);
+        CREATE VIRTUAL TABLE questions_fts USING fts5(q_text, a_text, tokenize='trigram');
+        CREATE TABLE vec_questions(x);
+    """)
+    con.executemany(
+        "INSERT INTO questions(qid, doc_hash, q_text, a_text, qtype, topic, q_norm_hash, q_key) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        [(1, "d1", "什么是 ThreadLocal?", "副本一。", "八股", "并发编程", "same", "d1:same"),
+         (2, "d2", "什么是 ThreadLocal?", "副本二。", "八股", "并发编程", "same", "d2:same"),
+         (3, "d3", "volatile 的用途", "可见性。", "八股", "并发编程", "other", "d3:other")])
+    con.executemany("INSERT INTO questions_fts(rowid, q_text, a_text) VALUES(?,?,?)",
+                    [(1, "什么是 ThreadLocal?", "副本一。"), (2, "什么是 ThreadLocal?", "副本二。"),
+                     (3, "volatile 的用途", "可见性。")])
+    con.commit()
+    return con
+
+
+def test_hybrid_dedupes_same_normalized_question(monkeypatch):
+    """同一归一题干的两个副本在融合后只留一条，并聚合来源。"""
+    con = _dup_db()
+
+    def _vs(c, query, limit=10, *a, **k):
+        return [{"qid": 1, "q_key": "d1:same", "q_text": "什么是 ThreadLocal?", "a_text": "副本一。",
+                 "topic": "并发编程", "distance": 0.2},
+                {"qid": 2, "q_key": "d2:same", "q_text": "什么是 ThreadLocal?", "a_text": "副本二。",
+                 "topic": "并发编程", "distance": 0.25},
+                {"qid": 3, "q_key": "d3:other", "q_text": "volatile 的用途", "a_text": "可见性。",
+                 "topic": "并发编程", "distance": 0.4}]
+    monkeypatch.setattr(S, "vector_search", _vs)
+    diag = {}
+    # 查询用中文：含单个拉丁实体词会触发 F1 实体聚焦，把不含该实体的候选剔掉
+    hits = hybrid_search(con, "线程本地变量", 5, diagnostics=diag)
+    assert [h["qid"] for h in hits] == [1, 3]
+    assert hits[0]["_duplicates"] == 2
+    assert diag["deduped"] == 2
+
+
+def test_hybrid_dedupe_can_be_disabled(monkeypatch):
+    con = _dup_db()
+    monkeypatch.setattr(S, "vector_search", lambda c, q, limit=10, *a, **k: [
+        {"qid": 1, "q_key": "d1:same", "q_text": "什么是 ThreadLocal?", "a_text": "副本一。",
+         "topic": "并发编程", "distance": 0.2},
+        {"qid": 2, "q_key": "d2:same", "q_text": "什么是 ThreadLocal?", "a_text": "副本二。",
+         "topic": "并发编程", "distance": 0.25}])
+    assert len(hybrid_search(con, "线程本地变量", 5, dedupe=False)) == 2
 
 
 def test_entity_tiebreak_only_breaks_ties():

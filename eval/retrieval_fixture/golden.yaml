@@ -1,0 +1,86 @@
+# 检索回归夹具的查询集（P1-7，2026-12-15）。
+#
+# 每条查询对应 questions.yaml 里唯一一道题；`expect_q_keys` 用 `<doc_hash>:<q_norm_hash>`，
+# doc_hash 固定为 `fixture`。查询形态覆盖四条检索路径：
+#   exact       整句短语直接命中 FTS
+#   short       短查询，走 LIKE 兜底
+#   entity      单实体短问，走 F1 实体路由
+#   paraphrase  改写问法，只能靠 n-gram OR 降级召回
+#   radical     查询用规范汉字、库里是康熙部首（索引侧与查询侧都要归一）
+version: 1
+queries:
+  - query: "HashMap 的工作原理是什么"
+    category: exact
+    topic: "Java基础"
+    reviewed: false
+    expect_q_keys: ["fixture:f13"]
+  - query: "MySQL 中有哪几种锁"
+    category: exact
+    topic: "数据库"
+    reviewed: false
+    expect_q_keys: ["fixture:f02"]
+  - query: "HTTP 常见状态码有哪些"
+    category: exact
+    topic: "计算机网络"
+    reviewed: false
+    expect_q_keys: ["fixture:f04"]
+  - query: "Redis 的持久化方式有哪几种"
+    category: exact
+    topic: "缓存与中间件"
+    reviewed: false
+    expect_q_keys: ["fixture:f06"]
+  - query: "CAP 理论"
+    category: short
+    topic: "分布式"
+    reviewed: false
+    expect_q_keys: ["fixture:f12"]
+  - query: "进程和线程的区别"
+    category: short
+    topic: "操作系统"
+    reviewed: false
+    expect_q_keys: ["fixture:f10"]
+  - query: "ThreadLocal 是什么"
+    category: entity
+    topic: "并发编程"
+    reviewed: false
+    expect_q_keys: ["fixture:f01"]
+  - query: "volatile 可见性和原子性"
+    category: entity
+    topic: "并发编程"
+    reviewed: false
+    expect_q_keys: ["fixture:f08"]
+  - query: "JVM 内存区域划分"
+    category: paraphrase
+    topic: "JVM"
+    reviewed: false
+    expect_q_keys: ["fixture:f05"]
+  - query: "Spring Bean 生命周期"
+    category: paraphrase
+    topic: "Spring"
+    reviewed: false
+    expect_q_keys: ["fixture:f07"]
+  - query: "InnoDB 隔离级别"
+    category: paraphrase
+    topic: "数据库"
+    reviewed: false
+    expect_q_keys: ["fixture:f03"]
+  - query: "GC 是干什么的，为什么需要垃圾回收"
+    category: paraphrase
+    topic: "JVM"
+    reviewed: false
+    expect_q_keys: ["fixture:f14"]
+  - query: "Kafka 怎么保证消息不丢"
+    category: paraphrase
+    topic: "消息队列"
+    reviewed: false
+    expect_q_keys: ["fixture:f11"]
+  - query: "快排的时间复杂度"
+    category: paraphrase
+    topic: "算法"
+    reviewed: false
+    expect_q_keys: ["fixture:f09"]
+  - query: "说一下 GET 和 POST 的区别"
+    category: radical
+    topic: "计算机网络"
+    reviewed: false
+    expect_q_keys: ["fixture:f15"]

@@ -57,7 +57,7 @@ LEVEL_SOFT = "软"
 # 强制门禁：与 refresh.REQUIRED_GATES 同源（tests/test_verify_ledger.py 断言两者一致）。
 # 只有这 6 道的 FAIL/SKIP 决定 verdict 与退出码；G6/G6b 是硬门但不拦切换（docs/32 §2），
 # staging 空 → SKIP 是文档化的正常态，不能因此把 verdict 打成 FAIL。
-ENFORCED_GATES = ("G1", "G2", "G3", "G4", "G5", "G8")
+ENFORCED_GATES = ("G1", "G2", "G3", "G4", "G5", "G8", "G10")
 BLOCKING_STATES = ("FAIL", "SKIP")
 
 
@@ -291,13 +291,47 @@ def g1_coverage(kb_conn, out_conn, skip: dict[str, str],
                       "has_questions": "Y" if has_q else "N",
                       "suggest": "backfill_convert --convert" if not has_doc else "extract 重跑"})
     state = "PASS" if not fails else "FAIL"
+    # ---- 三库对账（P1-5，2026-12-15）----
+    # 台账（source_documents）/ 工作库（kb.sqlite questions）/ 检索库（面经库.db questions）
+    # 三个数口径不同，长期只能"各说各话"。这里把三个数与差额来源一起打出来：
+    # 差额 = 源文档状态不在 INGESTED 的题（build_db 的入池条件），不是丢数据。
+    n_ledger_docs = len(rows)
+
+    def _count(conn, sql: str) -> int | None:
+        """测试小库/旧库可能缺表，缺表时返回 None 而不是让 G1 崩掉。"""
+        try:
+            return conn.execute(sql).fetchone()[0]
+        except Exception:  # noqa: BLE001 —— 缺表/缺列只影响对账信息，不影响 G1 判定
+            return None
+
+    n_ledger_q = _count(kb_conn, "SELECT COUNT(*) FROM questions")
+    n_out_q = _count(out_conn, "SELECT COUNT(*) FROM questions")
+    n_out_docs = _count(out_conn, "SELECT COUNT(*) FROM documents")
+    try:
+        q_by_status = {(r[0] or "(无源文档)"): r[1] for r in kb_conn.execute(
+            "SELECT sd.status, COUNT(*) FROM questions q "
+            "LEFT JOIN source_documents sd ON sd.doc_hash=q.doc_hash GROUP BY sd.status")}
+    except Exception:  # noqa: BLE001
+        q_by_status = {}
+    n_q_ingested = sum(v for k, v in q_by_status.items() if k in status.INGESTED)
     return _gate("G1", "源-库全覆盖", "硬", state, fails,
-                 {"classified": len(rows), "skipped_by_log": n_skip,
+                 {"classified": n_ledger_docs, "skipped_by_log": n_skip,
                   "exact_rel_mapped": n_exact,
                   "stem_fallback_docs": n_stem_fallback,
                   "stem_borrowed_doc": n_borrowed_doc,
                   "stem_borrowed_pass": n_borrowed_pass,
                   "stem_borrowed_samples": borrowed_samples,
+                  "three_db_reconcile": {
+                      "ledger_pool_docs": n_ledger_docs,
+                      "ledger_questions": n_ledger_q,
+                      "retrieval_questions": n_out_q,
+                      "retrieval_documents": n_out_docs,
+                      "ledger_questions_by_source_status": q_by_status,
+                      "ledger_questions_ingested": n_q_ingested,
+                      "delta_questions": n_ledger_q - n_out_q,
+                      "note": "检索库题数 = 工作库题数 −（源文档状态非 ingested 的题）"
+                              "−（无源文档的孤儿题中，doc_hash 不在 build_db 合格镜像集里的部分）；"
+                              "差额是入池口径，不是丢数据。三个数口径不同，不可直接相减比较。"},
                   "note": "优先精确源→md 映射（backfill/gate_report），找不到才按同名族判定；"
                           "stem_borrowed_* 是同名多源下靠同名族才算已覆盖的文档数——"
                           "先在生产上只读复核这个计数，再决定是否把 G1 改成纯按身份校验"
@@ -1081,6 +1115,57 @@ def g8_single_identity(out_conn) -> dict:
                   "note": "有源回链的产物若还挂 mirror 题行 = 同一原文抽了两遍"}, sql)
 
 
+# ---------------- G10 答案可用性（P1-6，2026-12-15） ----------------
+# 空答案率长期不在任何门禁里：生产库 19,689 题有 1,019 题（5.18%）答案为空，
+# RAG 命中这类题只会把"资料不足"伪装成有资料。阈值按 qtype 分层——
+# HR/项目/场景是开放式题型，语料里本来就没有标准答案，用全局单一阈值会被八股稀释，
+# 分层才拦得住真正的回归。阈值取 2026-12-15 实测值 + 约 40% 头部空间。
+ANSWER_EMPTY_MAX_GLOBAL = 0.08
+ANSWER_EMPTY_MAX_BY_QTYPE = {"八股": 0.03, "场景": 0.15, "HR": 0.35, "算法": 0.10, "项目": 0.30}
+ANSWER_EMPTY_DEFAULT_MAX = 0.20
+ANSWER_QTYPE_MIN_N = 50
+
+
+def g10_answer_availability(out_conn) -> dict:
+    """空答案率门禁：全局与各 qtype 分层都不得超阈值（样本 <50 的 qtype 只受全局约束）。"""
+    sql = ("SELECT qtype, COUNT(*), SUM(a_text IS NULL OR TRIM(a_text)='') FROM questions "
+           "GROUP BY qtype —— 全局与分层空答案率均不得超阈值")
+    try:
+        total, empty = out_conn.execute(
+            "SELECT COUNT(*), SUM(CASE WHEN a_text IS NULL OR TRIM(a_text)='' THEN 1 ELSE 0 END) "
+            "FROM questions").fetchone()
+    except Exception as ex:  # noqa: BLE001 —— 表/列缺失按 SKIP，不伪造 PASS
+        return _gate("G10", "答案可用性", "硬", "SKIP", [],
+                     {"why": f"questions 表不可用：{ex}"}, sql)
+    if not total:
+        return _gate("G10", "答案可用性", "硬", "SKIP", [], {"why": "questions 为空"}, sql)
+    rate = (empty or 0) / total
+    fails: list[dict] = []
+    if rate > ANSWER_EMPTY_MAX_GLOBAL:
+        fails.append({"scope": "全局", "questions": total, "empty": empty or 0,
+                      "rate": round(rate, 4), "max": ANSWER_EMPTY_MAX_GLOBAL,
+                      "suggest": "空答案补答（docs/49）或修正切题"})
+    by_qtype: dict[str, dict] = {}
+    for qt, n, e in out_conn.execute(
+            "SELECT COALESCE(NULLIF(qtype,''),'(空)'), COUNT(*), "
+            "SUM(CASE WHEN a_text IS NULL OR TRIM(a_text)='' THEN 1 ELSE 0 END) "
+            "FROM questions GROUP BY 1 ORDER BY 2 DESC"):
+        r = (e or 0) / n
+        cap = ANSWER_EMPTY_MAX_BY_QTYPE.get(qt, ANSWER_EMPTY_DEFAULT_MAX)
+        judged = n >= ANSWER_QTYPE_MIN_N
+        by_qtype[qt] = {"questions": n, "empty": e or 0, "rate": round(r, 4),
+                        "max": cap, "judged": judged}
+        if judged and r > cap:
+            fails.append({"scope": f"qtype={qt}", "questions": n, "empty": e or 0,
+                          "rate": round(r, 4), "max": cap,
+                          "suggest": "该题型空答案补答或重切"})
+    return _gate("G10", "答案可用性", "硬", "FAIL" if fails else "PASS", fails,
+                 {"global_rate": round(rate, 4), "global_max": ANSWER_EMPTY_MAX_GLOBAL,
+                  "by_qtype": by_qtype, "min_n_per_qtype": ANSWER_QTYPE_MIN_N,
+                  "note": "空答案率按 qtype 分层判定：HR/项目/场景这类开放式题型天然没有标准答案，"
+                          "全局单一阈值会被八股稀释，分层才拦得住回归"}, sql)
+
+
 # ---------------- G7 文档一致性（软） ----------------
 def g7_docs(repo_root: Path, actual_tests: int) -> dict:
     """文档一致性（软）：以 `doc_audit.check_repo()` 为单一来源 + README 锚点判据。
@@ -1300,6 +1385,7 @@ def main(argv=None) -> int:
             g6_label(kb_conn),
             g6b_golden(kb_conn),
             g8_single_identity(out_conn),
+            g10_answer_availability(out_conn),
         ]
         if args.docs:
             repo_root = Path(__file__).resolve().parents[1]

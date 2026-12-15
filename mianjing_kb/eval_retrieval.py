@@ -6,6 +6,15 @@ Golden Query 口径：
 - 指标：Recall@5、MRR@10、nDCG@10、无答案误命中率、分主题召回率；
 - 检索策略/模型升级时跑全量 Golden Query，结果写入报告供 refresh 门禁人工复核。
 
+2026-12-15 口径修正（评审 P0-1）：
+- `topic` 只作标注（分主题统计），**不再**自动下推成硬过滤；要测"带筛选"必须显式写
+  `filter_topic`。原因：金标 topic 与库内题级 topic 不同源（标注准确率 topic 0.83、
+  qtype/difficulty 0.75），恒等值过滤把正确题直接滤掉——同一份金标
+  hybrid Recall@5 带过滤 0.2955 / 不过滤 0.4773。
+- 期望项按 `q_norm_hash` 校验是否仍在库内：归一器换版或定向重切会让旧 hash 失效，
+  失效项从分母里剔除并计入 `stale_expectations`（`--strict-expectations` 下 exit 2），
+  否则指标会在无人察觉的情况下被"死期望"压低。
+
 用法：
     python -m mianjing_kb.eval_retrieval --queries eval/demo_queries.yaml --db <面经库.db> --k 5
     python -m mianjing_kb.eval_retrieval --golden eval/golden_queries.yaml --db <面经库.db> --mode kw
@@ -42,11 +51,16 @@ def hit(row: dict, expects: list[str]) -> bool:
 
 
 def _search_kwargs(item: dict, k: int) -> dict:
+    """检索参数。
+
+    P0-1（2026-12-15）：`topic` 不再自动当硬过滤下推，只有显式的 `filter_topic` 才会。
+    `topic` 保留为标注字段，供 `per_topic_recall_at_5` 分组统计。
+    """
     return {
         "limit": k,
-        "topic": item.get("topic"),
-        "qtype": item.get("qtype"),
-        "difficulty": item.get("difficulty"),
+        "topic": item.get("filter_topic"),
+        "qtype": item.get("filter_qtype", item.get("qtype")),
+        "difficulty": item.get("filter_difficulty", item.get("difficulty")),
         "position": item.get("position"),
         "quality": item.get("quality"),
         "tags": item.get("tags"),
@@ -91,6 +105,24 @@ def _qid(key: str) -> str:
     return str(key or "").split(":")[-1]
 
 
+def _expected_keys(queries: list[dict]) -> list[str]:
+    """全部金标期望项的 q_norm_hash（去重、排序）。"""
+    return sorted({_qid(x) for it in queries for x in (it.get("expect_q_keys") or []) if x})
+
+
+def _live_qnorm(con, keys: list[str]) -> set[str] | None:
+    """库里仍存在的 q_norm_hash 集合；库没有该列（测试小库/旧库）时返回 None＝无法判定。"""
+    if not keys:
+        return set()
+    try:
+        rows = con.execute(
+            "SELECT DISTINCT q_norm_hash FROM questions WHERE q_norm_hash IN (%s)"
+            % ",".join("?" for _ in keys), keys).fetchall()
+    except Exception:  # noqa: BLE001 —— 旧库/测试小库没有 q_norm_hash 列
+        return None
+    return {str(r[0]) for r in rows if r[0]}
+
+
 def _relevance(item: dict) -> dict[str, float]:
     """分级相关表：grade 必须是 0..3 的数值（schema 口径）；重复键拒绝。
 
@@ -122,7 +154,7 @@ def _ndcg(ranked: list[str], rel: dict[str, float], k: int) -> float:
     return _dcg(gains) / denom if denom else 0.0
 
 
-def _one_query(con, item: dict, k: int, mode: str) -> dict:
+def _one_query(con, item: dict, k: int, mode: str, live: set[str] | None = None) -> dict:
     q = item["query"]
     fn = {"kw": S.keyword_search, "vec": S.vector_search, "hybrid": S.hybrid_search}[mode]
     rows = fn(con, q, **_search_kwargs(item, k))
@@ -132,6 +164,9 @@ def _one_query(con, item: dict, k: int, mode: str) -> dict:
     ids = list(dict.fromkeys(_qid(key) for key in keys))
     rel = _relevance(item)
     expected = [_qid(x) for x in (item.get("expect_q_keys") or []) if x]
+    # 这条查询"本来有没有期望项"——决定它是 no_answer 题还是可记分题。
+    # 必须先于失效剔除判定：期望项全失效的题不是"域外题"，不能算进误命中率。
+    declared = bool(expected or item.get("relevance"))
     if not rel and expected:
         rel = {key: 1.0 for key in expected}
     elif rel and expected:
@@ -140,6 +175,11 @@ def _one_query(con, item: dict, k: int, mode: str) -> dict:
         bad = [k for k in expected if rel.get(k, 0) <= 0]
         if bad:
             raise ValueError(f"expect_q_keys 与 relevance 矛盾（grade 0/缺席）: {bad}")
+    # P0-1：期望项已不在库内（归一器换版 / 定向重切）→ 从分母剔除并单独记账。
+    # 不剔除的话这些题永远 0 分，指标会被"死期望"静默压低。
+    stale = sorted({x for x in expected if live is not None and x not in live})
+    if stale:
+        rel = {key: g for key, g in rel.items() if key not in stale}
     # recall 只认正分级（grade>0）；grade 0 的键不给召回记分
     relevant = {k for k, g in rel.items() if g > 0}
     top5 = set(ids[:5])
@@ -156,7 +196,8 @@ def _one_query(con, item: dict, k: int, mode: str) -> dict:
         "reviewed": item.get("reviewed") is True,
         "expected": sorted(relevant), "top_q_keys": keys[:10],
         "recall_at_5": recall5, "mrr_at_10": mrr10, "ndcg_at_10": ndcg10,
-        "no_answer_false_positive": (bool(rows) if not relevant else None),
+        "no_answer_false_positive": (bool(rows) if not relevant and not declared else None),
+        "stale_expectations": stale,
         "top_question": (rows[0].get("q_text") if rows else None),
     }
 
@@ -164,7 +205,8 @@ def _one_query(con, item: dict, k: int, mode: str) -> dict:
 def evaluate_golden(db: Path, queries: list[dict], k: int = 10, mode: str = "kw") -> dict:
     con = S._con(db)
     try:
-        details = [_one_query(con, item, k, mode) for item in queries]
+        live = _live_qnorm(con, _expected_keys(queries))
+        details = [_one_query(con, item, k, mode, live=live) for item in queries]
     finally:
         con.close()
     answered = [d for d in details if d["recall_at_5"] is not None]
@@ -177,6 +219,12 @@ def evaluate_golden(db: Path, queries: list[dict], k: int = 10, mode: str = "kw"
     for d in answered:
         topics.setdefault(d.get("topic") or "未分类", []).append(d["recall_at_5"])
     per_topic = {t: {"queries": len(v), "recall_at_5": mean(v)} for t, v in topics.items()}
+    stale = [{"query": d["query"], "q_norm_hash": h}
+             for d in details for h in d.get("stale_expectations") or []]
+    # 期望项全失效 → 该条不可记分（分母剔除），单列出来避免"少了几条"无人察觉
+    unscoreable = [d["query"] for d in details
+                   if d.get("stale_expectations") and d["recall_at_5"] is None
+                   and d["no_answer_false_positive"] is None]
     return {
         "queries": len(queries), "k": k, "mode": mode,
         "recall_at_5": mean(recalls), "mrr_at_10": mean(mrr), "ndcg_at_10": mean(ndcg),
@@ -184,6 +232,10 @@ def evaluate_golden(db: Path, queries: list[dict], k: int = 10, mode: str = "kw"
             [1.0 if d["no_answer_false_positive"] else 0.0 for d in no_answer]),
         "per_topic_recall_at_5": per_topic,
         "reviewed_count": sum(1 for d in details if d.get("reviewed") is True),
+        "scored_queries": len(answered),
+        "expectations_checked": live is not None,
+        "stale_expectations": stale,
+        "unscoreable_queries": unscoreable,
         "details": details,
     }
 
@@ -207,6 +259,8 @@ def main(argv=None) -> int:
     ap.add_argument("--k", type=int, default=5)
     ap.add_argument("--mode", choices=["kw", "hybrid", "vec"], default="kw")
     ap.add_argument("--min-recall", type=float, default=0.0, help="低于此值 exit 1")
+    ap.add_argument("--strict-expectations", action="store_true",
+                    help="金标期望项已不在库内（stale_expectations 非空）时 exit 2")
     ap.add_argument("--report", default=None, help="Golden 报告 JSON 输出路径")
     args = ap.parse_args(argv)
 
@@ -227,6 +281,16 @@ def main(argv=None) -> int:
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
         print(json.dumps(res, ensure_ascii=False, indent=1))
+        stale = res.get("stale_expectations") or []
+        if stale:
+            # 期望项失效＝指标口径已漂移，不能当"跑通了"。默认只提示，严格模式按无法评估退出。
+            msg = {"warning": f"{len(stale)} 个金标期望项已不在库内（归一器换版或定向重切），"
+                              "已从分母剔除",
+                   "stale_expectations": stale[:20],
+                   "hint": "重新锚定 eval/golden_queries.yaml 的 expect_q_keys/relevance"}
+            print(json.dumps(msg, ensure_ascii=False))
+            if args.strict_expectations:
+                return 2
         score = res["recall_at_5"]
         if score is None:
             # R6-30：全部 golden 题都无可记分相关项（recall 为空）时旧口径 `or 0.0`

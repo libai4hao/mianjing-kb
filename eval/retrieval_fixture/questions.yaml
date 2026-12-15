@@ -1,0 +1,104 @@
+# 检索回归夹具（P1-7，2026-12-15）：15 道合成题，不依赖生产库。
+#
+# 用途：在 CI 里跑 `eval_retrieval --golden ... --mode kw --min-recall <下限>`，
+# 锁住"检索管道没被改坏"。全量 50 条金标留在语料机（依赖 19,689 题的生产库），
+# CI 拿不到生产库，所以用这份小夹具做同口径的回归护栏。
+#
+# 口径说明：
+# - `q_norm_hash` 用可读的固定值（f01…f15），不按真实归一器算——夹具要的是确定性，
+#   不是复刻归一器；eval 的期望项校验按 q_norm_hash 查库，固定值同样有效。
+# - 题目覆盖四条检索路径：整句 FTS 短语、单实体路由、LIKE 兜底、n-gram OR 降级，
+#   外加一条康熙部首题（写库时按 build_db 同款归一，查询用规范汉字）。
+# - 全部是合成题，不含真实面经内容；`reviewed: false`（不是人工审核过的金标）。
+version: 1
+questions:
+  - qid: 1
+    q_norm_hash: f01
+    topic: 并发编程
+    qtype: 八股
+    q_text: "什么是 ThreadLocal？它有什么用途？"
+    a_text: "线程本地变量，每个线程独享一份副本，常用于上下文传递。"
+  - qid: 2
+    q_norm_hash: f02
+    topic: 数据库
+    qtype: 八股
+    q_text: "MySQL 中有哪几种锁？"
+    a_text: "表锁、行锁、间隙锁、意向锁。"
+  - qid: 3
+    q_norm_hash: f03
+    topic: 数据库
+    qtype: 八股
+    q_text: "InnoDB 的事务隔离级别有哪些？"
+    a_text: "读未提交、读已提交、可重复读、串行化。"
+  - qid: 4
+    q_norm_hash: f04
+    topic: 计算机网络
+    qtype: 八股
+    q_text: "HTTP 常见状态码有哪些？"
+    a_text: "200/301/302/400/401/403/404/500/502/503。"
+  - qid: 5
+    q_norm_hash: f05
+    topic: JVM
+    qtype: 八股
+    q_text: "JVM 的内存区域是怎么划分的？"
+    a_text: "堆、虚拟机栈、本地方法栈、方法区、程序计数器。"
+  - qid: 6
+    q_norm_hash: f06
+    topic: 缓存与中间件
+    qtype: 八股
+    q_text: "Redis 的持久化方式有哪几种？"
+    a_text: "RDB 快照与 AOF 日志，可两者混用。"
+  - qid: 7
+    q_norm_hash: f07
+    topic: Spring
+    qtype: 八股
+    q_text: "Spring Bean 的生命周期是什么？"
+    a_text: "实例化、属性填充、Aware 回调、初始化、使用、销毁。"
+  - qid: 8
+    q_norm_hash: f08
+    topic: 并发编程
+    qtype: 八股
+    q_text: "volatile 能保证原子性吗？"
+    a_text: "不能，只保证可见性与禁止指令重排。"
+  - qid: 9
+    q_norm_hash: f09
+    topic: 算法
+    qtype: 算法
+    q_text: "快速排序的时间复杂度是多少？"
+    a_text: "平均 O(n log n)，最坏 O(n²)。"
+  - qid: 10
+    q_norm_hash: f10
+    topic: 操作系统
+    qtype: 八股
+    q_text: "进程和线程有什么区别？"
+    a_text: "进程是资源分配单位，线程是调度单位。"
+  - qid: 11
+    q_norm_hash: f11
+    topic: 消息队列
+    qtype: 场景
+    q_text: "Kafka 怎么保证消息不丢失？"
+    a_text: "生产端 acks=all、broker 副本与 min.insync.replicas、消费端手动提交位点。"
+  - qid: 12
+    q_norm_hash: f12
+    topic: 分布式
+    qtype: 八股
+    q_text: "CAP 理论是什么？"
+    a_text: "一致性、可用性、分区容错性三者不可兼得。"
+  - qid: 13
+    q_norm_hash: f13
+    topic: Java基础
+    qtype: 八股
+    q_text: "HashMap 的工作原理是什么？"
+    a_text: "数组加链表/红黑树，hash 定位桶，冲突后拉链。"
+  - qid: 14
+    q_norm_hash: f14
+    topic: JVM
+    qtype: 八股
+    q_text: "垃圾回收（GC）的作用是什么？"
+    a_text: "回收不再被引用的对象，释放堆内存。"
+  - qid: 15
+    q_norm_hash: f15
+    topic: 计算机网络
+    qtype: 八股
+    q_text: "说⼀下 GET 和 POST 的区别？"
+    a_text: "GET 幂等且参数在 URL，POST 非幂等且参数在请求体。"
