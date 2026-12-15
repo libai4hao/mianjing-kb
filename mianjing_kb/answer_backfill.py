@@ -138,10 +138,12 @@ def accept(conn, qids: list[int | str], *, confirmer: str = "") -> dict:
             "not_unverified": len(qids) - done}
 
 
-def reject(conn, items: dict[int, str], *, source: str = "manual") -> dict:
+def reject(conn, items: dict[int, str], *, source: str = "manual", allow_source_answer: bool = False) -> dict:
     """回滚一条补答并记下"为什么不补"：清正文、标 `rejected`、写 `q_reject_log`。
 
-    守卫：只动"LLM 写的"或"本来就空"的行，绝不碰有原文答案的题。
+    守卫：默认只动"LLM 写的"或"本来就空"的行，绝不碰有原文答案的题；
+    `allow_source_answer=True` 是显式的人工清理通道，用于驳回缺标签池中
+    本就非问题（答案小标题/答案句/碎片）的原文题，须单独传 --allow-source-answer。
     背书字段 `answer_confirmed_at`/`answer_confirmer` 故意不清：它们是"最近一次
     人工确认"的历史记录，答案是否有效由 `answer_state` 表达（驳回后为 rejected）；
     清掉会让"谁在何时放行过"不可追溯（2026-12-16 调整，原为清空）。
@@ -153,14 +155,20 @@ def reject(conn, items: dict[int, str], *, source: str = "manual") -> dict:
         for qid, reason in items.items():
             if conn.execute("SELECT 1 FROM questions WHERE qid=?", (qid,)).fetchone() is None:
                 continue                        # qid 不存在：不写孤儿日志
-            rolled += conn.execute(
-                "UPDATE questions SET a_text='', answer_source='', answer_model=NULL, "
-                "answered_at=NULL, answer_state=? WHERE qid=? "
-                # 判空必须走 ANSWER_BLANK_SQL：`a_text='\r'` 这类只含空白字符的行
-                # 用 `COALESCE(a_text,'')=''` 会判成"有答案"，于是要点句被守卫挡下、
-                # 状态改不成 rejected（2026-12-15 实测 9 条）。
-                "AND (COALESCE(answer_source,'') IN (?, ?) OR " + ANSWER_BLANK_SQL + ")",
-                (REJECTED_STATE, qid, UNVERIFIED, VERIFIED)).rowcount
+            if allow_source_answer:
+                rolled += conn.execute(
+                    "UPDATE questions SET a_text='', answer_source='', answer_model=NULL, "
+                    "answered_at=NULL, answer_state=? WHERE qid=?",
+                    (REJECTED_STATE, qid)).rowcount
+            else:
+                rolled += conn.execute(
+                    "UPDATE questions SET a_text='', answer_source='', answer_model=NULL, "
+                    "answered_at=NULL, answer_state=? WHERE qid=? "
+                    # 判空必须走 ANSWER_BLANK_SQL：`a_text='\r'` 这类只含空白字符的行
+                    # 用 `COALESCE(a_text,'')=''` 会判成"有答案"，于是要点句被守卫挡下、
+                    # 状态改不成 rejected（2026-12-15 实测 9 条）。
+                    "AND (COALESCE(answer_source,'') IN (?, ?) OR " + ANSWER_BLANK_SQL + ")",
+                    (REJECTED_STATE, qid, UNVERIFIED, VERIFIED)).rowcount
             conn.execute(
                 # append-only：同一题可以被驳回多次（先驳回、后来放宽再驳回），每次理由都要留下。
                 # 主键 (qid, created_at) 配毫秒时间戳，重复执行不会互相覆盖。
@@ -482,6 +490,9 @@ def main(argv=None) -> int:
                          "传 CSV（每行 `qid,理由`），或文件路径")
     ap.add_argument("--source", default="manual",
                     help="配合 --reject：写进 q_reject_log.source 的批次标记（默认 manual）")
+    ap.add_argument("--allow-source-answer", action="store_true",
+                    help="配合 --reject：显式允许清理带原文答案的非问题（如答案小标题/答案句/碎片），"
+                         "默认守卫绝不碰原文答案")
     args = ap.parse_args(argv)
     if args.limit is not None and args.limit < 0:
         # SQL 的 LIMIT -1 等于不限制：--limit -1 会把"预览"变成全量调用（ISSUE-07 同类）
@@ -499,6 +510,8 @@ def main(argv=None) -> int:
         ap.error("--accept 与 --reject 不能同时使用，请分两次执行")
     if want_qids and (want_accept or want_reject):
         ap.error("--qids 是补答选题通道，不能与 --accept / --reject 同时使用")
+    if args.allow_source_answer and not want_reject:
+        ap.error("--allow-source-answer 只对 --reject 生效")
     if args.source.strip() != "manual" and not want_reject:
         # --source 只写进 q_reject_log；配 --accept 用会被静默忽略，明确报错
         ap.error("--source 只对 --reject 生效")
@@ -533,7 +546,8 @@ def main(argv=None) -> int:
                     items = _parse_rejects(args.reject)
                     if not items:
                         ap.error("--reject 里没解析到 `qid,理由` 行")
-                    print(json.dumps(reject(conn, items, source=args.source.strip() or "manual"),
+                    print(json.dumps(reject(conn, items, source=args.source.strip() or "manual",
+                                         allow_source_answer=args.allow_source_answer),
                                      ensure_ascii=False))
                     return 0
                 if want_qids:

@@ -70,6 +70,11 @@ def code_fragment_reason(text: str | None) -> str | None:
         # 只含中文自然语言、没有任何代码标点的声明式行不按代码处理。
         if reason == "declaration" and _CJK.search(s) and not re.search(r"[;=,\[\](){}]", s):
             continue
+        # 自然语言题里引用方法名（`run() 和 start() 区别`、`wait()方法...`）不是代码行。
+        if (reason == "call" and _CJK.search(s)
+                and re.search(r"\)[^()]*[\u4e00-\u9fff]", s)
+                and not re.search(r"[;{}\"']", s)):
+            continue
         return reason
     # OCR 后的中文代码返回语句 / C/C++ 常见指针及数组表达式。
     if re.match(r"^\s*(?:结果|[A-Za-z_]\w*)\s*\[[^]]+\]\s*=.+;\s*$", s):

@@ -67,6 +67,9 @@ label_topics:
 # 不要把"算法与数据结构"整批改写成"其他"）。
 topic_aliases:
   Java: Java基础
+  Java 基础: Java基础
+  HR 与求职: HR与求职
+  AI 与大模型: AI与大模型
   产品与运营: 产品运营
   求职与行为: HR与求职
   算法与数据结构: 算法

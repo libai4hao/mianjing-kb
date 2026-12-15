@@ -126,3 +126,12 @@ def test_fragment_question_keeps_real_questions():
         assert fragment_q_reason(text) is None, text
     # 空题干没有可补的内容，单独归为 "empty"
     assert fragment_q_reason("") == "empty"
+
+
+def test_code_fragment_keeps_natural_language_method_questions():
+    """引用方法名、含中文自然语言的题目不是代码片段（run()/wait()）。"""
+    for text in ("run() 和 start() 区别。", "wait(long timeout)方法",
+                 "start()方法和run()方法的区别",
+                 "wait()方法和notify()/notifyAll()方法在放弃对象监视器时有什么区别"):
+        assert code_fragment_reason(text) is None, text
+    assert code_fragment_reason("foo(bar") == "call"

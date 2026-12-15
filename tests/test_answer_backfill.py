@@ -510,3 +510,16 @@ def test_reject_keeps_previous_confirmation_as_history(conn):
     assert row["answer_source"] == ""
     assert row["answer_state"] == "rejected"
     assert row["answer_confirmed_at"] and row["answer_confirmer"] == "li"
+
+
+def test_reject_allow_source_answer_clears_original_answer_question(conn):
+    """显式清理通道：缺标签池里带原文答案的非问题（答案小标题等）可被人工驳回。"""
+    conn.execute("UPDATE questions SET a_text='原文答案', answer_source='' WHERE qid=1")
+    conn.commit()
+    denied = ab.reject(conn, {1: "默认守卫不动原文答案"}, source="test")
+    assert denied == {"rejected": 0, "logged": 1}
+    assert conn.execute("SELECT a_text FROM questions WHERE qid=1").fetchone()[0] == "原文答案"
+    res = ab.reject(conn, {1: "答案小标题，非问题"}, source="test", allow_source_answer=True)
+    assert res == {"rejected": 1, "logged": 1}
+    row = conn.execute("SELECT a_text, answer_source, answer_state FROM questions WHERE qid=1").fetchone()
+    assert row["a_text"] == "" and row["answer_source"] == "" and row["answer_state"] == "rejected"

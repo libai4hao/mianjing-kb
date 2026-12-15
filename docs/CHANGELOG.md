@@ -6,6 +6,12 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-16（缺标签池清理工具：显式原文答案驳回 + 方法名误判修正）
+
+- **`mianjing_kb/answer_backfill.py`**：`reject()` 增加 `allow_source_answer` 开关与 CLI `--allow-source-answer`，仅在显式人工清理命令下允许驳回带原文答案的非问题；默认守卫不变，新增测试。
+- **`mianjing_kb/quality_rules.py`**：`call` 代码片段规则仅豁免“右括号后跟中文且无代码标点”的自然语言题目（如 `run() 和 start() 区别。` / `wait(long timeout)方法`），新增测试。
+- **`meta/topic_rules.yaml`**：补充 `Java 基础`、`HR 与求职`、`AI 与大模型` 三个主题空格别名。
+
 ## 2026-12-16（G10：生产库发布 answer_state，驳回题不算空答案）
 
 - **`mianjing_kb/build_db.py`**：生产库 `questions` 表新增 `answer_state` 列并随题发布（`rejected` / `toc_noise` 等人工状态下游可见）。
