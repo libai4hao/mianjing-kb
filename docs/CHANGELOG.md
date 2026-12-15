@@ -6,6 +6,23 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（复核：T44 收口、R10 随 T90 收口、排期表按现状重写）
+
+- T44（外部审计 84 条）：`docs/67 §三` 原写"44 条已处置、其余 ~40 条未验证"已过时。核对方式——
+  取 `docs/63` §二表格与 §七之后正文的全部 `#编号` 求并集，对 1–84 求差集，**缺口 0 条**；
+  另抽查 `kb/db.py:49 ro_uri`(#67)、`kb/paths.py:82/357/395`(#14)、`kb/csvsafe.py`(#15/42/53)、
+  `requirements.runtime.lock.txt` 的 `--hash`(#7)、`llm_client.scrub_secret` / `probe_provider.scrub`(#24/33/68)
+  均在代码里。边界：原始 `NEEDS-VALIDATION.md` 已不在本机，无法逐字重读审计原文做二次复现，
+  所以结论只到"无落单候选"，不等于逐条技术认可。
+- R10（切题器/指标四小项）改标"已收口"：解码顺序收进 `kb.textio`、`_local_outline_mask` 按行号缓存、
+  `textmetrics.metrics()` 单遍出三项、同题去重保位用例——都是 T90 ①–④ 落的，不再是"待复核"。
+- `docs/67 §四 建议排期` 整段重写：原文列的"R2/R3/R7 下一批、R1/R6/R9 同批、R5 待拍板"全部已执行完，
+  当前真实剩余只有 T20（金标 177/500）与 T27（人工判断）、T23/T75（环境与费用）、T88 锁名（拍板）、
+  T61/T70（只差标关闭）。
+- 本轮无代码改动，未动生产库与检索库。验证：`ruff` 干净、`pytest --ignore=tests/integration`
+  **1,774 passed / 0 failed / 18 skipped**、`doc_audit` 72 份通过、`privacy_scan` 0 命中、
+  `chunk_regress --check` PASS（9,226 = 基线 9,226）、`rebuild --check-only` 通过。
+
 ## 2026-12-15（T113 收尾：两条重复文档在台账与磁盘上退役）
 
 - 口径：`541e8a8a2bcd0318`（763 题）与 `65c8c775b1c6f540`（171 题）的题干 hash 与兄弟文档完全重合
