@@ -82,6 +82,54 @@ def manual_review_flags(flags: list[str] | tuple[str, ...] | set[str] | None) ->
     return set(flags or ()) & {"残缺", "代码片段", "答案错配", "多题混杂"}
 
 
+# ---------------- 题干碎片（2026-12-15，补答前置筛） ----------------
+# 背景：空答案补答实跑后抽查发现，题干本身不成立的题（XML 标签残片、"的和生长环境）?"、
+# "…因为 "这种从中间切开的半句）补出来的答案没有检索意义，模型有时正确拒答、有时硬答。
+# 这里只收**强信号**：切题器从中间断开留下的形态痕迹，不按"短""没问号"这类弱信号判
+# （`数据倾斜。` 这种短语不是碎片，照样可以补答）。
+_UNIT_START = re.compile(r"^\s*[,，、。；;：:）)】\]》>…]")
+# ". 如何保证…"：列表项符号与题号残留（`2020. 实现…` 这种编号已由 _strip_numbering 处理）
+_DOT_START = re.compile(r"^\s*\.[\s\u4e00-\u9fff]")
+_XML_ONLY = re.compile(r"^(?:<[^<>]{1,60}>)+$")
+# 中文题干不会以这些虚词**单独**开头——出现即说明前面还有半句被切掉了。
+# 刻意不含"就/都/也/还/了/则/其"："就你申请的这个职位…""了解哪些开源中间件?"
+# "都是不同的…"都是正常题干，实测误杀过（补答池 196982 / 197211 / 216369）。
+# 也不含"和/与"："与临时表的区别是什么？"是常见正常题干（省略主语的完整问句）。
+_LEAD_PARTICLE = re.compile(r"^(?:的|而|并|或|被|把)")
+# 悬空连词/连接标点结尾：句子没说完
+_TAIL_DANGLING = re.compile(r"(?:[、，,：:]|因为|所以|但是|以及|或者|然后|并且|如果|由于)$")
+
+
+def fragment_q_reason(text: str | None) -> str | None:
+    """返回题干碎片原因；看起来是完整问题（或只是短语）返回 None。
+
+    只判"切题从中间断开"的形态痕迹：纯 XML 标签、以标点/省略号开头、以虚词开头、
+    以悬空连词结尾、右括号比左括号多（后半句被切走）。
+    """
+    s = _strip_numbering(str(text or "").strip())
+    if not s:
+        return "empty"
+    if _XML_ONLY.match(s):
+        return "xml_tag_only"
+    # 标签占主体：去掉标签后几乎没剩字（`<url-pattern>/</url-pattern>` 这种）
+    stripped = re.sub(r"<[^<>]{1,60}>", "", s).strip()
+    if re.search(r"<[^<>]{1,60}>", s) and len(stripped) <= 2:
+        return "xml_tag_only"
+    if re.match(r"^</?[A-Za-z][\w.-]*\s*/?>$", s):
+        return "xml_tag_only"
+    if _UNIT_START.match(s):
+        return "leading_unit"
+    if _DOT_START.match(s):
+        return "leading_unit"
+    if _LEAD_PARTICLE.match(s) and not re.match(r"^(?:是否|能否)", s):
+        return "leading_particle"
+    if s.count("）") + s.count(")") > s.count("（") + s.count("("):
+        return "unbalanced_paren"
+    if _TAIL_DANGLING.search(s) and not _QUESTION_END.search(s):
+        return "dangling_tail"
+    return None
+
+
 def deterministic_quality_flags(q_text: str | None, a_text: str | None) -> set[str]:
     """识别可由文本结构确定的残缺/错配/多题信号。
 

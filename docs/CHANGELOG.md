@@ -6,6 +6,24 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（第十轮：碎片题干先筛 + 未复核标记 + 来源纳入 G10）
+
+- **补答前置筛碎片题干**：`quality_rules.fragment_q_reason()` 只判"切题从中间断开"的形态痕迹
+  （纯 XML 标签、以分隔标点/虚词 `的而并或被把` 开头、右括号多于左括号、悬空连词结尾）。
+  `pick_targets` 默认 `skip_fragment=True`，`--keep-fragment` 可关；工作库池子 367 条跳过 9 条。
+  首版规则含 `就/都/了/和/与` 开头，实测误杀 7 条正常题（`就你申请的这个职位…`、
+  `了解哪些开源中间件?`、`与临时表的区别是什么？`），已收回。
+- **补答写入口径拆分**：模型答案写 `answer_source='llm_unverified'`，人工复核后
+  `--accept <qid,...|文件>` 转 `llm`。留痕用来源字段本身，不加新列/新迁移；历史 `llm` 行不动。
+- **G10 加来源维度**：detail 出 `by_source` / `source_detail`；硬判据「`llm_unverified` 必须有
+  正文」，软判据「未复核占已答 >20% → WARN」。旧库缺列只记 `why` 不改判定。
+  **不给拒答率设阈值**——`llm_refused` 本身无答案，占比恒等于该批空答案率，已被分层阈值覆盖，
+  首版加的 0.10 软线实测必然与 4.5% 八股硬线同时触发，属重复判据，已删。
+- 文档：`docs/15` G10 规格补来源判据；`docs/70` §十记录判据、误杀修正、状态机与验证。
+- 验证：`ruff` 全绿；`test_verify_ledger.py` 62、`test_answer_backfill.py` 31、
+  `test_quality_rules.py` 10 passed；生产库 `verify_ledger` G10 PASS
+  （源文档 15,062 / `llm` 3,766 / `llm_refused` 894，`refused_ratio` 0.0464）。
+
 ## 2026-12-15（第九轮：空答案补答实跑 + 哨兵修复 + `answer_source` 落库）
 
 - **"未归因"口径对齐**：`answer_state --only-missing` 现在把 `missing` 与 `''` 一并视为未归因

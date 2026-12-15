@@ -2,9 +2,11 @@
 """空答案批量补答（迁移 019 配套）：本地模型逐题作答，写回 `questions.a_text` 并留痕。
 
 口径（docs/49）：
-- 目标 = `ANSWER_BLANK_SQL`（空白含 `\n`/`\t`）且 `answer_source=''`，默认排除 `toc_noise`（目录伪题）；
+- 目标 = `ANSWER_BLANK_SQL`（空白含 `\n`/`\t`）且 `answer_source=''`，默认排除 `toc_noise`（目录伪题）
+  与**题干碎片**（`quality_rules.fragment_q_reason`，见 pick_targets 文档）；
 - 模型输出 `NO_ANSWER` → 不写正文，记 `answer_source='llm_refused'`，下轮不再重试；
-- 写回带 `answer_source='llm'`、`answer_model`、`answered_at`，可用一条 SQL 全量回滚；
+- 答案写回带 `answer_source='llm_unverified'`、`answer_model`、`answered_at`，人工复核后
+  `--accept <qid,...|文件>` 转 `llm`；可用一条 SQL 全量回滚；
 - 可断点续跑：已 `answer_source != ''` 的题自动跳过。
 
 写库口径（评审 P1-2，2026-11-25）：
@@ -28,6 +30,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
+import sqlite3
 import sys
 import time
 from collections import deque
@@ -41,6 +45,7 @@ if __package__ in (None, ""):
 from mianjing_kb import llm_client  # noqa: E402
 from mianjing_kb.kb import config, db, wlock  # noqa: E402
 from mianjing_kb.kb.db import ANSWER_BLANK_SQL  # noqa: E402
+from mianjing_kb.quality_rules import fragment_q_reason  # noqa: E402
 
 SYSTEM = (
     "你是 Java/后端面试题答题助手。只输出答案正文，不要复述题目、不要加编号、不要客套。"
@@ -49,6 +54,12 @@ SYSTEM = (
 )
 MIN_Q_CHARS = 6
 REFUSED = "llm_refused"
+# 写入口径（2026-12-15）：模型答案默认记 `llm_unverified`（未经人工复核），
+# `--accept` 人工看过再转 `llm`。抽查证实模型会给出形态完全正常但事实错误的答案
+# （qid 216189 把去哪儿上市时间编成 2009-08-27），"模型写的"和"人看过"必须是两个状态。
+UNVERIFIED = "llm_unverified"
+VERIFIED = "llm"
+ANSWERED_SOURCES = (UNVERIFIED, VERIFIED)
 DRY_RUN_LIMIT = 20      # 不写库的预览默认上限：旧实现对全部目标调一遍模型再把结果丢掉
 WRITE_BATCH = 50
 # 状态守卫：选题与写回之间可能隔很久（等模型），期间答案可能已被别的工具补上。
@@ -63,8 +74,15 @@ def _now() -> str:
     return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def pick_targets(conn, limit: int = 0, states: tuple[str, ...] | None = None) -> list[tuple]:
-    """待补答：空答案、未留痕（或历史遗留的 llm_error）、非目录伪题。"""
+def pick_targets(conn, limit: int = 0, states: tuple[str, ...] | None = None,
+                 skip_fragment: bool = True) -> list[tuple]:
+    """待补答：空答案、未留痕（或历史遗留的 llm_error）、非目录伪题。
+
+    `skip_fragment=True`（默认）先剔掉题干碎片：XML 标签残片、"的教育和生长环境）?"、
+    "…因为 "这种从中间切开的半句。这类题补出来的答案没有检索意义——实测模型有时
+    正确拒答、有时硬答，没有稳定判据，所以选题阶段就挡掉（`quality_rules.fragment_q_reason`）。
+    给定 limit 时实际返回可能少于 limit（碎片被跳过），下一次调用会继续往后选。
+    """
     if int(limit) < 0:
         raise ValueError("limit 必须大于等于 0（0 表示不限制）")
     states = states or ("missing", "boundary_gap", "no_answer_source", "ok")
@@ -75,10 +93,31 @@ def pick_targets(conn, limit: int = 0, states: tuple[str, ...] | None = None) ->
            f"AND COALESCE(answer_state,'') IN ({marks}) "
            "ORDER BY answer_state, qid")
     params = list(states)
-    if limit:
+    if limit and not skip_fragment:
         sql += " LIMIT ?"
         params.append(int(limit))
-    return conn.execute(sql, params).fetchall()
+    elif limit:
+        # 多取一截，供碎片过滤后仍能凑到 limit（池子远大于 limit 时不会把全表拉进来）
+        sql += " LIMIT ?"
+        params.append(max(int(limit) * 4, int(limit) + 200))
+    rows = conn.execute(sql, params).fetchall()
+    if not skip_fragment:
+        return rows
+    kept = [r for r in rows if fragment_q_reason(r["q_text"]) is None]
+    return kept[:limit] if limit else kept
+
+
+def accept(conn, qids: list[int | str]) -> dict:
+    """人工复核通过：`llm_unverified` → `llm`（只动未复核的行，重复执行无副作用）。"""
+    done = 0
+    with conn:
+        for q in qids:
+            cur = conn.execute(
+                "UPDATE questions SET answer_source=? WHERE qid=? AND answer_source=?",
+                (VERIFIED, q, UNVERIFIED))
+            done += max(0, cur.rowcount)
+    return {"requested": len(qids), "accepted": done,
+            "not_unverified": len(qids) - done}
 
 
 def stats(conn) -> dict:
@@ -90,8 +129,21 @@ def stats(conn) -> dict:
         f"SELECT COUNT(*) FROM questions WHERE {ANSWER_BLANK_SQL} "
         "AND (COALESCE(answer_source,'')='' OR COALESCE(answer_source,'')='llm_error') "
         "AND COALESCE(answer_state,'') "
-        "IN ('boundary_gap','no_answer_source','ok')").fetchone()[0]
-    return {"empty_by_source": by, "todo": left}
+        "IN ('boundary_gap','no_answer_source','ok','missing')").fetchone()[0]
+    pool = pick_targets(conn, 0, skip_fragment=False)
+    frag = [r for r in pool if fragment_q_reason(r["q_text"])]
+    try:
+        whole = dict(conn.execute(
+            "SELECT COALESCE(NULLIF(answer_source,''),'(源文档)') AS src, COUNT(*) "
+            "FROM questions GROUP BY 1 ORDER BY 2 DESC").fetchall())
+    except sqlite3.OperationalError:      # 旧库没有 answer_source 列：只报空答案分布
+        whole = {}
+    return {"empty_by_source": by, "todo": left,
+            "todo_skipped_fragment": len(frag),
+            "todo_after_fragment": len(pool) - len(frag),
+            "fragment_samples": [{"qid": r["qid"], "why": fragment_q_reason(r["q_text"])}
+                                 for r in frag[:10]],
+            "by_source": whole}
 
 
 def _ask(cfg, q_text: str) -> tuple[str, str, dict, str]:
@@ -122,7 +174,7 @@ def _ask(cfg, q_text: str) -> tuple[str, str, dict, str]:
     # 只要正文里出现这个哨兵，语义就是"拒答"，按拒答处理，别让垃圾进库。
     if "NO_ANSWER" in text.upper():
         return "", REFUSED, usage, ""
-    return text, "llm", usage, ""
+    return text, UNVERIFIED, usage, ""
 
 
 def run(conn, qids: list[tuple], *, concurrency: int = 2, dry_run: bool = False,
@@ -164,7 +216,7 @@ def run(conn, qids: list[tuple], *, concurrency: int = 2, dry_run: bool = False,
                     _UPDATE_GUARDED, (text, src, model, answered_at, q, q_text))
                 if cur.rowcount == 1:
                     stats_out["written"] += 1
-                    if src == "llm":
+                    if src in ANSWERED_SOURCES:
                         stats_out["answered"] += 1
                     else:
                         stats_out["refused"] += 1
@@ -190,9 +242,9 @@ def run(conn, qids: list[tuple], *, concurrency: int = 2, dry_run: bool = False,
             if err:
                 entry["err"] = err
             log.append(entry)
-            if src in (REFUSED, "llm"):
+            if src in (REFUSED, *ANSWERED_SOURCES):
                 if dry_run:
-                    if src == "llm":
+                    if src in ANSWERED_SOURCES:
                         stats_out["answered"] += 1
                     else:
                         stats_out["refused"] += 1
@@ -240,6 +292,23 @@ def run(conn, qids: list[tuple], *, concurrency: int = 2, dry_run: bool = False,
     return stats_out
 
 
+def _parse_qids(spec: str) -> list[int]:
+    """`--accept` 的参数：逗号分隔 qid，或文件路径（从文本里提取所有整数，兼容 review CSV）。"""
+    text = spec
+    try:
+        p = Path(spec)
+        if p.is_file():
+            text = p.read_text(encoding="utf-8")
+    except OSError:                        # 含 `:` 等非法路径字符的纯参数，按字面解析
+        text = spec
+    seen: list[int] = []
+    for tok in re.findall(r"\d{1,8}", text):
+        q = int(tok)
+        if q and q not in seen:
+            seen.append(q)
+    return seen
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="空答案批量补答（本地模型，留痕可回滚）")
     ap.add_argument("--db", default=str(config.DB_PATH))
@@ -255,6 +324,11 @@ def main(argv=None) -> int:
     ap.add_argument("--budget", type=float, default=0.0,
                     help="写库补答的人民币费用上限（0=不限，仅 local 端点适用）；"
                          "超限取消排队请求并停发")
+    ap.add_argument("--keep-fragment", action="store_true",
+                    help="不跳过题干碎片（默认跳过 XML 标签残片、断句半句等）")
+    ap.add_argument("--accept", default="",
+                    help="人工复核通过：把 llm_unverified 转 llm。传逗号分隔 qid 或文件路径"
+                         "（文件里提取所有整数，兼容 review CSV）")
     args = ap.parse_args(argv)
     if args.limit is not None and args.limit < 0:
         # SQL 的 LIMIT -1 等于不限制：--limit -1 会把"预览"变成全量调用（ISSUE-07 同类）
@@ -264,8 +338,9 @@ def main(argv=None) -> int:
     apply = bool(args.apply)
     limit = args.limit if args.limit is not None else (0 if apply else DRY_RUN_LIMIT)
     path = Path(args.db)
-    write = bool(apply and not args.stats)
-    if write:
+    want_accept = bool(args.accept.strip())
+    write = bool((apply and not args.stats) or want_accept)
+    if write and not want_accept:
         cfg = llm_client.resolve_config()
         # R6-47 + P1：远程端点价格/预算守卫统一到 llm_client.require_remote_budget，
         # 避免各入口口径分叉（零价、缺价、NaN 价格都会让费用累计失真、封顶失效）。
@@ -281,8 +356,16 @@ def main(argv=None) -> int:
                 if args.stats:
                     print(json.dumps(stats(conn), ensure_ascii=False))
                     return 0
-                targets = pick_targets(conn, limit, tuple(args.state) if args.state else None)
-                print(json.dumps({"picked": len(targets), "limit": limit, "apply": apply},
+                if want_accept:
+                    qids = _parse_qids(args.accept)
+                    if not qids:
+                        ap.error("--accept 里没解析到 qid")
+                    print(json.dumps(accept(conn, qids), ensure_ascii=False))
+                    return 0
+                targets = pick_targets(conn, limit, tuple(args.state) if args.state else None,
+                                       skip_fragment=not args.keep_fragment)
+                print(json.dumps({"picked": len(targets), "limit": limit, "apply": apply,
+                                  "skip_fragment": not args.keep_fragment},
                                  ensure_ascii=False))
                 if not targets:
                     return 0

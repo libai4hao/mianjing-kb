@@ -55,7 +55,8 @@ def test_run_writes_answer_with_provenance(conn, monkeypatch):
     res = ab.run(conn, [(1, "什么是 JVM 类加载？"), (2, "Redis 为什么快？")], concurrency=1)
     assert res["answered"] == 1 and res["refused"] == 1
     row = conn.execute("SELECT a_text, answer_source, answer_model FROM questions WHERE qid=1").fetchone()
-    assert row["a_text"] == "类加载分五个阶段。" and row["answer_source"] == "llm" and row["answer_model"]
+    assert row["a_text"] == "类加载分五个阶段。" and row["answer_source"] == "llm_unverified"
+    assert row["answer_model"]
     refused = conn.execute("SELECT a_text, answer_source FROM questions WHERE qid=2").fetchone()
     assert refused["a_text"] == "" and refused["answer_source"] == "llm_refused"
 
@@ -73,6 +74,53 @@ def test_run_treats_sentinel_inside_text_as_refusal(conn, monkeypatch):
     assert res["answered"] == 0 and res["refused"] == 1
     row = conn.execute("SELECT a_text, answer_source FROM questions WHERE qid=1").fetchone()
     assert row["a_text"] == "" and row["answer_source"] == "llm_refused"
+
+
+def test_pick_targets_skips_fragment_question(conn):
+    """题干碎片不补答：XML 标签残片补出来的答案没有检索意义（实测 216471 一类）。"""
+    conn.execute("INSERT INTO questions (qid, doc_hash, seq, q_text, a_text, answer_state, "
+                 "q_norm, q_norm_hash, simhash, span_start, span_end, extracted_at) "
+                 "VALUES (7,'h7',7,'<servlet-mapping>','','boundary_gap','n7','h7',0,0,1,'now')")
+    conn.execute("INSERT INTO questions (qid, doc_hash, seq, q_text, a_text, answer_state, "
+                 "q_norm, q_norm_hash, simhash, span_start, span_end, extracted_at) "
+                 "VALUES (8,'h8',8,'的教育和生长环境)?','','boundary_gap','n8','h8',0,0,1,'now')")
+    conn.commit()
+    picked = [q for q, _ in ab.pick_targets(conn)]
+    assert 7 not in picked and 8 not in picked
+    assert 1 in picked                      # 正常题照旧
+    kept = [q for q, _ in ab.pick_targets(conn, skip_fragment=False)]
+    assert 7 in kept and 8 in kept          # 显式关闭筛选时才选
+
+
+def test_pick_targets_limit_still_reaches_limit_after_fragment_filter(conn):
+    """limit 生效时也要尽量凑满——碎片只在取回的一截里被剔掉，不能把整页让给碎片。"""
+    for qid in range(20, 30):
+        conn.execute("INSERT INTO questions (qid, doc_hash, seq, q_text, a_text, answer_state, "
+                     "q_norm, q_norm_hash, simhash, span_start, span_end, extracted_at) "
+                     "VALUES (?,?,'x','<props>','','boundary_gap',?,?,0,0,1,'now')",
+                     (qid, f"h{qid}", f"n{qid}", f"h{qid}"))
+    conn.commit()
+    got = ab.pick_targets(conn, limit=2)
+    assert len(got) == 2 and all(t != "<props>" for _, t in got)
+
+
+def test_accept_promotes_only_unverified(conn):
+    """人工复核把 llm_unverified 转 llm；已确认的、拒答的、原文答案的都不受影响。"""
+    conn.execute("UPDATE questions SET a_text='模型答案', answer_source='llm_unverified' WHERE qid=1")
+    conn.execute("UPDATE questions SET a_text='老答案', answer_source='llm' WHERE qid=2")
+    conn.execute("UPDATE questions SET answer_source='llm_refused' WHERE qid=4")
+    conn.commit()
+    res = ab.accept(conn, [1, 2, 4, 999])
+    assert res == {"requested": 4, "accepted": 1, "not_unverified": 3}
+    assert conn.execute("SELECT answer_source FROM questions WHERE qid=1").fetchone()[0] == "llm"
+    assert conn.execute("SELECT answer_source FROM questions WHERE qid=4").fetchone()[0] == "llm_refused"
+
+
+def test_parse_qids_accepts_list_and_file(tmp_path):
+    assert ab._parse_qids("216189, 216471,216189") == [216189, 216471]
+    p = tmp_path / "review.csv"
+    p.write_text("qid,q_text\n12,abc\n34,\"x, y\"\n", encoding="utf-8")
+    assert ab._parse_qids(str(p))[:2] == [12, 34]
 
 
 def test_run_dry_run_does_not_write(conn, monkeypatch):

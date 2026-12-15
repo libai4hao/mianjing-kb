@@ -1173,6 +1173,17 @@ ANSWER_EMPTY_MAX_BY_QTYPE = {"八股": 0.045, "场景": 0.15, "HR": 0.35, "算�
 ANSWER_EMPTY_DEFAULT_MAX = 0.20
 ANSWER_QTYPE_MIN_N = 50
 
+# 补答来源可见性（2026-12-15）：`answer_source` 让"人写的 / 模型补的 / 模型拒答过"在库内可查，
+# 但看得见不等于守得住——LLM 补答一旦放量而没人复核，线上答案的可信度会静默滑坡
+# （抽查已抓到形态完全正常的事实错误，qid 216189）。这里给一条**软**判据（WARN 不阻断）：
+# `llm_unverified` 占"有答案行" > 0.20 → 未复核补答开始铺开，该安排人工复核了。
+# 另有一条硬判据：`llm_unverified` 行必须有正文（状态自相矛盾 = 写库逻辑坏了）。
+#
+# 刻意**不**给"拒答率"设软阈值：`llm_refused` 行本身就没有答案，它的占比恒等于该批的空答案率，
+# 早已被上面的空答案分层阈值覆盖；再设一条只会重复告警（首版加过，实测必然同时触发 4.5% 八股线）。
+# 拒答数只进 detail 供可见。
+ANSWER_UNVERIFIED_MAX_RATIO = 0.20
+
 # 空白答案判据（2026-12-15 修正）：`TRIM(a_text)=''` 只去**空格**，SQLite 的 trim 默认集不含
 # `\n`/`\t`/`\r`，于是 `a_text='\n\n'` 这种"只有换行的空壳"一律漏判——实测生产库漏掉
 # 209 行（1,017 → 1,226），八股分层 0.012 → 0.0306，整整差 2.5 倍。判据与
@@ -1216,9 +1227,47 @@ def g10_answer_availability(out_conn) -> dict:
             fails.append({"scope": f"qtype={qt}", "questions": n, "empty": e or 0,
                           "rate": round(r, 4), "max": cap,
                           "suggest": "该题型空答案补答或重切"})
-    return _gate("G10", "答案可用性", "硬", "FAIL" if fails else "PASS", fails,
+    # 来源维度：按 answer_source 分列，并给两条软判据。旧库没有 answer_source 列时
+    # 只记 note、不改判定（老库不该因为缺列被误判，`search._answer_sources` 同风格）。
+    warns: list[dict] = []
+    by_source: dict[str, int] = {}
+    source_detail: dict = {}
+    try:
+        for src, n, e in out_conn.execute(
+                "SELECT COALESCE(NULLIF(answer_source,''),'(源文档)'), COUNT(*), "
+                f"SUM(CASE WHEN {_ANSWER_BLANK} THEN 1 ELSE 0 END) "
+                "FROM questions GROUP BY 1 ORDER BY 2 DESC"):
+            by_source[src] = n
+            if src == "llm_unverified" and (e or 0):
+                fails.append({"scope": "answer_source=llm_unverified", "empty": e,
+                              "note": "未复核补答行没有正文：写库逻辑矛盾"})
+            source_detail[src] = {"questions": n, "empty": e or 0}
+    except Exception as ex:  # noqa: BLE001 —— 缺列/旧库：来源口径未评，不伪造读数
+        source_detail = {"why": f"answer_source 不可用：{ex}"}
+    answered = (total or 0) - (empty or 0)
+    unverified = by_source.get("llm_unverified", 0)
+    refused = by_source.get("llm_refused", 0)
+    if answered > 0 and unverified:
+        ratio = unverified / answered
+        source_detail["unverified_ratio"] = round(ratio, 4)
+        if ratio > ANSWER_UNVERIFIED_MAX_RATIO:
+            warns.append({"kind": "unverified_backfill_ratio", "ratio": round(ratio, 4),
+                          "max": ANSWER_UNVERIFIED_MAX_RATIO, "n": unverified,
+                          "suggest": "人工复核后 answer_backfill --accept <qid,...> 转 llm"})
+    if answered + refused > 0 and refused:
+        # 只记录：拒答行的占比恒等于该批空答案率，硬阈值已覆盖（见上面常量注释）
+        source_detail["refused_ratio"] = round(refused / (answered + refused), 4)
+    if fails:
+        state = "FAIL"
+    elif warns:
+        state = "WARN"
+    else:
+        state = "PASS"
+    return _gate("G10", "答案可用性", "硬", state, fails,
                  {"global_rate": round(rate, 4), "global_max": ANSWER_EMPTY_MAX_GLOBAL,
                   "by_qtype": by_qtype, "min_n_per_qtype": ANSWER_QTYPE_MIN_N,
+                  "by_source": by_source, "source_detail": source_detail,
+                  "warnings": warns,
                   "note": "空答案率按 qtype 分层判定：HR/项目/场景这类开放式题型天然没有标准答案，"
                           "全局单一阈值会被八股稀释，分层才拦得住回归"}, sql)
 

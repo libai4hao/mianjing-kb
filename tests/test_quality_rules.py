@@ -3,6 +3,7 @@
 from mianjing_kb.quality_rules import (
     code_fragment_reason,
     deterministic_quality_flags,
+    fragment_q_reason,
     manual_review_flags,
 )
 
@@ -85,3 +86,40 @@ def test_short_question_and_empty_answer_are_not_held_alone():
     flags = deterministic_quality_flags("首先是自我介绍。", "")
     assert flags == set()
     assert manual_review_flags(flags) == set()
+
+
+def test_fragment_question_detects_cut_stems():
+    """切题从中间断开的形态痕迹（2026-12-15 补答抽查出的 9 条都在这里）。"""
+    cases = {
+        "<servlet-mapping>": "xml_tag_only",
+        "<url-pattern>/</url-pattern>": "xml_tag_only",
+        "</web-app>": "xml_tag_only",
+        ".  synchronized 和ReentrantLock 的区别": "leading_unit",
+        "……（忘记问什么了）": "leading_unit",
+        "、面对上司的非分之想，你会怎么办?": "leading_unit",
+        "的教育和生长环境）?": "leading_particle",
+        "而被切掉的前半句就没了": "leading_particle",
+        "长；3）平时怎么学习的？": "unbalanced_paren",
+        "算法题:有一个数组,": "dangling_tail",
+        "它的性能很好，每秒能够处理百万级别的请求，": "dangling_tail",
+    }
+    for text, why in cases.items():
+        assert fragment_q_reason(text) == why, text
+
+
+def test_fragment_question_keeps_real_questions():
+    """这些是正常题干（含曾被误杀的"就…""了解…"开头），不能判碎片。"""
+    kept = [
+        "什么是 JVM 类加载？",
+        "就你申请的这个职位，你认为你还欠缺什么？",
+        "了解哪些开源的中间件?缓存?消息?分布式框架?",
+        "数据倾斜。",
+        "解释如何在 Nginx 中获得当前的时间?",
+        "与临时表的区别是什么？",
+        "为何 Redis 单线程还这么快",
+        "HashMap 扩容机制",
+    ]
+    for text in kept:
+        assert fragment_q_reason(text) is None, text
+    # 空题干没有可补的内容，单独归为 "empty"
+    assert fragment_q_reason("") == "empty"

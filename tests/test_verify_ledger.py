@@ -358,6 +358,69 @@ def test_g10_skips_when_table_missing():
     con.close()
 
 
+def _g10_src_db(rows):
+    """rows: [(qtype, a_text, answer_source)]；旧库由调用方自己建不带 answer_source 的表。"""
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.execute("CREATE TABLE questions(qid INTEGER PRIMARY KEY, qtype TEXT, a_text TEXT, "
+                "answer_source TEXT)")
+    con.executemany("INSERT INTO questions(qtype, a_text, answer_source) VALUES(?,?,?)", rows)
+    con.commit()
+    return con
+
+
+def test_g10_passes_when_source_column_present_and_clean():
+    con = _g10_src_db([("八股", "答案", "")] * 90 + [("八股", "答案", "llm")] * 9
+                      + [("八股", "答案", "llm_unverified")])
+    g = vl.g10_answer_availability(con)
+    assert g["state"] == "PASS"
+    assert g["detail"]["by_source"]["llm_unverified"] == 1
+    assert g["detail"]["source_detail"]["unverified_ratio"] == 0.01
+    con.close()
+
+
+def test_g10_warns_when_unverified_ratio_too_high():
+    """未复核补答铺开而没人复核 → WARN（不阻断），提醒安排 --accept。"""
+    con = _g10_src_db([("八股", "答案", "")] * 70 + [("八股", "答案", "llm_unverified")] * 30)
+    g = vl.g10_answer_availability(con)
+    assert g["state"] == "WARN" and not g["fails"]
+    assert g["detail"]["warnings"][0]["kind"] == "unverified_backfill_ratio"
+    con.close()
+
+
+def test_g10_records_refused_ratio_without_extra_threshold():
+    """拒答行本身没有答案，占比已被空答案分层阈值覆盖：只记读数，不再叠一条告警。
+
+    首版曾给拒答率设 0.10 软阈值，实测任何触发它的数据都必然先撞上 4.5% 的八股硬线
+    （拒答率 ≤ 空答案率），属重复判据。
+    """
+    con = _g10_src_db([("八股", "答案", "llm")] * 88 + [("八股", "", "llm_refused")] * 12)
+    g = vl.g10_answer_availability(con)
+    assert g["state"] == "FAIL"
+    assert {f["scope"] for f in g["fails"]} == {"全局", "qtype=八股"}
+    assert g["detail"]["source_detail"]["refused_ratio"] == 0.12
+    assert not g["detail"]["warnings"]
+    con.close()
+
+
+def test_g10_fails_when_unverified_row_has_no_answer():
+    """`llm_unverified` 却是空答案 = 写库逻辑矛盾，属于硬失败。"""
+    con = _g10_src_db([("八股", "答案", "")] * 99 + [("八股", "", "llm_unverified")])
+    g = vl.g10_answer_availability(con)
+    assert g["state"] == "FAIL"
+    assert g["fails"][0]["scope"] == "answer_source=llm_unverified"
+    con.close()
+
+
+def test_g10_tolerates_old_db_without_source_column():
+    """旧库没 answer_source 列：只记 why，不因缺列改判定、也不伪造读数。"""
+    con = _g10_db([("八股", None)] + [("八股", "答案")] * 98)
+    g = vl.g10_answer_availability(con)
+    assert g["state"] == "PASS"
+    assert "why" in g["detail"]["source_detail"]
+    con.close()
+
+
 # ---------------- G5 ----------------
 def test_g5_src_missing_and_orphan_99(mini_env):
     kb = mini_env["kb"]
