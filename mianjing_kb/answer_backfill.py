@@ -142,6 +142,9 @@ def reject(conn, items: dict[int, str], *, source: str = "manual") -> dict:
     """回滚一条补答并记下"为什么不补"：清正文、标 `rejected`、写 `q_reject_log`。
 
     守卫：只动"LLM 写的"或"本来就空"的行，绝不碰有原文答案的题。
+    背书字段 `answer_confirmed_at`/`answer_confirmer` 故意不清：它们是"最近一次
+    人工确认"的历史记录，答案是否有效由 `answer_state` 表达（驳回后为 rejected）；
+    清掉会让"谁在何时放行过"不可追溯（2026-12-16 调整，原为清空）。
     留痕是重点——`rejected` 状态本身不解释原因，理由只存这里（迁移 029）。
     """
     rolled = 0
@@ -152,8 +155,7 @@ def reject(conn, items: dict[int, str], *, source: str = "manual") -> dict:
                 continue                        # qid 不存在：不写孤儿日志
             rolled += conn.execute(
                 "UPDATE questions SET a_text='', answer_source='', answer_model=NULL, "
-                "answered_at=NULL, answer_state=?, answer_confirmed_at=NULL, "
-                "answer_confirmer=NULL WHERE qid=? "
+                "answered_at=NULL, answer_state=? WHERE qid=? "
                 # 判空必须走 ANSWER_BLANK_SQL：`a_text='\r'` 这类只含空白字符的行
                 # 用 `COALESCE(a_text,'')=''` 会判成"有答案"，于是要点句被守卫挡下、
                 # 状态改不成 rejected（2026-12-15 实测 9 条）。

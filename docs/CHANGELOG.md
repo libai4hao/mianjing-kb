@@ -6,6 +6,12 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-16（答案背书：驳回保留历史确认记录）
+
+- **`mianjing_kb/answer_backfill.py`**：`reject()` 不再清空 `answer_confirmed_at` /
+  `answer_confirmer`（保留"最近一次人工确认"的历史，是否有效看 `answer_state`）；
+  测试改为 `test_reject_keeps_previous_confirmation_as_history`，`docs/70` §14.1 / §14.13 同步。
+
 ## 2026-12-16（chunker：整行加粗的目录条目不再成题）
 
 - **`kb/chunker.py`**：新增 `_strip_toc_emphasis` + `_is_toc_line`（先剥行首尾 `*_` 再匹配
