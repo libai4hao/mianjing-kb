@@ -6,6 +6,27 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（第四轮：剩余遗留项评估后按推荐处置）
+
+本轮只做评估与校验补口，**未改检索口径、未跑 refresh**；线上库与指标不变。
+
+- **期望项存活校验扩到完整键**（`eval_retrieval.py`）：新增 `_live_full_keys` / `_expected_full_keys`，
+  报告增 `doc_keys_checked` 与 `reanchored_expectations`（带 `live_q_keys`，提示该归一题干现存于哪些文档）。
+  金标写的 `doc_hash` 已退役、但归一题干仍在库内时，记成"重新锚定"警告——**不剔除、不改退出码**
+  （recall 按 `q_norm_hash` 匹配，指标不受影响），CLI 打印提示，`--strict-expectations` 仍只对
+  `stale_expectations` 生效；`refresh.g9` 的 details 带上 `reanchored_expectations=N` 供人工复核。
+  生产库复跑：`stale=0 / reanchored=0`，指标不变。
+- **n-gram 降级层 24 项截断：评估后保留上限**。实测金标 50 条无一条触发（最大 18 项）；
+  上限 24/48/96 三档耗时无差别（93~103 ms）；49 字查询不截断（38 项）时 top10 有 6 条变成无关题
+  （OR 项变多稀释 bm25）。结论是放宽会变差，截断保留为噪声护栏——把"截断＝只检索前半句"写进
+  `ngram_terms` docstring，并加 `tests/test_search.py::test_ngram_terms_caps_at_max_and_keeps_head` 锁住。
+- **其余三项遗留评估后维持现状**（详见 `docs/69` §九）：金标 `reviewed` 仍不代标（人工审核清单复核仍与
+  线上库一致，hybrid top5 完全命中 25/50）；`⺓`(U+2E93) 那处 OCR 误识不改源文档（已定位到
+  `qid=214060` / `eee6e81dbe776a96`，在答案的"什⺓帽子"）；金标不扩样（扩样须配人工审核）。
+- 验证：`ruff` 全绿；`pytest --ignore=tests/integration` **1,801 passed / 6 xfailed**；
+  `privacy_scan` 0 命中；`doc_audit` 73 份通过；生产金标复跑指标不变（hybrid 0.6023 / 0.4701 /
+  nDCG 0.5130，域外误命中 0.0），`--strict-expectations` 退出码 0。
+
 ## 2026-12-15（第三轮：code review + 文档一致性复核的修复）
 
 本轮只做审计与修复，**未改检索口径、未跑 refresh**；线上库与指标不变。

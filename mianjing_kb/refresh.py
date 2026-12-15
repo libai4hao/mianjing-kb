@@ -646,8 +646,13 @@ def g9_golden_queries(shadow: Path) -> dict:
     recall = res.get("recall_at_5")
     reviewed = res.get("reviewed_count") or 0
     stale = res.get("stale_expectations") or []
+    reanchored = res.get("reanchored_expectations") or []
     details = [f"recall@5={recall}", f"mode={mode}", f"reviewed={reviewed}/{res.get('queries')}",
                f"scored={res.get('scored_queries')}"]
+    if reanchored:
+        # 完整键漂移不影响指标（recall 按 q_norm_hash 匹配），只写进 details 供人工复核，
+        # 不改门禁状态——金标指向已退役文档是台账问题，不是检索质量问题。
+        details.append(f"reanchored_expectations={len(reanchored)}")
     if stale:
         details.append(f"stale_expectations={len(stale)}")
         return {**base, "state": "WARN", "details": details,

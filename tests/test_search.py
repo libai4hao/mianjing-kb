@@ -729,3 +729,19 @@ def test_vector_search_unavailable_when_extension_not_loaded(monkeypatch):
     finally:
         con.close()
 
+
+def test_ngram_terms_caps_at_max_and_keeps_head():
+    """超长查询按 NGRAM_MAX_TERMS 截断尾部（只检索前半句）——这是有意的噪声护栏。
+
+    2026-12-15 实测：49 字查询不截断（38 项）时 top10 有 6 条变成无关题，OR 项变多会
+    稀释 bm25 排序；耗时无差别。金标 50 条无一条触发上限。
+    """
+    long_q = "我在项目里用到了 Spring 的事务注解但是发现事务没有生效请问可能是什么原因导致的应该怎么排查"
+    terms = S.ngram_terms(S.normalize_search_text(long_q))
+    assert len(terms) == S.NGRAM_MAX_TERMS
+    # 头部保留：拉丁实体词在前，随后是第一个中文 run 的 3-gram
+    assert terms[0] == "Spring"
+    assert terms[1] == "我在项"
+    # 短查询不触发截断
+    assert len(S.ngram_terms("事务失效怎么办")) < S.NGRAM_MAX_TERMS
+

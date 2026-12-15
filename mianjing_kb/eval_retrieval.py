@@ -15,6 +15,12 @@ Golden Query 口径：
   失效项从分母里剔除并计入 `stale_expectations`（`--strict-expectations` 下 exit 2），
   否则指标会在无人察觉的情况下被"死期望"压低。
 
+2026-12-15 补口（完整键漂移）：
+- 存活校验另按**完整键** `doc_hash:q_norm_hash` 复核一遍：源文档退役/重切后，金标写的
+  完整键会失效，但同一归一题干仍在别的文档下。recall 按 `q_norm_hash` 匹配，**指标不受影响**，
+  所以不剔除、不改退出码，只记入 `reanchored_expectations` 并提示重新锚定——否则人工审核清单
+  会显示"库内找不到"，而门禁与指标都看不出来。
+
 用法：
     python -m mianjing_kb.eval_retrieval --queries eval/demo_queries.yaml --db <面经库.db> --k 5
     python -m mianjing_kb.eval_retrieval --golden eval/golden_queries.yaml --db <面经库.db> --mode kw
@@ -171,7 +177,39 @@ def _ndcg(ranked: list[str], rel: dict[str, float], k: int) -> float:
     return _dcg(gains) / denom if denom else 0.0
 
 
-def _one_query(con, item: dict, k: int, mode: str, live: set[str] | None = None) -> dict:
+def _expected_full_keys(item: dict) -> list[str]:
+    """这条查询声明的**完整键**（`doc_hash:q_norm_hash`），含 expect_q_keys 与 relevance。"""
+    raw = [str(x) for x in (item.get("expect_q_keys") or []) if x]
+    raw += [str(e.get("q_key") or "") for e in (item.get("relevance") or []) if e.get("q_key")]
+    return list(dict.fromkeys(k for k in raw if ":" in k))
+
+
+def _live_full_keys(con, qnorm_keys: list[str]) -> dict[str, list[str]] | None:
+    """{q_norm_hash: [库内完整键 ...]}；没法判定时返回 None＝没判过。
+
+    用来发现 **doc_hash 漂移**：金标写的完整键已失效（源文档退役 / 定向重切），
+    但同一归一题干仍在别的文档下。recall 按 `q_norm_hash` 匹配，**指标不受影响**，
+    所以不能当失效项剔除；但金标指向了一份已退役的文档，人工审核清单会显示"库内找不到"，
+    必须显式记成"重新锚定"警告，而不是静默通过。
+    """
+    if not qnorm_keys:
+        return None
+    try:
+        rows = con.execute(
+            "SELECT q_norm_hash, COALESCE(NULLIF(q_key,''), doc_hash || ':' || q_norm_hash) "
+            "FROM questions WHERE q_norm_hash IN (%s)" % ",".join("?" for _ in qnorm_keys),
+            qnorm_keys).fetchall()
+    except Exception:  # noqa: BLE001 —— 旧库/测试小库没有 q_key/doc_hash 列
+        return None
+    out: dict[str, set] = {}
+    for qn, full in rows:
+        if qn:
+            out.setdefault(str(qn), set()).add(str(full or ""))
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def _one_query(con, item: dict, k: int, mode: str, live: set[str] | None = None,
+               live_full: dict[str, list[str]] | None = None) -> dict:
     q = item["query"]
     fn = {"kw": S.keyword_search, "vec": S.vector_search, "hybrid": S.hybrid_search}[mode]
     rows = fn(con, q, **_search_kwargs(item, k))
@@ -200,6 +238,14 @@ def _one_query(con, item: dict, k: int, mode: str, live: set[str] | None = None)
     stale = sorted({x for x in scored_keys if live is not None and x not in live})
     if stale:
         rel = {key: g for key, g in rel.items() if key not in stale}
+    # 完整键漂移：归一题干还在，但金标写的 doc_hash 已退役 → 记"重新锚定"警告。
+    # 不剔除、不影响指标（recall 按 q_norm_hash 匹配），只把"金标指向已退役文档"这件事显式说出来。
+    reanchored = []
+    if live_full is not None:
+        for raw in _expected_full_keys(item):
+            qn = _qid(raw)
+            if qn in live_full and raw not in live_full[qn]:
+                reanchored.append({"q_key": raw, "live_q_keys": live_full[qn]})
     # recall 只认正分级（grade>0）；grade 0 的键不给召回记分
     relevant = {k for k, g in rel.items() if g > 0}
     top5 = set(ids[:5])
@@ -218,6 +264,7 @@ def _one_query(con, item: dict, k: int, mode: str, live: set[str] | None = None)
         "recall_at_5": recall5, "mrr_at_10": mrr10, "ndcg_at_10": ndcg10,
         "no_answer_false_positive": (bool(rows) if not relevant and not declared else None),
         "stale_expectations": stale,
+        "reanchored_expectations": reanchored,
         "top_question": (rows[0].get("q_text") if rows else None),
     }
 
@@ -225,8 +272,11 @@ def _one_query(con, item: dict, k: int, mode: str, live: set[str] | None = None)
 def evaluate_golden(db: Path, queries: list[dict], k: int = 10, mode: str = "kw") -> dict:
     con = S._con(db)
     try:
-        live = _live_qnorm(con, _expected_keys(queries))
-        details = [_one_query(con, item, k, mode, live=live) for item in queries]
+        keys = _expected_keys(queries)
+        live = _live_qnorm(con, keys)
+        live_full = _live_full_keys(con, keys)
+        details = [_one_query(con, item, k, mode, live=live, live_full=live_full)
+                   for item in queries]
     finally:
         con.close()
     answered = [d for d in details if d["recall_at_5"] is not None]
@@ -241,6 +291,9 @@ def evaluate_golden(db: Path, queries: list[dict], k: int = 10, mode: str = "kw"
     per_topic = {t: {"queries": len(v), "recall_at_5": mean(v)} for t, v in topics.items()}
     stale = [{"query": d["query"], "q_norm_hash": h}
              for d in details for h in d.get("stale_expectations") or []]
+    # 完整键漂移（doc_hash 退役、归一题干仍在）：指标不受影响，只做警告，不剔除分母
+    reanchored = [{"query": d["query"], **r}
+                  for d in details for r in d.get("reanchored_expectations") or []]
     # 期望项全失效 → 该条不可记分（分母剔除），单列出来避免"少了几条"无人察觉
     unscoreable = [d["query"] for d in details
                    if d.get("stale_expectations") and d["recall_at_5"] is None
@@ -254,7 +307,9 @@ def evaluate_golden(db: Path, queries: list[dict], k: int = 10, mode: str = "kw"
         "reviewed_count": sum(1 for d in details if d.get("reviewed") is True),
         "scored_queries": len(answered),
         "expectations_checked": live is not None,
+        "doc_keys_checked": live_full is not None,
         "stale_expectations": stale,
+        "reanchored_expectations": reanchored,
         "unscoreable_queries": unscoreable,
         "details": details,
     }
@@ -311,6 +366,15 @@ def main(argv=None) -> int:
             print(json.dumps(msg, ensure_ascii=False))
             if args.strict_expectations:
                 return 2
+        reanchored = res.get("reanchored_expectations") or []
+        if reanchored:
+            # doc_hash 漂移：指标不受影响（recall 按 q_norm_hash 匹配），所以只提示、不改退出码。
+            # 但金标指向已退役文档会让人工审核清单显示"库内找不到"，必须显式说出来。
+            print(json.dumps({
+                "warning": f"{len(reanchored)} 个金标期望项的完整键已失效（源文档退役/重切），"
+                           "同一归一题干仍在库内——指标不受影响，金标需重新锚定 doc_hash",
+                "reanchored_expectations": reanchored[:20],
+                "hint": "把 expect_q_keys/relevance 的 q_key 改指 live_q_keys 里的现值"}, ensure_ascii=False))
         score = res["recall_at_5"]
         if score is None:
             # R6-30：全部 golden 题都无可记分相关项（recall 为空）时旧口径 `or 0.0`

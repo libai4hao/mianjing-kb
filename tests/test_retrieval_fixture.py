@@ -92,3 +92,29 @@ def test_fixture_stale_expectation_is_rejected(tmp_path):
     rc = E.main(["--golden", str(FIX / "golden.yaml"), "--db", str(db),
                  "--mode", "kw", "--min-recall", "0.0", "--strict-expectations"])
     assert rc == 2
+
+
+def test_fixture_doc_hash_drift_is_reported_not_stale(tmp_path):
+    """完整键漂移：归一题干还在、doc_hash 变了 → 记 reanchored 警告，指标不受影响、不 exit 2。
+
+    模拟"源文档退役、同一归一题干换到别的文档下"：把库里所有题的 doc_hash/q_key 前缀
+    从 fixture 改成 other。recall 按 q_norm_hash 匹配，所以指标必须不变；但金标写的是
+    `fixture:fXX`，必须被点名成"重新锚定"，不能静默通过（人工审核清单会显示库内找不到）。
+    """
+    db = _build(tmp_path / "drift.db")
+    con = sqlite3.connect(str(db))
+    con.execute("UPDATE questions SET doc_hash='other', q_key='other:' || q_norm_hash")
+    con.commit()
+    con.close()
+
+    res = E.evaluate_golden(db, E.load_queries(FIX / "golden.yaml"), k=10, mode="kw")
+    assert res["doc_keys_checked"] is True
+    assert res["stale_expectations"] == []          # 归一题干都在，不算失效
+    assert res["reanchored_expectations"]            # 但必须点名
+    first = res["reanchored_expectations"][0]
+    assert first["q_key"].startswith("fixture:") and first["live_q_keys"] == [first["q_key"].replace("fixture:", "other:")]
+
+    # 指标不受影响 → 严格模式也不该拦（stale 为空）
+    rc = E.main(["--golden", str(FIX / "golden.yaml"), "--db", str(db),
+                 "--mode", "kw", "--min-recall", "0.0", "--strict-expectations"])
+    assert rc == 0
