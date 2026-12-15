@@ -1452,3 +1452,77 @@ def test_extract_missing_db_does_not_create(tmp_path, capsys):
     assert extract.main(["--db", str(missing)]) == 2
     assert not missing.exists()
     assert "数据库不存在" in capsys.readouterr().err
+
+# ---------------- 031 source_batch: 补漏行重抽保留（2026-12-16） ----------------
+
+def _insert_supplement(conn, doc_hash, seq, q_text, *, q_norm="", q_norm_hash="",
+                       topic=None, answer_state="missing", source_batch="mjrepair-fill"):
+    conn.execute(
+        "INSERT INTO questions(doc_hash, seq, q_text, a_text, q_norm, q_norm_hash,"
+        " q_key, simhash, span_start, span_end, extracted_at, answer_state,"
+        " source_batch, topic) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (doc_hash, seq, q_text, "", q_norm, q_norm_hash, f"{doc_hash}:sup{seq}",
+         0, 0, 0, "now", answer_state, source_batch, topic))
+
+
+def test_migration_031_adds_source_batch_column(tmp_env):
+    _corpus, conn = tmp_env
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
+    assert "source_batch" in cols
+
+
+def test_store_preserves_supplement_rows_on_reextract(tmp_env):
+    """重抽文档时，mjrepair-fill 补充行不能被 DELETE 掉；seq 顺延到新题之后。"""
+    corpus, conn = tmp_env
+    h1, _ = _seed_doc(conn, corpus, "a.md", MD_A)
+    for seq, q in enumerate(["补充题一？", "补充题二？", "补充题三？"], 1):
+        _insert_supplement(conn, h1, seq, q, q_norm=f"补充题{seq}",
+                           q_norm_hash=f"sup{seq:016d}", topic=("旧主题" if seq == 1 else None))
+    conn.commit()
+
+    rows = extract.extract_doc(h1, corpus / "a.md")
+    assert [r["seq"] for r in rows] == [1, 2]
+    # 补充行带 govened 字段（topic）也不得触发 StateLossError
+    extract.store(conn, h1, rows)
+    conn.commit()
+
+    got = [dict(r) for r in conn.execute(
+        "SELECT seq, q_text, source_batch, topic, qid FROM questions "
+        "WHERE doc_hash=? ORDER BY seq", (h1,))]
+    assert len(got) == 5
+    extracted = [g for g in got if not (g["source_batch"] or "")]
+    supplements = [g for g in got if g["source_batch"] == "mjrepair-fill"]
+    assert [g["seq"] for g in extracted] == [1, 2]
+    assert [g["seq"] for g in supplements] == [3, 4, 5]      # 顺延，避开 UNIQUE(doc_hash,seq)
+    assert [g["q_text"] for g in supplements] == ["补充题一？", "补充题二？", "补充题三？"]
+    assert supplements[0]["topic"] == "旧主题"                # 原来的治理值还在
+
+
+def test_store_supersedes_supplement_when_reextract_finds_same_question(tmp_env):
+    """新抽取结果里出现同 q_norm_hash 的题 → 补充行转正覆盖，不留下重复题。"""
+    corpus, conn = tmp_env
+    h1, _ = _seed_doc(conn, corpus, "a.md", MD_A)
+    rows = extract.extract_doc(h1, corpus / "a.md")
+    target = rows[0]
+    _insert_supplement(conn, h1, 1, target["q_text"], q_norm=target["q_norm"],
+                       q_norm_hash=target["q_norm_hash"])
+    conn.commit()
+
+    extract.store(conn, h1, rows)
+    conn.commit()
+    n = conn.execute("SELECT COUNT(*) FROM questions WHERE doc_hash=?", (h1,)).fetchone()[0]
+    assert n == len(rows)
+    assert conn.execute("SELECT COUNT(*) FROM questions WHERE doc_hash=? AND "
+                        "COALESCE(source_batch,'')<>''", (h1,)).fetchone()[0] == 0
+
+
+def test_store_delete_still_replaces_extracted_rows(tmp_env):
+    """回归：没有补充行时，store 仍然整篇替换抽取行（计数不翻倍）。"""
+    corpus, conn = tmp_env
+    h1, _ = _seed_doc(conn, corpus, "a.md", MD_A)
+    rows = extract.extract_doc(h1, corpus / "a.md")
+    extract.store(conn, h1, rows)
+    extract.store(conn, h1, rows)
+    conn.commit()
+    assert conn.execute("SELECT COUNT(*) FROM questions WHERE doc_hash=?",
+                        (h1,)).fetchone()[0] == len(rows)

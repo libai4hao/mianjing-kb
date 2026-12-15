@@ -800,6 +800,18 @@ def _ensure_answer_confirm(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE questions ADD COLUMN {col} TEXT")
 
 
+def _ensure_question_source_batch(conn: sqlite3.Connection) -> None:
+    """031：补题来源标记（2026-12-16）。
+
+    外挂补漏工具（mj-chunk-repair）导入的题目带 `source_batch='mjrepair-fill'`；
+    抽取器重抽同一篇文档时按该列区分"可替换的抽取行"与"需保留的补充行"，
+    导入器也靠它判断目标库是否具备来源隔离能力。老库补列即可，已是 NULL 的行
+    语义不变（= 主抽取器产出）。
+    """
+    if not _column_exists(conn, "questions", "source_batch"):
+        conn.execute("ALTER TABLE questions ADD COLUMN source_batch TEXT")
+
+
 def _ensure_q_reject_log(conn: sqlite3.Connection) -> None:
     """029：补答拒绝留痕（2026-12-15）。
 
@@ -852,6 +864,7 @@ MIGRATIONS = [    ("001_init", _init_schema),
     ("028_golden_human_confirm", _ensure_golden_human_confirm),
     ("029_q_reject_log", _ensure_q_reject_log),
     ("030_answer_confirm", _ensure_answer_confirm),
+    ("031_question_source_batch", _ensure_question_source_batch),
 ]
 
 
@@ -1022,7 +1035,8 @@ REQUIRED = {
                          "parent_dir", "source_count", "sources_json"),
     "questions": ("qid", "doc_hash", "topic", "difficulty", "tags",
                   "position", "quality", "canonical_q", "q_key",
-                  "answer_state", "answer_source", "answer_model", "answered_at"),
+                  "answer_state", "answer_source", "answer_model", "answered_at",
+                  "source_batch"),
     "labels_staging": ("q_norm_hash", "prompt_tokens", "completion_tokens",
                        "review_state", "review_model", "review_note",
                        "position", "quality", "canonical_q", "tag_norm_hits"),

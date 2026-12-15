@@ -401,8 +401,13 @@ def _prepare_rows_preserving_state(conn, doc_hash: str, rows: list[dict], *,
     # q_text 必须一起读：T43 的库内快照靠它跟新题做「包含 / 相似度」匹配，
     # 只存 hash 的话 hash 一变就再也挂不回去（快照等于白存）。
     select_cols = ["qid", "q_norm_hash", "q_text", *tracked]
+    # 补漏导入行（source_batch 非空，如 mjrepair-fill）重抽时由 store 保留/转正，
+    # 不参与"旧行被替换、治理数据丢失"的判定。
+    supp_filter = (" AND COALESCE(source_batch,'')=''"
+                   if "source_batch" in columns else "")
     old_rows = [dict(zip(select_cols, row)) for row in conn.execute(
-        f"SELECT {','.join(select_cols)} FROM questions WHERE doc_hash=? ORDER BY qid", (doc_hash,)
+        f"SELECT {','.join(select_cols)} FROM questions "
+        f"WHERE doc_hash=?{supp_filter} ORDER BY qid", (doc_hash,)
     ).fetchall()]
     new_rows = [dict(r) for r in rows]
 
@@ -582,11 +587,46 @@ def _prepare_rows_preserving_state(conn, doc_hash: str, rows: list[dict], *,
 
 def store(conn, doc_hash: str, rows: list[dict], *, allow_state_loss: bool = False,
           snapshot_state: bool = False, loss_report: dict | None = None) -> int:
-    """按稳定题干 hash 继承答案和治理字段，再替换该文档的题目。"""
+    """按稳定题干 hash 继承答案和治理字段，再替换该文档的题目。
+
+    补漏导入行（`questions.source_batch` 非空，如 `mjrepair-fill`）重抽时保留：
+    - 新抽取结果里出现同 `q_norm_hash` 的题 → 补充行被转正覆盖，删除补充行；
+    - 其余补充行原样保留，seq 顺延到新题之后（避开 `UNIQUE(doc_hash, seq)`）。
+    这样主库重抽不会再把补充题一笔勾销（旧实现 `DELETE ... WHERE doc_hash=?` 全删）。
+    """
     rows = _prepare_rows_preserving_state(
         conn, doc_hash, rows, allow_state_loss=allow_state_loss,
         snapshot_state=snapshot_state, loss_report=loss_report)
-    conn.execute("DELETE FROM questions WHERE doc_hash=?", (doc_hash,))
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
+    supplement: list[dict] = []
+    if "source_batch" in columns:
+        supplement = [dict(r) for r in conn.execute(
+            "SELECT qid, q_norm_hash, seq FROM questions WHERE doc_hash=? "
+            "AND COALESCE(source_batch,'')<>'' ORDER BY seq, qid", (doc_hash,)).fetchall()]
+        conn.execute(
+            "DELETE FROM questions WHERE doc_hash=? AND COALESCE(source_batch,'')=''",
+            (doc_hash,))
+    else:                                          # 未迁移 031 的老库：退回旧行为
+        conn.execute("DELETE FROM questions WHERE doc_hash=?", (doc_hash,))
+    if rows and supplement:
+        new_hashes = {str(r.get("q_norm_hash") or "") for r in rows} - {""}
+        kept = []
+        for s in supplement:
+            if str(s.get("q_norm_hash") or "") in new_hashes:
+                conn.execute("DELETE FROM questions WHERE qid=?", (s["qid"],))
+            else:
+                kept.append(s)
+        if kept:
+            max_seq = max(int(r.get("seq") or 0) for r in rows)
+            old_max = max(int(s.get("seq") or 0) for s in kept)
+            # 两段式改 seq：直接改成 max_seq+i 可能撞上另一条补充行的旧 seq
+            temp_base = max(max_seq, old_max) + len(kept) + 1
+            for offset, s in enumerate(kept, 1):
+                conn.execute("UPDATE questions SET seq=? WHERE qid=?",
+                             (temp_base + offset, s["qid"]))
+            for offset, s in enumerate(kept, 1):
+                conn.execute("UPDATE questions SET seq=? WHERE qid=?",
+                             (max_seq + offset, s["qid"]))
     if rows:
         cols = ",".join(rows[0])
         ph = ",".join("?" for _ in rows[0])
