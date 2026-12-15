@@ -8,10 +8,14 @@
 #   （标注准确率 topic 0.83 / qtype 0.75 / difficulty 0.75），恒等值硬过滤会把正确题滤掉，
 #   同一份金标 hybrid Recall@5 带过滤 0.2955 / 不过滤 0.4773。
 # - 期望项按 q_norm_hash 校验是否仍在库内；失效项由 eval_retrieval 自动从分母剔除并记入
-#   `stale_expectations`（`--strict-expectations` 下 exit 2）。当前已知失效：
-#   * `07ae97283fe38bfa:e9dbca11bfb5ffce`（"HashMap 的工作原理是什么"）——源文档
-#     `集合框架.md` 经 T41 定向重切后该题已不存在，2 条查询（exact / short）暂不可记分，
-#     待人工决定是删除还是改指现存题。
+#   `stale_expectations`（`--strict-expectations` 下 exit 2）。
+# - 2026-12-15 重新锚定（处理 P0-1 遗留的最后 2 条死期望）：
+#   * `07ae97283fe38bfa:e9dbca11bfb5ffce`（"HashMap 的工作原理是什么"）——源文档 `集合框架.md`
+#     经 T41 定向重切后该题已不存在。原计划"待人工决定删除还是改指"，本轮按"改指现存题"处理：
+#     exact 查询改指 `34cf2454aebfe34d:8b1954aa57287894`（"HashMap 的工作原理，你搞懂了吗？"，
+#     措辞几乎一致），short 查询改指 `5f97801529d6416f:2c7446345d90e25f`（"HashMap的底层实现"，
+#     答案 1,571 字，库内最完整的一道）。**仍标 reviewed: false**——改指是 agent 的口径判断，
+#     不等于人工审核通过。
 # - 3 条 GET/POST 期望项已按归一器换版后的现值重新锚定
 #   （`1856ba1374e40477` → `96a5ca754bda895d`，同一 doc_hash `1239c157c5f26cf6`、同一题干，
 #   差异来自 NFKC 折叠康熙部首"⼀"）。
@@ -21,10 +25,10 @@ queries:
   - query: "HashMap 的工作原理是什么"
     topic: "Java基础"
     category: exact
-    expect_q_keys: ["07ae97283fe38bfa:e9dbca11bfb5ffce"]
-    relevance: [{q_key: "07ae97283fe38bfa:e9dbca11bfb5ffce", grade: 3}]
+    expect_q_keys: ["34cf2454aebfe34d:8b1954aa57287894"]
+    relevance: [{q_key: "34cf2454aebfe34d:8b1954aa57287894", grade: 3}]
     reviewed: false
-    reviewer: "待人工审核（首版候选）"
+    reviewer: "待人工审核（首版候选；2026-12-15 由 agent 改指现存题）"
   - query: "MySQL 中有哪几种锁"
     topic: "MySQL"
     category: exact
@@ -267,10 +271,10 @@ queries:
   - query: "HashMap"
     topic: "Java基础"
     category: short
-    expect_q_keys: ["07ae97283fe38bfa:e9dbca11bfb5ffce"]
-    relevance: [{q_key: "07ae97283fe38bfa:e9dbca11bfb5ffce", grade: 3}]
+    expect_q_keys: ["5f97801529d6416f:2c7446345d90e25f"]
+    relevance: [{q_key: "5f97801529d6416f:2c7446345d90e25f", grade: 3}]
     reviewed: false
-    reviewer: "待人工审核（首版候选）"
+    reviewer: "待人工审核（首版候选；2026-12-15 由 agent 改指现存题）"
   - query: "InnoDB 隔离级别"
     topic: "MySQL"
     category: short

@@ -6,6 +6,22 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（refresh 落地：部首映射表补全 + HashMap 死期望改指 + 两次 refresh）
+
+- **修复首版归一器的漏洞**：CJK 部首补充块（U+2E80–U+2EFF）**没有 NFKC 兼容分解**，首版只做 NFKC 等于没处理。
+  第一次 refresh 后实测线上仍残留 4,409 字符 / 24 码位 / 1,151 个字段行。`kb/textnorm.py` 补显式映射表
+  （Unicode `CJKRadicals.txt` 18.0 逐条照抄 + 按字符名与语料上下文核对的 8 条），并新增 `tests/test_textnorm.py`。
+  **故意不映射**歧义码位 `⺩`(U+2EA9) / `⺓`(U+2E93)——映射错等于改坏原文。
+- **HashMap 2 条死期望改指现存题**（用户授权"处理"）：exact → `34cf2454aebfe34d:8b1954aa57287894`、
+  short → `5f97801529d6416f:2c7446345d90e25f`；`--strict-expectations` 退出码 0，仍标 `reviewed: false`。
+- **跑了两次 refresh**（18:02 / 18:13），均 `vec.kind=auto_reembed`（`question_set_hash` 含 `q_text` 所致，符合预期），
+  G1–G5/G8/G10 全 PASS、G9 WARN，原子切换后旧库在 `rollback/` 可回滚。
+- 线上终值（k=10）：kw Recall@5 0.4659 / MRR 0.3116；hybrid **0.6023 / 0.4701**、nDCG 0.5130、域外误命中 **0.0**；
+  线上库 19,689 题 / 19,689 向量 / 1,323 篇 `doc_contents`，部首残留仅 10 字符（歧义码位）。
+- 验证：`ruff` 全绿；`pytest --ignore=tests/integration` **1,794 passed / 6 xfailed**；`privacy_scan` 0 命中；
+  `doc_audit` 73 份通过。
+- 已知局限：kw 通道没有相关性下限（`RELEVANCE_FLOOR` 标定的是向量距离），纯 kw 对域外查询仍返回结果（误命中 0.6667）。
+
 ## 2026-12-15（外部评审复核 + 全部 P0/P1 落地，见 `docs/69`）
 
 - **门禁**：新增 **G10 答案可用性**（空答案率按 `qtype` 分层，全局 ≤8%），进 `verify_ledger.ENFORCED_GATES`
