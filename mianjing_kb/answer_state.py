@@ -164,8 +164,12 @@ def main(argv=None) -> int:
                 if args.only_missing:
                     has_state = "answer_state" in {
                         r[1] for r in conn.execute("PRAGMA table_info(questions)")}
+                    # `missing` 是 `extract` 给"还没归因的空答案"写的显式标记（2026-12-15 起
+                    # 新行不再留 NULL），语义等同"未分类"——所以 --only-missing 必须把它
+                    # 也算进来，否则新抽出来的空答案永远停在 missing、等不到边界归因。
                     have = ({r[0] for r in conn.execute(
-                        "select qid from questions where coalesce(answer_state,'')<>''")}
+                        "select qid from questions "
+                        "where coalesce(answer_state,'') not in ('', 'missing')")}
                             if has_state else set())
                     res["state"] = {q: s for q, s in res["state"].items() if q not in have}
                     res["counts"] = dict(Counter(res["state"].values()))

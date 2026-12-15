@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -563,6 +564,9 @@ def rag_contexts(con, query: str, limit: int = 6, topic: str | None = None,
     qnorms = _qnorm_hashes(con, [r["qid"] for r in rows])
     for r in rows:
         r["_qnorm_hash"] = qnorms.get(r["qid"])
+    srcs = _answer_sources(con, [r["qid"] for r in rows])
+    for r in rows:
+        r["answer_source"] = srcs.get(r["qid"], "")
     rows = _dedupe_exact(rows)
     rows = _dedupe_clusters(con, rows)
     contexts = [_context_of(r, a_max) for r in rows][:limit]
@@ -585,6 +589,27 @@ def _qnorm_hashes(con, qids: list[int]) -> dict[int, str]:
             % ",".join("?" for _ in qids), qids).fetchall()
         return {int(r["qid"]): (r["q_norm_hash"] or "") for r in rows}
     except Exception:  # noqa: BLE001 —— 旧测试库/旧库没有 q_norm_hash 列
+        return {}
+
+
+def _answer_sources(con, qids: list[int]) -> dict[int, str]:
+    """`qid → answer_source`（`llm` = 本地模型补答）。
+
+    单独查而不是并进 `_SELECT`：老库/测试夹具还没有这一列，并进主查询会让所有检索路径
+    一起炸；这里缺列就退化成"全都不知道出处"（空串），检索本身不受影响。
+    """
+    if not qids:
+        return {}
+    try:
+        rows = con.execute(
+            "SELECT qid, COALESCE(answer_source,'') FROM questions WHERE qid IN (%s)"
+            % ",".join("?" for _ in qids), qids).fetchall()
+        return {int(r[0]): str(r[1] or "") for r in rows}
+    except sqlite3.OperationalError as ex:
+        # 只有"缺这一列"才降级成"不知道出处"；锁冲突、表不存在等一定要抛出去——
+        # 统统吞成空串会把 schema 漂移伪装成"这些题都是源文档答案"。
+        if "answer_source" not in str(ex):
+            raise
         return {}
 
 
@@ -693,6 +718,9 @@ def _context_of(row: dict, a_max: int) -> dict:
         "question": (row.get("q_text") or "")[:300],
         "answer": answer[:a_max],
         "has_answer": bool(answer),
+        # 答案出处：`llm` = 本地模型补答（2026-12-15 起随库发布）。补答不做事实性保证，
+        # 消费方要能对它降权/加"机器生成"标注，而不是与源文档答案混为一谈。
+        "answer_source": row.get("answer_source") or "",
         "source": sources[0] if sources else None,
         # 评审 T53：`_SELECT` 特意区分 source=COALESCE(d.file_name, md_rel) 与 source_path=md_rel，
         # 原实现两个字段都取 sources[0]，RAG 消费方拿到的 source_path 是源文件名、定位不到原文 md。

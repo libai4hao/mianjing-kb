@@ -142,6 +142,18 @@ def test_rag_contexts(mini_db):
     assert ctx[0]["has_answer"] is True         # 有答案：消费方可以直接渲染答案块
 
 
+def test_rag_contexts_exposes_answer_source(mini_db):
+    """答案出处要随 context 出来：`llm` = 本地模型补答，消费方据此降权/加标注。
+
+    生产库 2026-12-15 起带 `answer_source`；老库没有这一列时退化成空串，检索不受影响。
+    """
+    mini_db.execute("ALTER TABLE questions ADD COLUMN answer_source TEXT")
+    mini_db.execute("UPDATE questions SET answer_source='llm' WHERE q_text LIKE '%手写LRU%'")
+    mini_db.commit()
+    ctx = rag_contexts(mini_db, "手写LRU", 3)["contexts"]
+    assert ctx and ctx[0]["answer_source"] == "llm"
+
+
 def test_rag_contexts_flags_whitespace_answer_as_no_answer(mini_db):
     """只剩换行的 `a_text`（`char(10)||char(10)`）在库里非空、strip 后为空。
 

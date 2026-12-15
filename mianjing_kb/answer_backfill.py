@@ -67,7 +67,7 @@ def pick_targets(conn, limit: int = 0, states: tuple[str, ...] | None = None) ->
     """待补答：空答案、未留痕（或历史遗留的 llm_error）、非目录伪题。"""
     if int(limit) < 0:
         raise ValueError("limit 必须大于等于 0（0 表示不限制）")
-    states = states or ("boundary_gap", "no_answer_source", "ok")
+    states = states or ("missing", "boundary_gap", "no_answer_source", "ok")
     marks = ",".join("?" * len(states))
     sql = ("SELECT qid, q_text FROM questions "
            f"WHERE {ANSWER_BLANK_SQL} "
@@ -116,6 +116,11 @@ def _ask(cfg, q_text: str) -> tuple[str, str, dict, str]:
     if llm_client.is_truncated(r):
         return "", "llm_error", usage, f"truncated(finish_reason={r.get('finish_reason')})"
     if text.upper().startswith("NO_ANSWER"):
+        return "", REFUSED, usage, ""
+    # 哨兵出现在句中/句尾（"信息不足……仅输出一行：NO_ANSWER"）时，旧实现只判 startswith，
+    # 于是整段"我没法回答"的说明被当成答案写进库——实测命中 qid 218010。
+    # 只要正文里出现这个哨兵，语义就是"拒答"，按拒答处理，别让垃圾进库。
+    if "NO_ANSWER" in text.upper():
         return "", REFUSED, usage, ""
     return text, "llm", usage, ""
 

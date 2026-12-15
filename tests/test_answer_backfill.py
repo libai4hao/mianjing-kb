@@ -36,6 +36,15 @@ def test_pick_targets_skips_toc_noise_answered_and_marked(conn):
     assert got == [1, 4, 2]       # 3 目录伪题、5 已有答案被排除；4 太短留给 run 里筛
 
 
+def test_pick_targets_includes_unclassified_missing(conn):
+    """`missing` 是"未归因的空答案"，补答不该因为它没分类就跳过。"""
+    conn.execute("INSERT INTO questions (qid, doc_hash, seq, q_text, a_text, answer_state, "
+                 "q_norm, q_norm_hash, simhash, span_start, span_end, extracted_at) "
+                 "VALUES (6,'h6',6,'新抽出来的空答案题','','missing','n6','h6',0,0,1,'now')")
+    conn.commit()
+    assert 6 in [q for q, _ in ab.pick_targets(conn)]
+
+
 def test_run_writes_answer_with_provenance(conn, monkeypatch):
     def fake_chat(cfg, system, user, **kw):
         if "Redis" in user:
@@ -49,6 +58,21 @@ def test_run_writes_answer_with_provenance(conn, monkeypatch):
     assert row["a_text"] == "类加载分五个阶段。" and row["answer_source"] == "llm" and row["answer_model"]
     refused = conn.execute("SELECT a_text, answer_source FROM questions WHERE qid=2").fetchone()
     assert refused["a_text"] == "" and refused["answer_source"] == "llm_refused"
+
+
+def test_run_treats_sentinel_inside_text_as_refusal(conn, monkeypatch):
+    """哨兵写在句中（"…仅输出一行：NO_ANSWER"）也该按拒答处理，不能当答案写库。
+
+    实测命中 qid 218010：模型把"我没法回答"的理由连哨兵一起输出，旧实现只判
+    `startswith`，整段说明成了答案。
+    """
+    monkeypatch.setattr(
+        ab.llm_client, "chat",
+        lambda *a, **k: {"text": "该文本未提出具体问题，信息不足。仅输出一行：NO_ANSWER"})
+    res = ab.run(conn, [(1, "什么是 JVM 类加载？")], concurrency=1)
+    assert res["answered"] == 0 and res["refused"] == 1
+    row = conn.execute("SELECT a_text, answer_source FROM questions WHERE qid=1").fetchone()
+    assert row["a_text"] == "" and row["answer_source"] == "llm_refused"
 
 
 def test_run_dry_run_does_not_write(conn, monkeypatch):

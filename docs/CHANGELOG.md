@@ -6,6 +6,32 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（第九轮：空答案补答实跑 + 哨兵修复 + `answer_source` 落库）
+
+- **"未归因"口径对齐**：`answer_state --only-missing` 现在把 `missing` 与 `''` 一并视为未归因
+  （原先只认 `''`，判据修正后 `extract` 新写的 `missing` 行全被跳过），
+  `answer_backfill.pick_targets` 默认 state 池加 `missing`。归因实跑写入 1,352 行，
+  补答池 147 → 416。
+- **补答实跑 58 行**（本地 `qwen3.5:4b`，concurrency 2）：10 条批 answered 8 / refused 1、
+  50 条批 answered 43 / refused 6，合计 0.98 s/题。抽查发现 4 类问题，见下两条。
+- **哨兵判定修正**：`_ask()` 原先只判 `text.startswith("NO_ANSWER")`，模型把哨兵写在句中
+  （"…信息不足，仅输出一行：NO_ANSWER"）时整段说明被当答案写库（`218010`）。
+  现在正文含哨兵即按拒答处理。用例 `test_run_treats_sentinel_inside_text_as_refusal`。
+- **`answer_source` 进发布库 schema**：`build_db.py` 的 `questions` 加 `answer_source TEXT`，
+  `q_sql` / INSERT 同步；`search.rag_contexts` 的 context 增加 `answer_source`，
+  由独立 `_answer_sources()` 查询回填，**只有** `OperationalError` 且消息含列名（旧库缺列）
+  才降级空串。用例 `test_rag_contexts_exposes_answer_source`。
+- **回滚 9 条不该入库的补答**：1 条事实错误（`216189` 去哪儿上市时间，模型编成 2009-08-27
+  NASDAQ，实际 2013-11-01）、5 条 XML 标签碎片题干、2 条句中残句、1 条哨兵泄漏；
+  回滚带 `answer_source='llm'` 守卫，只清本轮 LLM 写的行。
+- **发布**：19,722 题不变，`questions` 带 `answer_source`（`''` 15,062 / `llm` 3,766 /
+  `llm_refused` 894）；G10 全局 0.0692 → 0.0679、八股 0.0306 → 0.0295、场景 0.1171。
+- 验证：`ruff` 全绿；`pytest` 全量 **1,819 passed / 5 skipped / 6 xfailed**；
+  `doc_audit` 74 份、`privacy_scan` 0 命中、`consistency_check` 全项、`chunk_regress`
+  基线一致；快照 `面经库-20261215-214110.db`。
+- **遗留**（`docs/70` §9.8）：碎片题干应先退役再放量补答；事实性错误目前只能人工抽查，
+  LLM 补答是否加"未复核"标记未定；`answer_source` 尚未纳入门禁口径。
+
 ## 2026-12-15（第八轮：空白答案判据 + answer_state 定标 + 检索侧 has_answer）
 
 - **空答案判据修正**：`TRIM(a_text)=''` 在 SQLite 里只去空格，`a_text='\n\n'` 的空壳全漏判

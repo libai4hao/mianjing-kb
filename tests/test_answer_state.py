@@ -225,6 +225,37 @@ def test_only_missing_apply_keeps_nonempty_historical_states(tmp_path, monkeypat
     assert rows[2] == answer_state.NO_SOURCE
 
 
+def test_only_missing_reclassifies_explicit_missing_marker(tmp_path, monkeypatch, capsys):
+    """`extract` 给新行写的 `missing` 等同"未归因"，`--only-missing` 要能重分类。
+
+    否则 2026-12-15 之后新抽出来的空答案会永远停在 `missing`，等不到边界归因，
+    `answer_backfill` 的文档级口径也就永远学不到"这篇到底是问题清单还是切坏了"。
+    """
+    import json
+    from mianjing_kb import answer_state
+    from mianjing_kb.kb import config, db
+
+    monkeypatch.setattr(config, "BUILD_DIR", tmp_path)
+    path = tmp_path / "kb.sqlite"
+    conn = db.connect(path)
+    conn.executemany(
+        "INSERT INTO questions (qid,doc_hash,seq,q_text,a_text,q_norm,q_norm_hash,"
+        "simhash,span_start,span_end,extracted_at,answer_state) VALUES (?,?,?,?,?,?,?,0,0,1,'now',?)",
+        [(1, "d", 1, "有答案", "源答案", "有答案", "h1", "boundary_gap"),
+         (2, "d", 2, "空答案", "", "空答案", "h2", "missing")])
+    conn.commit()
+    conn.close()
+
+    assert answer_state.main(["--db", str(path), "--only-missing", "--apply"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["apply"] is True
+    conn = sqlite3.connect(str(path))
+    rows = dict(conn.execute("SELECT qid, answer_state FROM questions"))
+    conn.close()
+    assert rows[1] == answer_state.GAP          # 已有状态不被改写
+    assert rows[2] == answer_state.NO_SOURCE    # missing 被重新归因
+
+
 def test_apply_holds_custom_db_lock_for_migrate_classify_and_backfill(tmp_path, monkeypatch, capsys):
     from mianjing_kb import answer_state
     from mianjing_kb.kb import config, db, wlock
