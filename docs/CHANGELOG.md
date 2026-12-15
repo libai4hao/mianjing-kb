@@ -6,6 +6,22 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（T113 收尾：两条重复文档在台账与磁盘上退役）
+
+- 口径：`541e8a8a2bcd0318`（763 题）与 `65c8c775b1c6f540`（171 题）的题干 hash 与兄弟文档完全重合
+  （763/763、171/171），退役只减少"同一内容的重复行"，不动去重题数、canonical、标签与检索口径。
+- 台账：`retire_questions --apply` 删 934 题 + `canonical_dependents`/`question_variants` 各 934 行，
+  914 簇 `recompute_canonical`（删 0 簇）；`document_products` 删 2 行（1,551 → 1,549）；
+  `questions` 21,539 → 20,605。两次写前热备份 `backups/kb-20261215-124126-732587.db`、
+  `…-124139-135200.db`。
+- 检索库：`refresh --reembed` PASS（G1–G5/G8），19,689 题 / 19,689 向量 / 205.5 MB 不变——
+  这 934 题原本就在发布池外；快照 `rollback/面经库-20261215-125028.db`。`verify_ledger` PASS。
+- 磁盘：旧名图片 945 张（核心讲 729 + 5.0 216，123.8 MB）+ `build/lazyimg_backup/题库_综合_JavaGuide面试突击版5.0.md`
+  送回收站；兄弟文档 729 / 216 张图片与 md 引用完好。
+- 有意保留：`source_documents` 2 行（`superseded`，行永远在）、`document_events` 1 行、
+  `gate_results` 1 行、`question_noise` 里这 2 篇的 102 行隔离记录。
+- 口径记录：`docs/29 §0.0.2` 记退役前后现测表，`docs/67 R11` 补退役段。
+
 ## 2026-12-15（T113 收口：`chunk_regress` 回归集换成员，不再指向被改名的 md）
 
 - 症状：`chunk_regress --check` FAIL（题 10,522 → 8,742、`prod_questions` 9,794 → 8,258），两篇报
