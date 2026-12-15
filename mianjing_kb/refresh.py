@@ -53,8 +53,8 @@ KNOWN_STATES = ("PASS", "WARN", "FAIL", "SKIP")
 PUBLISH_MANIFEST = "shadow_publish.json"
 PUBLISH_HISTORY_DIR = Path("manifests") / "refresh"
 REPO_ROOT = Path(__file__).resolve().parents[1]
-GOLDEN_MIN_RECALL = 0.40      # 2026-12-15 口径修正后实测 kw 0.50 / hybrid 0.58（k=10），
-# 留 20% 余量；旧值 0.10 是金标 topic 硬过滤 + 死期望项下的塌陷值，已不适用。
+GOLDEN_MIN_RECALL = 0.40      # 2026-12-15 三次 refresh 后终值实测 kw 0.4659 / hybrid 0.6023（k=10），
+# 门槛按较弱的 kw 定，kw 相对 0.40 约 14% 余量；旧值 0.10 是金标 topic 硬过滤 + 死期望项下的塌陷值，已不适用。
 
 
 def _atomic_write_json(path: Path, data: dict) -> None:

@@ -92,9 +92,14 @@ CREATE VIRTUAL TABLE questions_fts USING fts5(q_text, a_text, tokenize='trigram'
 
 
 def test_hybrid_degrades_to_kw(mini_db):
+    """无向量表时降级成纯 kw；返回行仍带 rrf（与主路径同契约，基线 0.0）。
+
+    2026-12-15：早前降级路径直接返回 kw 行、不带 rrf，与主路径契约不一致
+    （下游读 row["rrf"] 会 KeyError），已改为补 rrf。
+    """
     assert has_vec_table(mini_db) is False
     hits = hybrid_search(mini_db, "主从复制", 5)
-    assert len(hits) == 1 and "rrf" not in hits[0]
+    assert len(hits) == 1 and hits[0]["rrf"] == 0.0
 
 
 def test_source_resolution(mini_db):

@@ -55,12 +55,17 @@ def _search_kwargs(item: dict, k: int) -> dict:
 
     P0-1（2026-12-15）：`topic` 不再自动当硬过滤下推，只有显式的 `filter_topic` 才会。
     `topic` 保留为标注字段，供 `per_topic_recall_at_5` 分组统计。
+
+    2026-12-15 补口：`qtype` / `difficulty` 同步改成只有 `filter_*` 才下推。
+    原先它们仍会从标注字段自动变硬过滤（`item.get("filter_qtype", item.get("qtype"))`），
+    与 topic 的修法不一致——标注准确率只有 0.75，将来给金标加 `qtype:` 标注做分题型统计时，
+    指标会在无人察觉的情况下塌掉。`position` / `quality` / `tags` 仍按显式过滤处理。
     """
     return {
         "limit": k,
         "topic": item.get("filter_topic"),
-        "qtype": item.get("filter_qtype", item.get("qtype")),
-        "difficulty": item.get("filter_difficulty", item.get("difficulty")),
+        "qtype": item.get("filter_qtype"),
+        "difficulty": item.get("filter_difficulty"),
         "position": item.get("position"),
         "quality": item.get("quality"),
         "tags": item.get("tags"),
@@ -106,14 +111,26 @@ def _qid(key: str) -> str:
 
 
 def _expected_keys(queries: list[dict]) -> list[str]:
-    """全部金标期望项的 q_norm_hash（去重、排序）。"""
-    return sorted({_qid(x) for it in queries for x in (it.get("expect_q_keys") or []) if x})
+    """全部**参与记分**的期望项 q_norm_hash（去重、排序）。
+
+    2026-12-15 补口：`expect_q_keys` 与 `relevance` 的正分级键都要纳入——原先只查前者，
+    将来若有题只用 `relevance` 标相关项，那些键就绕过存活校验，死期望会静默压低指标。
+    """
+    keys = {_qid(x) for it in queries for x in (it.get("expect_q_keys") or []) if x}
+    for it in queries:
+        keys |= {k for k, g in _relevance(it).items() if g > 0}
+    return sorted(k for k in keys if k)
 
 
 def _live_qnorm(con, keys: list[str]) -> set[str] | None:
-    """库里仍存在的 q_norm_hash 集合；库没有该列（测试小库/旧库）时返回 None＝无法判定。"""
+    """库里仍存在的 q_norm_hash 集合。
+
+    返回 None＝**没判过**：没有可校验的键，或库没有该列（测试小库/旧库）。
+    注意空键集必须返回 None 而不是空 set——空 set 会让 `expectations_checked` 报 true，
+    等于声称"已校验"而实际一个键都没查。
+    """
     if not keys:
-        return set()
+        return None
     try:
         rows = con.execute(
             "SELECT DISTINCT q_norm_hash FROM questions WHERE q_norm_hash IN (%s)"
@@ -177,7 +194,10 @@ def _one_query(con, item: dict, k: int, mode: str, live: set[str] | None = None)
             raise ValueError(f"expect_q_keys 与 relevance 矛盾（grade 0/缺席）: {bad}")
     # P0-1：期望项已不在库内（归一器换版 / 定向重切）→ 从分母剔除并单独记账。
     # 不剔除的话这些题永远 0 分，指标会被"死期望"静默压低。
-    stale = sorted({x for x in expected if live is not None and x not in live})
+    # 2026-12-15 补口：判定范围从 expect_q_keys 扩到 relevance 的正分级键——只查前者的话，
+    # 只用 relevance 标相关项的题会绕过校验，死键静默记 0 分（还会虚高 IDCG）。
+    scored_keys = set(expected) | {k for k, g in rel.items() if g > 0}
+    stale = sorted({x for x in scored_keys if live is not None and x not in live})
     if stale:
         rel = {key: g for key, g in rel.items() if key not in stale}
     # recall 只认正分级（grade>0）；grade 0 的键不给召回记分

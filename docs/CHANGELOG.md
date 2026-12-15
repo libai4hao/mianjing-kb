@@ -6,6 +6,35 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（第三轮：code review + 文档一致性复核的修复）
+
+本轮只做审计与修复，**未改检索口径、未跑 refresh**；线上库与指标不变。
+
+- **`question_set_hash` 兜底收窄**（`embed_questions.py`）：原 `except Exception` 会让任何 SQL 错误静默退回
+  "只算身份键"的弱指纹，正好放行"向量旧、题面新"的错配。改为只捕获 `sqlite3.OperationalError`
+  且错误信息含 `q_text`（缺列）时才退回，其余错误抛出。
+- **`hybrid_search` 降级路径补 `rrf`**（`search.py`）：无向量表 / 向量不可用时返回行原先缺 `rrf` 键，
+  与主路径契约不一致（下游读 `row["rrf"]` 会 KeyError）。现在每行都带 `rrf`（基线 0.0 + 偏好奖励）；
+  `tests/test_search.py::test_hybrid_degrades_to_kw` 同步改为断言 `rrf == 0.0`。
+- **CLI JSON 不再泄漏内部字段**：`kb search --mode hybrid` 的每行原先带 `_qnorm_hash` / `_duplicates`
+  （`_dedupe_by_qnorm` 写在 row 上、输出未剔除）。现在只在 CLI 输出边界剔除 `_` 前缀字段，
+  库函数返回值保留（rag 管线与测试依赖）。
+- **`eval_retrieval._search_kwargs`**：`qtype` / `difficulty` 与 `topic` 口径统一——只有显式 `filter_*`
+  才下推硬过滤，标注字段不再自动变过滤（原先仍是 `item.get("filter_qtype", item.get("qtype"))`）。
+  现存金标 50 条与夹具都没有这两个字段，指标不变。
+- **期望项存活校验补口**：① 校验范围从 `expect_q_keys` 扩到 `relevance` 的正分级键（原先只用 relevance
+  标相关项的题会绕过校验，死键静默记 0 分并虚高 IDCG）；② `_live_qnorm` 空键集改返回 `None`——
+  原先返回空 set 会让 `expectations_checked` 报 `true`，等于声称"已校验"而一个键都没查。
+- **注释 / 展示串修正 3 处**：`verify_ledger.ENFORCED_GATES` 注释"6 道"→"7 道"；
+  `refresh.GOLDEN_MIN_RECALL` 注释改用终值实测（kw 0.4659 / hybrid 0.6023，kw 相对 0.40 约 14% 余量）；
+  G10 的 `sql` 展示串改回真实执行的 SQL（原串含中文破折号、不是合法 SQL，只进报告展示不执行）。
+- **文档过期修正 3 处**：`docs/README.md` 的 69 条目仍写"本轮未跑 refresh"，改为已跑三次 refresh 的现状；
+  `docs/32` §4 中间快照加"已被 2026-12-15 refresh 覆盖"注记（历史数字保留不改）；
+  `docs/69` 第 30 行"kw 域外 0/6"标注为修复前读数（修复后 4/6，见 §七）。
+- 验证：`ruff` 全绿；`pytest --ignore=tests/integration` **1,799 passed / 6 xfailed**；
+  `privacy_scan` 0 命中；`doc_audit` 73 份通过；金标复跑指标不变（hybrid 0.6023 / 0.4701 / nDCG 0.5130，
+  域外误命中 0.0，`stale_expectations` 0，`expectations_checked: true`），`--strict-expectations` 退出码 0。
+
 ## 2026-12-15（第二轮：遗留项评估与处置 + 第三次 refresh）
 
 - **kw 相关性下限：评估后决定不加阈值**。实测三个候选信号都无法把域外与域内分开

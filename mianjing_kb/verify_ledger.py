@@ -55,7 +55,7 @@ SKIP_REASONS = ("no_text_layer", "garbled", "converted_only", "duplicate_of",
 LEVEL_HARD = "硬"
 LEVEL_SOFT = "软"
 # 强制门禁：与 refresh.REQUIRED_GATES 同源（tests/test_verify_ledger.py 断言两者一致）。
-# 只有这 6 道的 FAIL/SKIP 决定 verdict 与退出码；G6/G6b 是硬门但不拦切换（docs/32 §2），
+# 只有这 7 道的 FAIL/SKIP 决定 verdict 与退出码；G6/G6b 是硬门但不拦切换（docs/32 §2），
 # staging 空 → SKIP 是文档化的正常态，不能因此把 verdict 打成 FAIL。
 ENFORCED_GATES = ("G1", "G2", "G3", "G4", "G5", "G8", "G10")
 BLOCKING_STATES = ("FAIL", "SKIP")
@@ -1128,8 +1128,9 @@ ANSWER_QTYPE_MIN_N = 50
 
 def g10_answer_availability(out_conn) -> dict:
     """空答案率门禁：全局与各 qtype 分层都不得超阈值（样本 <50 的 qtype 只受全局约束）。"""
-    sql = ("SELECT qtype, COUNT(*), SUM(a_text IS NULL OR TRIM(a_text)='') FROM questions "
-           "GROUP BY qtype —— 全局与分层空答案率均不得超阈值")
+    sql = ("SELECT COALESCE(NULLIF(qtype,''),'(空)') AS qt, COUNT(*), "
+           "SUM(CASE WHEN a_text IS NULL OR TRIM(a_text)='' THEN 1 ELSE 0 END) "
+           "FROM questions GROUP BY 1 ORDER BY 2 DESC")
     try:
         total, empty = out_conn.execute(
             "SELECT COUNT(*), SUM(CASE WHEN a_text IS NULL OR TRIM(a_text)='' THEN 1 ELSE 0 END) "

@@ -460,7 +460,9 @@ def hybrid_search(con, query: str, limit: int = 10, topic: str | None = None,
         if dedupe:
             fused = _dedupe_by_qnorm(con, fused, by, diagnostics)
         fused = _apply_preference(fused, by, prefer_qtype, prefer_difficulty)
-        return [by[qid] for qid, _s in fused[:limit]]
+        # 与主路径同契约：每行都带 rrf（降级路径没有向量分，基线 0.0 + 偏好奖励）。
+        # 早前直接 `return [by[qid] ...]`，降级时返回行缺 rrf 键，下游读 row["rrf"] 会 KeyError。
+        return [{**by[qid], "rrf": round(score, 5)} for qid, score in fused[:limit]]
 
     if not has_vec_table(con):
         if diagnostics is not None:
@@ -797,6 +799,10 @@ def main(argv=None) -> int:
     for r in rows:
         r["q_text"] = r["q_text"][:80]
         r["a_text"] = (r.get("a_text") or "")[:200]
+        # 去重内部字段（_qnorm_hash / _duplicates）只给库内去重用，不进 CLI JSON。
+        # 库函数返回值保留它们（rag 管线与测试依赖），只在输出边界剔除。
+        for k in [k for k in r if k.startswith("_")]:
+            r.pop(k)
     out = {"query": query, "mode": args.mode, "hits": len(rows), "rows": rows}
     if args.mode == "hybrid":
         out["diagnostics"] = diag

@@ -218,13 +218,18 @@ def question_set_hash(con) -> str:
     任何题面变化都会让 copy_vec 失配并自动 reembed。
 
     极简/遗留库（questions 没有 q_text 列）退回只算身份键——那种库本来就没有可嵌入文本。
+    退回条件必须**窄**：只有"缺 q_text 列"这一种情况可以降级，其它 SQL 错误一律抛出去。
+    兜底过宽会让真实故障静默降级成弱指纹，正好放行"向量旧、题面新"的错配。
     """
     import hashlib
+    import sqlite3
     try:
         rows = [f"{r[0] or ''}\x1f{r[1] or ''}" for r in con.execute(
             "SELECT COALESCE(NULLIF(q_key,''), doc_hash || ':' || q_norm_hash) AS k, q_text "
             "FROM questions ORDER BY k")]
-    except Exception:  # noqa: BLE001 —— 没有 q_text 列的极简库（测试夹具/旧库）
+    except sqlite3.OperationalError as ex:
+        if "q_text" not in str(ex):   # 缺列以外的错误不吞
+            raise
         rows = [str(r[0] or "") for r in con.execute(
             "SELECT COALESCE(NULLIF(q_key,''), doc_hash || ':' || q_norm_hash) AS k "
             "FROM questions ORDER BY k")]
