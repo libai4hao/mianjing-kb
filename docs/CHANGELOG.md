@@ -6,6 +6,15 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-16（chunker：整行加粗的目录条目不再成题）
+
+- **`kb/chunker.py`**：新增 `_strip_toc_emphasis` + `_is_toc_line`（先剥行首尾 `*_` 再匹配
+  `RE_TOC`），`_classify_lines` / `_toc_mask` / `_toc_density` 统一走它。起因：pymupdf4llm 把目录页
+  转成 `**_12、xxx ....... 5_**`，行尾 `_**` 挡住 `RE_TOC` 的 `$` 锚点，`Spring系列面试题129道`
+  34 条目录行被当题目切出、正文 129 道 `## N、` 没抽到。用例
+  `tests/test_chunker_precision_rules.py::test_emphasized_toc_lines_are_not_questions`；
+  1333 篇 md 实测 `_toc_mask` 改动 0 篇、`_is_toc_line` 新增命中 11 篇（都是整行加粗目录）。
+
 ## 2026-12-15（续：Windows 子进程超时杀树的 taskkill 兜底）
 
 - **`kb/proc.py`**：`_kill_tree` / `kill_pid` 的 `taskkill` 调用加 3 秒超时，超时或非 0 时退回

@@ -118,6 +118,17 @@ RE_HAN = re.compile(r'^\s*(?:#{1,6}\s+)?([一二三四五六七八九十]{1,3})\
 RE_HEADING = re.compile(r'^\s*(#{1,6})\s+(.+?)\s*$')
 RE_DECIMAL = re.compile(r'^\s*(?:#\s*)?\d{1,4}\s*[.、．]\d')                             # 1.5 小数排除
 RE_TOC = re.compile(r'[.．·•…]{3,}\s*\d{1,4}\s*$')
+# 目录条目常被 PDF→md 转成整行加粗/强调（`**_12、xxx ........ 5_**`）：先剥掉行首尾
+# 强调符再匹配 RE_TOC，否则行尾 `_**` 会让 `$` 锚点落空、整段目录裸奔成题。
+RE_TOC_EM = re.compile(r'^[*_]+|[*_]+$')
+
+
+def _strip_toc_emphasis(s: str) -> str:
+    return RE_TOC_EM.sub('', s.strip())
+
+
+def _is_toc_line(s: str) -> bool:
+    return bool(RE_TOC.search(_strip_toc_emphasis(s)))
 RE_PAGE = re.compile(r'^\s*(?:第\s*\d{1,4}\s*页(?:\s*[/共]\s*\d{1,4}\s*页)?|[-—–]\s*\d{1,4}\s*[-—–]?|\d{1,4}|=+\s*page\s*\d{1,4}\s*=+)\s*$', re.I)
 RE_IMG = re.compile(r'!\[[^\]]*\]\([^)]+\)')
 RE_GLUED = re.compile(r'(?:^|[\u4e00-\u9fff。？?!，,、；;：:\s])(\d{1,4})\s*[.、．]\s*(?=[^\d\s])')
@@ -285,7 +296,7 @@ def _toc_density(lines: List[str], j: int, window: int = 12) -> float:
         if not x:
             continue
         seen += 1
-        if (RE_TOC.search(x) or RE_PAGE.match(x)
+        if (_is_toc_line(x) or RE_PAGE.match(x)
                 or (len(x) <= 60 and not re.search(r"[。！]$", x))):
             got += 1
         if seen >= window:
@@ -328,7 +339,7 @@ def _toc_mask(lines: List[str]) -> set[int]:
             pages += 1
             saw_entry = True
             continue
-        if RE_TOC.search(s):
+        if _is_toc_line(s):
             leaders += 1
             saw_entry = True
             continue
@@ -340,7 +351,7 @@ def _toc_mask(lines: List[str]) -> set[int]:
         # F1（金标 S0496）：目录自带 "## N." 条目时，首个 H12 可能仍是目录行
         # （075 目录 ~900 行，旧逻辑在第一条 "## 1." 就截断，其余条目裸奔成题）。
         # 前瞻 12 个非空行：多数仍是大纲形态则视为目录延续，否则才是正文标题。
-        if RE_MD_H12.match(s) and not RE_TOC.search(s) and (leaders >= 2 or outline >= 3):
+        if RE_MD_H12.match(s) and not _is_toc_line(s) and (leaders >= 2 or outline >= 3):
             if _toc_density(lines, j) >= 0.6:
                 outline += 1
                 saw_entry = True
@@ -352,7 +363,7 @@ def _toc_mask(lines: List[str]) -> set[int]:
             outline += 1
         # 有目录条目、但后面没有 H1/H2 时，遇到第一个真正题目行就结束，
         # 避免把正文全部当作目录。
-        if (saw_entry and not RE_TOC.search(s)
+        if (saw_entry and not _is_toc_line(s)
                 and (_match_question(s) or _is_qline(s))
                 and not _future_h12(j)):
             end = j
@@ -360,7 +371,7 @@ def _toc_mask(lines: List[str]) -> set[int]:
         # 无 Markdown 标题的 PDF 目录：连续页码后，首个不缩进、非目录样式行视为正文。
         # 但若后面 5000 行内还有 H1/H2，优先等真正的正文标题，避免目录页脚提前截断。
         if (pages >= 3 and not _future_h12(j) and not s.startswith((" ", "\t"))
-                and not RE_TOC.search(s) and len(CJK.findall(s)) >= 4):
+                and not _is_toc_line(s) and len(CJK.findall(s)) >= 4):
             end = j
             break
     if not saw_entry and not (ended_at_heading and outline >= 3):
@@ -1608,7 +1619,7 @@ def _classify_lines(lines: List[str], toc_lines: set) -> List[str]:
         if _is_promo(s):   # v2: 致谢/招聘广告短行；像题目的「广告系统设计」不剔
             kinds[i] = "ack"
             continue
-        if RE_TOC.search(s):
+        if _is_toc_line(s):
             kinds[i] = "toc"
             continue
         if RE_PAGE.match(s) and len(s) <= 30:
@@ -2860,7 +2871,7 @@ def chunk_v2(md_text: str) -> Dict:
             s = ln.strip()
             if s.startswith("```"):
                 in_code = not in_code; continue
-            if in_code or RE_TOC.search(s) or RE_PAGE.match(s) or not s:
+            if in_code or _is_toc_line(s) or RE_PAGE.match(s) or not s:
                 continue
             if (_match_question(ln) or RE_KPOINT.match(s)
                     or ((RE_QEND.search(s) or RE_INTERROGATIVE.search(s)) and len(s) <= 160)):

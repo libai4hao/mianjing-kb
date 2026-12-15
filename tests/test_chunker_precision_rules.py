@@ -160,6 +160,39 @@ def test_full_width_page_number_stripped_from_stem():
         "简述栈和队列的区别并解释含义")
 
 
+# ---- 强调符包裹的目录行（PDF→md 整行加粗）----
+# pymupdf4llm 把目录条目转成 `**_12、xxx ........ 5_**`：行尾 `_**` 挡住 RE_TOC 的
+# `$` 锚点，整段目录被当题目切出（q_text 带点线、a_text 是下一条目录）。
+# 实测 Spring系列面试题129道：34 题全是这类目录串，正文 108 题反而没切出。
+
+DOC_EMPH_TOC = """### 目录
+
+**_1、什么是 Spring IOC 容器？ ............................................ 8_**
+
+**_2、什么是依赖注入？ .................................................... 8_**
+
+-----
+
+## 1、什么是 Spring IOC 容器？
+
+Spring IOC 容器是 Spring 框架的核心，负责创建和管理对象。
+
+## 2、什么是依赖注入？
+
+依赖注入是指不直接创建对象，而是由容器注入依赖。
+"""
+
+
+def test_emphasized_toc_lines_are_not_questions():
+    items = chunker.chunk_v2(DOC_EMPH_TOC)["items"]
+    qs = [it["q"].strip() for it in items]
+    assert not any("...." in q for q in qs), f"强调符包裹的目录行不应成题：{qs}"
+    assert not any(q.startswith("_1、") or q.startswith("_2、") for q in qs), qs
+    body = [it for it in items if "IOC" in it["q"] or "依赖注入" in it["q"]]
+    assert len(body) == 2, qs
+    assert "负责创建和管理对象" in body[0]["a"]
+
+
 # ---- 结构标签 / 代码形态标题 ----
 
 def test_structural_label_heading_is_not_a_question():
