@@ -20,13 +20,101 @@ import sys
 
 CREATE_NEW_GROUP = 0x00000200 if os.name == "nt" else 0   # CREATE_NEW_PROCESS_GROUP
 
+# taskkill 的等待上限（秒）。子进程超时后父进程还要等它返回，绝不能无限期等下去。
+# 2026-12-15 实测这台机器上 taskkill 卡了 61.7s 才返回 `ERROR: ... timeout period expired`，
+# 被杀的 python 早自己睡完退了——"超时杀进程"名存实亡，父进程还被一起拖住。
+_TASKKILL_TIMEOUT = 3.0
+
+
+def _terminate(pid: int) -> bool:
+    """直接对单个 PID 调 TerminateProcess（不经 taskkill）。只在 Windows 上调用。"""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.windll.kernel32
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k32.TerminateProcess.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    h = k32.OpenProcess(0x0001, False, int(pid))      # PROCESS_TERMINATE
+    if not h:
+        return False
+    try:
+        return bool(k32.TerminateProcess(h, 1))
+    finally:
+        k32.CloseHandle(h)
+
+
+def _win_descendants(pid: int) -> list[int]:
+    """Toolhelp32 快照里按 th32ParentProcessID 递归找出 pid 的全部后代。"""
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_void_p),
+                    ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG),
+                    ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+
+    k32 = ctypes.windll.kernel32
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    k32.Process32FirstW.restype = wintypes.BOOL
+    k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    k32.Process32NextW.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)        # TH32CS_SNAPPROCESS
+    if snap == wintypes.HANDLE(-1).value or not snap:
+        return []
+    children: dict[int, list[int]] = {}
+    try:
+        e = PROCESSENTRY32W()
+        e.dwSize = ctypes.sizeof(e)
+        ok = k32.Process32FirstW(snap, ctypes.byref(e))
+        while ok:
+            children.setdefault(int(e.th32ParentProcessID), []).append(int(e.th32ProcessID))
+            ok = k32.Process32NextW(snap, ctypes.byref(e))
+    finally:
+        k32.CloseHandle(snap)
+    out: list[int] = []
+    stack = [int(pid)]
+    while stack:
+        cur = stack.pop()
+        for c in children.get(cur, []):
+            if c not in out and c != int(pid):                 # 防 PID 复用成环
+                out.append(c)
+                stack.append(c)
+    return out
+
+
+def _kill_tree_no_taskkill(pid: int) -> None:
+    """taskkill 不可用/超时时的兜底：先 TerminateProcess 后代（保住"杀树"语义），再杀根本身。"""
+    for p in _win_descendants(pid):
+        _terminate(p)
+    _terminate(pid)
+
 
 def _kill_tree(pid: int) -> None:
-    """杀整个进程树：Word 由 COM 拉起，是子进程的子进程，只杀直接子进程会留孤儿 WINWORD。"""
+    """杀整个进程树：Word 由 COM 拉起，是子进程的子进程，只杀直接子进程会留孤儿 WINWORD。
+
+    Windows 走 `taskkill /F /T`，但必须带超时：它卡住时不能把父进程一起拖死；
+    超时或非 0（进程已退 / 1460 ERROR_TIMEOUT）就退回 Toolhelp32 + TerminateProcess。
+    """
     if os.name == "nt":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)],
-                       capture_output=True, text=True,
-                       encoding="utf-8", errors="replace")   # 评审 L14：别吃系统 locale
+        try:
+            r = subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)],
+                               capture_output=True, text=True,
+                               encoding="utf-8", errors="replace",   # 评审 L14：别吃系统 locale
+                               timeout=_TASKKILL_TIMEOUT)
+            if r.returncode == 0:
+                return
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        _kill_tree_no_taskkill(pid)
     else:
         try:
             os.killpg(os.getpgid(pid), signal.SIGKILL)
@@ -83,10 +171,16 @@ def kill_pid(pid: int) -> bool:
     if not pid or pid <= 0:
         return False
     if os.name == "nt":
-        r = subprocess.run(["taskkill", "/F", "/PID", str(pid)],
-                           capture_output=True, text=True,
-                           encoding="utf-8", errors="replace")   # 评审 L14
-        return r.returncode == 0
+        try:
+            r = subprocess.run(["taskkill", "/F", "/PID", str(pid)],
+                               capture_output=True, text=True,
+                               encoding="utf-8", errors="replace",   # 评审 L14
+                               timeout=_TASKKILL_TIMEOUT)
+            if r.returncode == 0:
+                return True
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        return _terminate(pid)                 # taskkill 卡住/失败时别干等，直接 TerminateProcess
     try:
         os.kill(pid, signal.SIGKILL)
         return True

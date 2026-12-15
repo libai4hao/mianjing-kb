@@ -6,6 +6,16 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-15（续：Windows 子进程超时杀树的 taskkill 兜底）
+
+- **`kb/proc.py`**：`_kill_tree` / `kill_pid` 的 `taskkill` 调用加 3 秒超时，超时或非 0 时退回
+  `Toolhelp32 快照找后代 + TerminateProcess`（`_kill_tree_no_taskkill` / `_terminate`）。
+  起因：2026-12-15 实测这台机器 `taskkill /F /T /PID` 卡 61.7 秒才返回
+  `ERROR: ... timeout period expired`，被杀的 `python -c "time.sleep(60)"` 自己睡完了才退——
+  `run_with_timeout(timeout=2)` 实际耗时 63.6 秒，"超时杀进程"名存实亡；`test_doc_convert_isolation`
+  两条超时用例因此失败。兜底保留"杀树"语义（孙进程也要死），新增两条用例：
+  超时必走兜底、兜底能杀掉子+孙进程。
+
 ## 2026-12-15（第十四轮：复核人留痕 030 + 复核工序工具化）
 
 - **迁移 030 `answer_confirm`**：`questions` 加 `answer_confirmed_at`/`answer_confirmer`。
