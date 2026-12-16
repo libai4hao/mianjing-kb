@@ -273,6 +273,30 @@ def _source_identity() -> dict[str, str] | None:
         conn.close()
 
 
+def _product_md_paths() -> dict[str, str]:
+    """doc_hash → 台账登记的规范产物 md_rel（document_products）。
+
+    台账库不存在/打不开/无该表时返回空字典，保持独立扫描语义。
+    仅返回非空 md_rel；文件存在性与目录边界由调用方校验。
+    """
+    try:
+        conn = db.connect(config.DB_PATH, create=False, readonly=True)
+    except (FileNotFoundError, sqlite3.Error, OSError):
+        return {}
+    try:
+        tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if "document_products" not in tables:
+            return {}
+        return {r["doc_hash"]: r["md_rel"] for r in conn.execute(
+            "SELECT doc_hash, md_rel FROM document_products "
+            "WHERE md_rel IS NOT NULL AND TRIM(md_rel) <> ''") if r["doc_hash"]}
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+
+
 def _reconcile_doc_hash(rel: str, doc_hash: str | None,
                         src_ident: dict[str, str] | None) -> tuple[str | None, bool]:
     """registry hash 与台账源行对账；指向别的源记录时弃用并按源件字节重算。
@@ -314,6 +338,14 @@ def run_audit() -> dict:
         ok.append(l)
 
     src_ident = _source_identity()
+    owned_md_keys = set()
+    product_mds = _product_md_paths()
+    md_root_r = Path(config.QUESTION_MD_DIR).resolve()
+    for rel in product_mds.values():
+        try:
+            owned_md_keys.add(path_key((md_root_r / rel).resolve()))
+        except OSError:
+            pass
     idx = md_index()
     rows, skipped_reg, identity_mismatch = [], 0, 0
     for l in ok:
@@ -329,7 +361,20 @@ def run_audit() -> dict:
         probe["doc_hash"] = doc_hash
         canonical_path = md_path_for(probe)
         p = resolve_md(probe, idx)
-        drift = bool(p and path_key(p) != path_key(canonical_path)
+        # 台账已登记规范产物的，若当前命中的是**未挂账旧副本**（不属于任何 document_products.md_rel），
+        # 改用该文档登记的规范 md_rel；已命中登记产物的保持原解析，不动。
+        via_product = False
+        prod_rel = product_mds.get(doc_hash) if doc_hash else None
+        if prod_rel:
+            try:
+                cand = Path(config.QUESTION_MD_DIR) / prod_rel
+                cand_r = cand.resolve()
+                if (cand_r.is_relative_to(md_root_r) and cand.is_file()
+                        and (p is None or path_key(p.resolve()) not in owned_md_keys)):
+                    p, via_product = cand, True
+            except OSError:
+                pass
+        drift = bool(not via_product and p and path_key(p) != path_key(canonical_path)
                      and not _is_hash_variant_of(p, canonical_path))
         if p is None:
             p = canonical_path

@@ -501,3 +501,30 @@ def test_gate_report_written_atomically(tmp_path, monkeypatch):
     assert main(["--md-dir", str(md), "--out", str(out), "--no-db"]) == 0
     assert str(out) in calls                       # 修复前直接 write_text，calls 为空
     assert json.loads(out.read_text(encoding="utf-8"))["rows"]
+
+def test_audit_prefers_document_products_md_rel_over_legacy_copy(tmp_path, monkeypatch):
+    """台账登记的规范产物 md_rel 优先于同路径旧副本，且不记 drift。"""
+    import sqlite3
+    gate, md_root = _audit_env(
+        tmp_path, monkeypatch,
+        [{"rel": "src\\foo.pdf", "title": "foo.pdf", "category": "题库",
+          "topic": "综合", "doc_hash": "abcd1234deadbeef"}],
+        [{"rel": "src\\foo.pdf", "ok": True}])
+    legacy = md_root / "题库" / "综合" / "foo.md"
+    canonical = md_root / "题库" / "Java" / "foo__abcd1234.md"
+    write(legacy, _HEALTHY)
+    write(canonical, _HEALTHY)
+    db_path = tmp_path / "kb.sqlite"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE document_products (doc_hash TEXT, md_rel TEXT)")
+    conn.execute("CREATE TABLE source_documents (doc_hash TEXT, dir_path TEXT, file_name TEXT)")
+    conn.execute("INSERT INTO document_products VALUES (?, ?)",
+                 ("abcd1234deadbeef", "题库/Java/foo__abcd1234.md"))
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(gate.config, "DB_PATH", db_path)
+    out = tmp_path / "report.json"
+    assert gate.main(["--audit", "--strict", "--no-db", "--out", str(out)]) == 0
+    row = json.loads(out.read_text(encoding="utf-8"))["rows"][0]
+    assert row["md"].replace("\\", "/").endswith("题库/Java/foo__abcd1234.md")
+    assert row["state"] == "pass" and row["drift"] is False
