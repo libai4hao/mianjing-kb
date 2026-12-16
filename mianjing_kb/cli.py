@@ -59,6 +59,7 @@ COMMANDS = {
     "chunk-gold": "chunk_gold",
     "chunk-seed": "chunk_seed",
     "chunk-holdout": "chunk_holdout",
+    "chunk-llm-shadow": "chunk_llm_shadow",
     "pilot": "pilot5000",
     "privacy": "privacy_scan",
     "answer-overlay": "answer_overlay",

@@ -6,6 +6,11 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-17（LLM 只返回题目起始行号的影子对比：`kb chunk-llm-shadow`）
+
+- **新增 `mianjing_kb/chunk_llm_shadow.py`（`kb chunk-llm-shadow`）**：对 manifest 中文档取与规则同一固定窗口的 `text_of` 行文本，prompt 限定 LLM 只返回 `{"starts":[行号]}`（不返回/不改写原文、不判答案边界）；`parse_starts` 只接受窗口内整数行号，非整数/越界项记 `invalid_start_items` 丢弃；与同窗口 `chunk_v2` 预测起点做 `matched`/`rule_only`/`llm_only`/Jaccard 影子一致度对比，明确不是准确率、不替代人工 gold；输出 `build/chunk_llm_shadow.json`（只含行号与计数，不写库）。
+- **测试与文档**：新增 `tests/test_chunk_llm_shadow.py` 3 条（行号校验、对比口径、注入 fake ask 的端到端且输出不含原文）；`docs/33` 登记命令/模块/测试地图，`docs/40` §3.3.1 增补影子对比口径。**未实际调用模型跑真实文档**（由 `LLM_*` 配置与低负载要求决定运行时机）。
+
 ## 2026-12-17（holdout 候选抽选与窗口标注工作纸：`kb chunk-holdout`）
 
 - **新增 `mianjing_kb/chunk_holdout.py`（`kb chunk-holdout`）**：只读遍历 `source_documents.status='processed'` 且有产物的文档，排除 `eval/chunk_gold/dev_seed.json`；按 `chunk_seed.guess_doc_shape` 分层固定种子抽样；固定窗口规则（短文档整篇；长文档首个预测题前 2 行起 120 行）。输出 `eval/chunk_gold/holdout_seed.json`（仅哈希/特征/窗口，`split=holdout`、`candidate_status=needs_confirmation`）和 `build/chunk_holdout_worksheet.json`（含 `text_of` 行文本的人工标注工作纸，gitignored，不含预测）。
