@@ -1686,6 +1686,134 @@
    "decided_by": "review-p12-tierb-clean-20261216",
    "decided_at": "2026-12-16",
    "md_rel": "真题/综合/18编程__c447c4a5.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-docs/04-JAVA面试核心知识点整理(283页).pdf",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 6a3471338c392f8f 覆盖；doc_hash=9279a092f2ee8a70）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Java基础/04-JAVA面试核心知识点整理(283页)_9279a092.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/京东W/京东面试技术岗W/JAVA研发.docx",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 ad6e21e43f2bf68e 覆盖；doc_hash=558ce04f7c085235）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Java基础/JAVA研发__558ce04f.md"
+  },
+  {
+   "rel": "11-面经与真题/11.1-公司面经故事/去哪儿面试技术岗/后台开发.pdf",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 43b12d6b5c959c09 覆盖；doc_hash=6994a9efce14eb39）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-docs/面试资料简历模板/2022年最新面试合集/RabbitMQ面试题 22道.pdf",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 30c276e806f42dad 覆盖；doc_hash=58c8f3cea069fb80）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/RabbitMQ/RabbitMQ面试题 22道__58c8f3ce.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/华为/2-笔试真题/华为笔试非技术岗/【笔试真题】华为2014校招-财务专员（成都）.pdf",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 072ab3cfc42862af 覆盖；doc_hash=a3bce29ff8711a71）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/【笔试真题】华为2014校招-财务专员（成都）__a3bce29f.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/唯品会/2-笔试真题/唯品会笔试技术岗/运维实习生.pdf",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 c7498bb8b53cdde4 覆盖；doc_hash=74ce03aa6ee40cc4）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/运维/运维实习生__74ce03aa.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/去哪儿W/去哪儿面试技术岗W/后台开发.docx",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 43b12d6b5c959c09 覆盖；doc_hash=b1bfb93a2881d0cf）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/阿里/2-笔试真题/阿里笔试非技术岗/运营类面试真题.pdf",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 18fb2926a7169d56 覆盖；doc_hash=02eb29fdb41e0567）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/运营类面试真题__02eb29fd.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/阿里/2-笔试真题/阿里笔试非技术岗/运营类真题.pdf",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 18fb2926a7169d56 覆盖；doc_hash=4bf51827f402739a）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/运营类真题__4bf51827.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/阿里W/阿里笔试技术岗/2017校招阿里巴巴C++工程师笔试.docx",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 07aee7014399a1f3 覆盖；doc_hash=5a628981c9ea8054）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/C++/2017校招阿里巴巴C++工程师笔试__5a628981.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/携程/2-笔试真题/携程笔试技术岗/携程大数据.pdf",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 c36625870c858411 覆盖；doc_hash=0c7b8cd40244b263）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/大数据/携程大数据__0c7b8cd4.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/唯品会W/唯品会面试/非技术岗面试4.docx",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 3d404452757ca27d 覆盖；doc_hash=413dff7fda398712）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/非技术岗面试4__413dff7f.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/腾讯/2-笔试真题/腾讯笔试非技术岗/（非技术类）笔试题2.pdf",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 a135a86d9be6e55c 覆盖；doc_hash=4a0a68993811511c）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/（非技术类）笔试题2__4a0a6899.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/去哪儿/2-笔试真题/去哪儿笔试非技术岗/去哪儿2014 产品岗.pdf",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 02da5dfa7e89e4c3 覆盖；doc_hash=7086dcca46b82eed）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/去哪儿2014 产品岗__7086dcca.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/阿里/3-面经分享/阿里面试技术岗/前端.pdf",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 5187732040614144 覆盖；doc_hash=93fa7ac31843659b）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/前端/前端__93fa7ac3.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/去哪儿W/去哪儿面试技术岗W/测试开发一面.docx",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 940ec82133b4ffba 覆盖；doc_hash=9d81f4ae53c4841e）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "11-面经与真题/11.1-公司面经故事/大厂面经(11)/Java面经.docx",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 6144ce8ede7f0a18 覆盖；doc_hash=a97c416e02f88f5b）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/阿里/3-面经分享/阿里面试技术岗/测试开发.pdf",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 a468e9871171f941 覆盖；doc_hash=ac99152dd01e7256）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/软件测试/测试开发__ac99152d.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/去哪儿W/去哪儿面试技术岗W/前端开发工程师.docx",
+   "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 e0ae908692554cb1 覆盖；doc_hash=eb25e4f9c9bf3164）",
+   "decided_by": "review-p12-tierb-complete-20261216",
+   "decided_at": "2026-12-16"
   }
  ]
 }
