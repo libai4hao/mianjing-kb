@@ -1933,6 +1933,68 @@
    "decided_by": "review-p12-tierb-rest2-20261216",
    "decided_at": "2026-12-16",
    "md_rel": "真题/综合/腾讯2016校招笔试题__6b85dbd9.md"
+  },
+  {
+   "rel": "12-综合题库/alibaba10w字Java面试手册.pdf",
+   "reason": "P12 Tier B rest3 子集退役（2 条人工升级 + 保留方更完整/同义等价；被 processed 保留方 6b2a5c11431195d9 覆盖；doc_hash=f29e79f0aee03ec3）",
+   "decided_by": "review-p12-tierb-rest3-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/alibaba10w字Java面试手册.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-99区抢救/07-中间件与分布式/第二版：SpringBoot 22 道.pdf",
+   "reason": "P12 Tier B rest3 子集退役（2 条人工升级 + 保留方更完整/同义等价；被 processed 保留方 deb096f6983351ea 覆盖；doc_hash=64211b23c8246c7f）",
+   "decided_by": "review-p12-tierb-rest3-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/SpringBoot/第二版：SpringBoot 22 道__64211b23.md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/面向字节系列/面向字节_Nginx.pdf",
+   "reason": "P12 Tier B rest3 子集退役（2 条人工升级 + 保留方更完整/同义等价；被 processed 保留方 4fc5b4b5f63ec3fe 覆盖；doc_hash=bb97d7043e2f5b54）",
+   "decided_by": "review-p12-tierb-rest3-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/面向字节_Nginx.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/携程/3-面经分享/携程面试技术岗/数据开发岗.pdf",
+   "reason": "P12 Tier B rest3 子集退役（2 条人工升级 + 保留方更完整/同义等价；被 processed 保留方 13833f0f31f5ecaf 覆盖；doc_hash=cfde29e7cef58769）",
+   "decided_by": "review-p12-tierb-rest3-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/大数据/数据开发岗__cfde29e7.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-面试准备学习资料/Java架构面试专题/面试常问必备之Redis面试专题/redis面试专题.pdf",
+   "reason": "P12 Tier B rest3 子集退役（2 条人工升级 + 保留方更完整/同义等价；被 processed 保留方 ef64d57a0500695b 覆盖；doc_hash=bc6df02016b6c54d）",
+   "decided_by": "review-p12-tierb-rest3-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/百度/3-面经分享/百度面试非技术岗/会计.pdf",
+   "reason": "P12 Tier B rest3 子集退役（2 条人工升级 + 保留方更完整/同义等价；被 processed 保留方 0e9c380f268c471f 覆盖；doc_hash=f9e3cf118848c5eb）",
+   "decided_by": "review-p12-tierb-rest3-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/会计__f9e3cf11.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/迅雷/2-笔试真题/迅雷笔试非技术岗/产品运营.pdf",
+   "reason": "P12 Tier B rest3 子集退役（2 条人工升级 + 保留方更完整/同义等价；被 processed 保留方 efd1714998f5864b 覆盖；doc_hash=ed9bcc50092579aa）",
+   "decided_by": "review-p12-tierb-rest3-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/产品运营__ed9bcc50.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/京东/3-面经分享/京东面试非技术岗/京东产品.pdf",
+   "reason": "P12 Tier B rest3 子集退役（2 条人工升级 + 保留方更完整/同义等价；被 processed 保留方 cbb79cc966c69862 覆盖；doc_hash=bcd5a23e4abc005e）",
+   "decided_by": "review-p12-tierb-rest3-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/非技术/京东产品__bcd5a23e.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/迅雷/2-笔试真题/迅雷笔试技术岗/校园招聘.pdf",
+   "reason": "P12 Tier B rest3 子集退役（2 条人工升级 + 保留方更完整/同义等价；被 processed 保留方 77f3fc3c243b0c71 覆盖；doc_hash=60b4b67a1d8d2b4b）",
+   "decided_by": "review-p12-tierb-rest3-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/校园招聘__60b4b67a.md"
   }
  ]
 }
