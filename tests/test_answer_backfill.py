@@ -523,3 +523,23 @@ def test_reject_allow_source_answer_clears_original_answer_question(conn):
     assert res == {"rejected": 1, "logged": 1}
     row = conn.execute("SELECT a_text, answer_source, answer_state FROM questions WHERE qid=1").fetchone()
     assert row["a_text"] == "" and row["answer_source"] == "" and row["answer_state"] == "rejected"
+
+
+def test_cli_allow_source_answer_previews_by_default_and_applies_with_flag(conn, tmp_path, capsys):
+    """--allow-source-answer 默认只预览不写库；加 --apply 后才真正清空原文答案。"""
+    conn.execute("UPDATE questions SET a_text='原文答案', answer_source='' WHERE qid=1")
+    conn.commit()
+    db_file = tmp_file(conn)
+    args = ["--db", str(db_file), "--reject", "1,答案小标题，非问题",
+            "--source", "test", "--allow-source-answer"]
+    assert ab.main(args) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["apply"] is False and preview["source_answer"] == 1
+    assert preview["sample"][0]["qid"] == 1
+    row = conn.execute("SELECT a_text, answer_state FROM questions WHERE qid=1").fetchone()
+    assert row["a_text"] == "原文答案" and row["answer_state"] == "boundary_gap"
+    assert ab.main([*args, "--apply"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == {"rejected": 1, "logged": 1}
+    row = conn.execute("SELECT a_text, answer_source, answer_state FROM questions WHERE qid=1").fetchone()
+    assert row["a_text"] == "" and row["answer_source"] == "" and row["answer_state"] == "rejected"

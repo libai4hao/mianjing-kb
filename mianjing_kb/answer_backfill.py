@@ -178,6 +178,35 @@ def reject(conn, items: dict[int, str], *, source: str = "manual", allow_source_
     return {"rejected": rolled, "logged": logged}
 
 
+def preview_source_answer_reject(conn, items: dict[int, str], *, sample_limit: int = 10) -> dict:
+    """`--allow-source-answer` 的默认预览：只读统计将被清理的题，不写库。"""
+    existing = 0
+    source_answer = 0
+    sample = []
+    for qid in items:
+        row = conn.execute(
+            "SELECT q_text, a_text, answer_source, answer_state FROM questions WHERE qid=?",
+            (qid,)).fetchone()
+        if row is None:
+            continue
+        existing += 1
+        src = (row["answer_source"] or "")
+        has_source_answer = src not in (UNVERIFIED, VERIFIED) and bool((row["a_text"] or "").strip())
+        if has_source_answer:
+            source_answer += 1
+        if len(sample) < sample_limit:
+            sample.append({
+                "qid": qid,
+                "q_text": (row["q_text"] or "")[:80],
+                "answer_state": row["answer_state"],
+                "answer_source": src,
+                "source_answer": has_source_answer,
+            })
+    return {"apply": False, "requested": len(items), "existing": existing,
+            "source_answer": source_answer, "sample": sample,
+            "hint": "预览未写库；确认后加 --apply 执行"}
+
+
 def pick_by_qids(conn, qids: list[int], skip_fragment: bool = True) -> tuple[list[tuple], dict]:
     """按 qid 显式点名，绕过 `MIN_Q_CHARS`（`自我介绍`/`手写快排` 这类 4–5 字题干）。
 
@@ -492,7 +521,7 @@ def main(argv=None) -> int:
                     help="配合 --reject：写进 q_reject_log.source 的批次标记（默认 manual）")
     ap.add_argument("--allow-source-answer", action="store_true",
                     help="配合 --reject：显式允许清理带原文答案的非问题（如答案小标题/答案句/碎片），"
-                         "默认守卫绝不碰原文答案")
+                         "默认守卫绝不碰原文答案；不配 --apply 时只预览")
     args = ap.parse_args(argv)
     if args.limit is not None and args.limit < 0:
         # SQL 的 LIMIT -1 等于不限制：--limit -1 会把"预览"变成全量调用（ISSUE-07 同类）
@@ -517,7 +546,10 @@ def main(argv=None) -> int:
         ap.error("--source 只对 --reject 生效")
     if args.stats and (want_accept or want_reject or want_qids):
         ap.error("--stats 不写库，不能与 --accept / --reject / --qids 同时使用")
-    write = bool((apply and not args.stats) or want_accept or want_reject)
+    # --allow-source-answer 会清空原文答案且不可逆：默认只走只读预览，必须显式 --apply 才写库。
+    source_reject_preview = bool(args.allow_source_answer and not apply)
+    write = bool((apply and not args.stats) or want_accept
+                 or (want_reject and not source_reject_preview))
     if write and not (want_accept or want_reject):
         cfg = llm_client.resolve_config()
         # R6-47 + P1：远程端点价格/预算守卫统一到 llm_client.require_remote_budget，
@@ -546,6 +578,10 @@ def main(argv=None) -> int:
                     items = _parse_rejects(args.reject)
                     if not items:
                         ap.error("--reject 里没解析到 `qid,理由` 行")
+                    if source_reject_preview:
+                        print(json.dumps(preview_source_answer_reject(conn, items),
+                                         ensure_ascii=False))
+                        return 0
                     print(json.dumps(reject(conn, items, source=args.source.strip() or "manual",
                                          allow_source_answer=args.allow_source_answer),
                                      ensure_ascii=False))

@@ -73,6 +73,7 @@ def code_fragment_reason(text: str | None) -> str | None:
         # 自然语言题里引用方法名（`run() 和 start() 区别`、`wait()方法...`）不是代码行。
         if (reason == "call" and _CJK.search(s)
                 and re.search(r"\)[^()]*[\u4e00-\u9fff]", s)
+                and "//" not in s and "/*" not in s
                 and not re.search(r"[;{}\"']", s)):
             continue
         return reason

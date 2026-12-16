@@ -6,6 +6,11 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-16（review 修正：原文答案清理默认预览 + 注释代码行不漏判）
+
+- **`mianjing_kb/answer_backfill.py`**：`--allow-source-answer` 不配 `--apply` 时只读预览（`preview_source_answer_reject`：请求数、存在数、原文答案数、前 10 条样例），配 `--apply` 才真正清空；普通 `--reject` 行为不变。新增 CLI 测试。
+- **`mianjing_kb/quality_rules.py`**：`call` 规则的自然语言豁免排除 `//`、`/*`，带中文注释的真实代码行仍判代码片段；补充回归测试。
+
 ## 2026-12-16（缺标签池清理工具：显式原文答案驳回 + 方法名误判修正）
 
 - **`mianjing_kb/answer_backfill.py`**：`reject()` 增加 `allow_source_answer` 开关与 CLI `--allow-source-answer`，仅在显式人工清理命令下允许驳回带原文答案的非问题；默认守卫不变，新增测试。

@@ -135,3 +135,6 @@ def test_code_fragment_keeps_natural_language_method_questions():
                  "wait()方法和notify()/notifyAll()方法在放弃对象监视器时有什么区别"):
         assert code_fragment_reason(text) is None, text
     assert code_fragment_reason("foo(bar") == "call"
+    # 带中文注释的真实代码行仍应判为代码片段
+    assert code_fragment_reason("foo(bar) // 中文注释") == "call"
+    assert code_fragment_reason("foo(bar) /* 中文注释 */") == "call"
