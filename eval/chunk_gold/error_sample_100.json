@@ -112,7 +112,7 @@
    "a_len": 31,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -301,7 +301,7 @@
    "a_len": 1,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -469,7 +469,7 @@
    "a_len": 650,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -490,7 +490,7 @@
    "a_len": 83,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -511,7 +511,7 @@
    "a_len": 806,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -553,7 +553,7 @@
    "a_len": 444,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -595,7 +595,7 @@
    "a_len": 1,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -700,7 +700,7 @@
    "a_len": 175,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -742,7 +742,7 @@
    "a_len": 199,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -763,7 +763,7 @@
    "a_len": 50,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -784,7 +784,7 @@
    "a_len": 66,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -805,7 +805,7 @@
    "a_len": 41,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -826,7 +826,7 @@
    "a_len": 1211,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -994,7 +994,7 @@
    "a_len": 1,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -1015,7 +1015,7 @@
    "a_len": 124,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -1057,7 +1057,7 @@
    "a_len": 267,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -1141,7 +1141,7 @@
    "a_len": 2295,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -1162,7 +1162,7 @@
    "a_len": 9329,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -1183,7 +1183,7 @@
    "a_len": 1,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -1393,7 +1393,7 @@
    "a_len": 1139,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -1414,7 +1414,7 @@
    "a_len": 439,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -1435,7 +1435,7 @@
    "a_len": 1,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -1456,7 +1456,7 @@
    "a_len": 11,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -1477,7 +1477,7 @@
    "a_len": 1,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -1540,7 +1540,7 @@
    "a_len": 1,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -1687,7 +1687,7 @@
    "a_len": 0,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -1708,7 +1708,7 @@
    "a_len": 1,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -1918,7 +1918,7 @@
    "a_len": 3204,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -2065,7 +2065,7 @@
    "a_len": 22,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -2107,7 +2107,7 @@
    "a_len": 124,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,
@@ -2128,7 +2128,7 @@
    "a_len": 179,
    "category": "weak_or_fragment_question",
    "flags": {
-    "weak": false,
+    "weak": true,
     "q_multi": false,
     "q_tail_label": false,
     "q_tail": false,

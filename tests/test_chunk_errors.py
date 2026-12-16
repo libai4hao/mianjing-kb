@@ -21,6 +21,15 @@ def test_classify_priority_and_weak():
         {"q": "随便一段没有问号的陈述句子，而且很长很长", "a": "这里是一段足够长的答案正文。"}) == "weak_or_fragment_question"
 
 
+def test_item_flags_reflect_classification():
+    f = chunk_errors.item_flags("随便一段陈述句", "答案正文。", "weak_or_fragment_question")
+    assert f["weak"] is True and f["a_bleed"] is False
+    f = chunk_errors.item_flags("什么是 Redis？", "答案正文。\n10、下一题是什么？\n", "answer_bleed")
+    assert f["a_bleed"] is True and f["weak"] is False
+    f = chunk_errors.item_flags("什么是 A？为什么 B？", "正文", "multi_question_merged")
+    assert f["q_multi"] is True
+
+
 def test_sample_deterministic_and_order():
     cands = [{"doc_hash": f"d{i % 3}", "line_start": i + 1, "item_index": 0,
               "q_sha256": f"{i:016d}", "category": "weak_or_fragment_question",

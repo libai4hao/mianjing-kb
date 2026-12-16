@@ -6,6 +6,20 @@ import sqlite3
 from mianjing_kb import chunk_holdout
 
 
+def test_load_dev_hashes_rejects_missing_and_bad_quotas(tmp_path):
+    try:
+        chunk_holdout.load_dev_hashes(tmp_path / "missing.json")
+        raise AssertionError("expected FileNotFoundError")
+    except FileNotFoundError:
+        pass
+    for raw in ("编号题库:0", "编号题库:-1", "编号题库:abc", "未知:2"):
+        try:
+            chunk_holdout._parse_quotas(raw)
+            raise AssertionError(f"expected ValueError: {raw}")
+        except ValueError:
+            pass
+
+
 def test_window_for_short_and_long():
     lines = [f"line {i}" for i in range(1, 301)]
     ws, we, rule = chunk_holdout._window_for(lines, [], 120)
@@ -69,3 +83,15 @@ def test_cli_holdout_excludes_dev_and_writes_worksheet(tmp_path):
     assert sheet["docs"][dh]["lines"][0]["line_no"] == d["window_start_line"]
     assert sheet["docs"][dh]["lines"][-1]["line_no"] == d["window_end_line"]
     assert "q_line_start" not in json.dumps(sheet["docs"][dh]["lines"], ensure_ascii=False)
+
+
+def test_cli_missing_dev_seed_fails(tmp_path):
+    try:
+        chunk_holdout.main(["--db", str(tmp_path / "kb.sqlite"),
+                            "--corpus-root", str(tmp_path),
+                            "--dev-seed", str(tmp_path / "nope.json"),
+                            "--out", str(tmp_path / "o.json"),
+                            "--worksheet", str(tmp_path / "w.json")])
+        raise AssertionError("expected SystemExit")
+    except SystemExit as ex:
+        assert ex.code == 2

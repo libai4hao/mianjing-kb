@@ -48,13 +48,15 @@ DEFAULT_SAMPLE_SEED = 20261217
 
 
 def load_dev_hashes(path: Path = DEV_SEED_FILE) -> set[str]:
-    """读取 dev_seed.json 的 docs 键；文件不存在视为空集。"""
+    """读取 dev_seed.json 的 docs 键；文件缺失/结构非法必须报错（防静默把 dev 抽进 holdout）。"""
     p = Path(path)
     if not p.exists():
-        return set()
+        raise FileNotFoundError(f"dev_seed 不存在：{p}")
     data = json.loads(p.read_text(encoding="utf-8"))
-    docs = data.get("docs") if isinstance(data, dict) else {}
-    return {str(k) for k in (docs or {}).keys()}
+    docs = data.get("docs") if isinstance(data, dict) else None
+    if not isinstance(docs, dict):
+        raise ValueError("dev_seed 缺少 docs 对象")
+    return {str(k) for k in docs.keys()}
 
 
 def candidate_doc_rows(conn: sqlite3.Connection, exclude: set[str]) -> list[dict]:
@@ -226,7 +228,13 @@ def _parse_quotas(raw: str | None) -> dict[str, int]:
         shape = shape.strip()
         if shape not in DEFAULT_QUOTAS:
             raise ValueError(f"未知形态：{shape}")
-        out[shape] = int(n)
+        try:
+            qty = int(n)
+        except ValueError:
+            raise ValueError(f"配额不是整数：{shape}:{n}") from None
+        if qty < 1:
+            raise ValueError(f"配额必须 >=1：{shape}:{qty}")
+        out[shape] = qty
     if not out:
         raise ValueError("--quotas 为空")
     return out
@@ -251,7 +259,12 @@ def main(argv=None) -> int:
         quotas = _parse_quotas(args.quotas)
     except ValueError as ex:
         ap.error(str(ex))
-    dev_hashes = load_dev_hashes(Path(args.dev_seed))
+    if args.window_lines < 1:
+        ap.error("--window-lines 必须 >= 1")
+    try:
+        dev_hashes = load_dev_hashes(Path(args.dev_seed))
+    except (OSError, ValueError) as ex:
+        ap.error(f"读取 --dev-seed 失败：{ex}")
     conn = _ro_conn(Path(args.db))
     try:
         rows = candidate_doc_rows(conn, dev_hashes)

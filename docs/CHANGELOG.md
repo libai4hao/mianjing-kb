@@ -6,6 +6,12 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-17（近期提交 review 修复）
+
+- **`chunk_errors.py` P1 修复**：原先 `collect_candidates` 直接读 raw `chunk_v2` item 的 `weak`/`a_bleed` 字段，而这两个诊断标志只由 `audit_items` 计算，导致 `error_sample_100.json` 中 31 条 `weak_or_fragment_question` 的 `flags.weak` 全为 `false`；改为 `item_flags(q, a, category)` 从题面/归类结果回填，重新生成样本（类别分布不变），补单测。
+- **`chunk_holdout.py` P1/P2 修复**：`--dev-seed` 缺失时原先静默返回空排除集（可能把 dev 抽进 holdout），改为报错退出；`--quotas` 拒绝 `<=0`/非整数；`--window-lines < 1` 拒绝；补单测。
+- **文档一致性检查**：`docs/73` 的命令参数（`extract --doc-list --snapshot-state`、`remap_state --reattach/--pending`、`canonical`、`refresh --reembed`）已逐项对照 argparse；本轮无须改文档口径。
+
 ## 2026-12-17（错误样本扩至 100 例并归类：`kb chunk-errors`）
 
 - **新增 `mianjing_kb/chunk_errors.py`（`kb chunk-errors`）**：只读遍历 `eval/chunk_gold/dev_seed.json` 可解析篇目，按诊断优先级把疑似题项归为 8 类互斥主类（answer_bleed / label_as_question / narrative_as_question / ghost_answer / answer_marker_in_question / multi_question_merged / question_tail_text / weak_or_fragment_question）；固定种子 20261217 从 2530 个候选池抽 100 例，落盘 `eval/chunk_gold/error_sample_100.json`（不含题干/答案文本）与本机 `build/chunk_errors_100.json` 明细。

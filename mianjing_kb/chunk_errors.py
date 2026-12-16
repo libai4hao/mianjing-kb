@@ -20,6 +20,7 @@ import hashlib
 import json
 import random
 import re
+import sqlite3
 import sys
 from datetime import date
 from pathlib import Path
@@ -76,6 +77,22 @@ def _qhash(q: str) -> str:
     return hashlib.sha256((q or "").strip().encode("utf-8")).hexdigest()[:16]
 
 
+def item_flags(q: str, a: str, category: str) -> dict:
+    """把归类结果回填为可核对的原始标志（必须从 q/a/category 计算，不能读 raw item）。"""
+    qmarks = len(re.findall(r"[?？]", q or ""))
+    first_q = re.search(r"[?？]", q or "")
+    return {
+        "weak": category == "weak_or_fragment_question",
+        "q_multi": qmarks >= 2,
+        "q_tail_label": category == "answer_marker_in_question",
+        "q_tail": bool(first_q and len((q or "")[first_q.end():]) >= 10),
+        "q_label": category == "label_as_question",
+        "q_narr": category == "narrative_as_question",
+        "a_bleed": category == "answer_bleed",
+        "a_ghost": category == "ghost_answer",
+    }
+
+
 def collect_candidates(conn, corpus_root: Path, manifest: dict) -> tuple[list[dict], int]:
     """遍历 dev_seed 文档，返回 (候选记录, 解析成功篇数)。"""
     docs_meta = manifest.get("docs") or {}
@@ -103,7 +120,7 @@ def collect_candidates(conn, corpus_root: Path, manifest: dict) -> tuple[list[di
                 continue
             q = it.get("q") or ""
             a = it.get("a") or ""
-            start, end = chunk_gold.item_bounds(prod_text, lines, it.get("span") or (0, 0))
+            start, _end = chunk_gold.item_bounds(prod_text, lines, it.get("span") or (0, 0))
             out.append({
                 "doc_hash": dh,
                 "doc_shape_guess": meta.get("doc_shape_guess") or "",
@@ -113,16 +130,7 @@ def collect_candidates(conn, corpus_root: Path, manifest: dict) -> tuple[list[di
                 "q_len": len(q),
                 "a_len": len(a),
                 "category": cat,
-                "flags": {
-                    "weak": bool(it.get("weak")),
-                    "q_multi": len(re.findall(r"[?？]", q)) >= 2,
-                    "q_tail_label": cat == "answer_marker_in_question",
-                    "q_tail": bool(re.search(r"[?？].{10,}", q)),
-                    "q_label": cat == "label_as_question",
-                    "q_narr": cat == "narrative_as_question",
-                    "a_bleed": bool(it.get("a_bleed")),
-                    "a_ghost": cat == "ghost_answer",
-                },
+                "flags": item_flags(q, a, cat),
                 "q": q[:300],
                 "a": a[:300],
             })
@@ -169,7 +177,6 @@ def main(argv=None) -> int:
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
-    import sqlite3
     conn = sqlite3.connect(kbdb.ro_uri(Path(args.db)), uri=True)
     conn.row_factory = sqlite3.Row
     try:
