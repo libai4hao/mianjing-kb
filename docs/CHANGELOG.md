@@ -6,6 +6,13 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-17（错误样本扩至 100 例并归类：`kb chunk-errors`）
+
+- **新增 `mianjing_kb/chunk_errors.py`（`kb chunk-errors`）**：只读遍历 `eval/chunk_gold/dev_seed.json` 可解析篇目，按诊断优先级把疑似题项归为 8 类互斥主类（answer_bleed / label_as_question / narrative_as_question / ghost_answer / answer_marker_in_question / multi_question_merged / question_tail_text / weak_or_fragment_question）；固定种子 20261217 从 2530 个候选池抽 100 例，落盘 `eval/chunk_gold/error_sample_100.json`（不含题干/答案文本）与本机 `build/chunk_errors_100.json` 明细。
+- **实测分布**：multi_question_merged 39、weak_or_fragment_question 31、ghost_answer 18、narrative_as_question 6、question_tail_text 6；覆盖 24 篇（标题问答 48 项 / 编号题库 31 / 教程叙述 12 / 笔试卷 5 / 面经清单 4）。
+- **最大类评估与决策**：39 例 multi_question_merged 多为同一行内的复合追问/并列两问（如「什么是线程池?为什么要使用它?」），并非都可拆的开；`text_of` 1-based 行号坐标下同一行无法无损产出两个独立起点，强改切题器会改写题干/破坏行号坐标并误伤有效合问，因此本轮**不修改 chunker、不改基线**；weak 类 31 例混有试卷有效任务句与答案区编号陈述，需单独人工复核后再定规则。
+- **测试与文档**：新增 `tests/test_chunk_errors.py` 3 条（归类优先级、固定种子确定性、CLI 输出不含原文）；`docs/33` 登记命令/模块/测试地图。
+
 ## 2026-12-17（LLM 只返回题目起始行号的影子对比：`kb chunk-llm-shadow`）
 
 - **新增 `mianjing_kb/chunk_llm_shadow.py`（`kb chunk-llm-shadow`）**：对 manifest 中文档取与规则同一固定窗口的 `text_of` 行文本，prompt 限定 LLM 只返回 `{"starts":[行号]}`（不返回/不改写原文、不判答案边界）；`parse_starts` 只接受窗口内整数行号，非整数/越界项记 `invalid_start_items` 丢弃；与同窗口 `chunk_v2` 预测起点做 `matched`/`rule_only`/`llm_only`/Jaccard 影子一致度对比，明确不是准确率、不替代人工 gold；输出 `build/chunk_llm_shadow.json`（只含行号与计数，不写库）。

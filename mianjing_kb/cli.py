@@ -60,6 +60,7 @@ COMMANDS = {
     "chunk-seed": "chunk_seed",
     "chunk-holdout": "chunk_holdout",
     "chunk-llm-shadow": "chunk_llm_shadow",
+    "chunk-errors": "chunk_errors",
     "pilot": "pilot5000",
     "privacy": "privacy_scan",
     "answer-overlay": "answer_overlay",
