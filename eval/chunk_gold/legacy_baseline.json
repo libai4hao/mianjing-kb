@@ -11,9 +11,9 @@
   "n_pred": 4623,
   "matched": 87,
   "gold_found_rate": 0.8878,
-  "boundary_checked": 66,
-  "boundary_exact": 55,
-  "boundary_accuracy": 0.8333,
+  "boundary_checked": 72,
+  "boundary_exact": 65,
+  "boundary_accuracy": 0.9028,
   "precision": null,
   "recall": null,
   "note": "legacy 抽样集只报旧金标起点找回率与边界一致率；P/R 须用穷尽标注集（gold 模式）"
@@ -32,9 +32,9 @@
    "precision": null,
    "recall": null,
    "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界",
-   "boundary_checked": 2,
-   "boundary_exact": 1,
-   "boundary_accuracy": 0.5
+   "boundary_checked": 3,
+   "boundary_exact": 3,
+   "boundary_accuracy": 1.0
   },
   "14a9270baef81cc1": {
    "doc_hash": "14a9270baef81cc1",
@@ -83,9 +83,9 @@
    "precision": null,
    "recall": null,
    "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界",
-   "boundary_checked": 7,
-   "boundary_exact": 5,
-   "boundary_accuracy": 0.7143
+   "boundary_checked": 11,
+   "boundary_exact": 10,
+   "boundary_accuracy": 0.9091
   },
   "1b69b9a6a1c32253": {
    "doc_hash": "1b69b9a6a1c32253",
@@ -135,8 +135,8 @@
    "recall": null,
    "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界",
    "boundary_checked": 5,
-   "boundary_exact": 3,
-   "boundary_accuracy": 0.6
+   "boundary_exact": 4,
+   "boundary_accuracy": 0.8
   },
   "3172966472fd3409": {
    "doc_hash": "3172966472fd3409",
@@ -253,9 +253,9 @@
    "precision": null,
    "recall": null,
    "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界",
-   "boundary_checked": 0,
+   "boundary_checked": 1,
    "boundary_exact": 0,
-   "boundary_accuracy": null
+   "boundary_accuracy": 0.0
   },
   "5f3ac1c3d1c0dcdf": {
    "doc_hash": "5f3ac1c3d1c0dcdf",
@@ -363,8 +363,8 @@
    "recall": null,
    "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界",
    "boundary_checked": 9,
-   "boundary_exact": 8,
-   "boundary_accuracy": 0.8889
+   "boundary_exact": 9,
+   "boundary_accuracy": 1.0
   },
   "c30ac07a5aab8179": {
    "doc_hash": "c30ac07a5aab8179",
@@ -516,8 +516,8 @@
    "recall": null,
    "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界",
    "boundary_checked": 3,
-   "boundary_exact": 2,
-   "boundary_accuracy": 0.6667
+   "boundary_exact": 3,
+   "boundary_accuracy": 1.0
   },
   "f2adca2464ed94ff": {
    "doc_hash": "f2adca2464ed94ff",
