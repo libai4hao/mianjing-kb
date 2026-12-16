@@ -90,6 +90,1274 @@
    "reason": "P12 跨文档重复孤儿镜像退役（覆盖率 1.0，组内唯一有效 ok=0；doc_hash=796088e212a219d8）",
    "decided_by": "review-p12-20261216",
    "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/京东W/京东面试非技术岗W/商业分析岗.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 0031e007997986d0 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=67147d6fdd9b612d）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/商业分析岗__67147d6f.md"
+  },
+  {
+   "rel": "12-综合题库/整理的多家公司常见面试题库350道.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 010dd8ea954421d0 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=0b0ca01f15482dcd）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/整理的多家公司常见面试题库350道__0b0ca01f.md"
+  },
+  {
+   "rel": "12-综合题库/Java面试知识点整理手册.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 010dd8ea954421d0 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=54f380eef42b7e85）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Java基础/Java面试知识点整理手册__54f380ee.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-docs/咕泡学院BATJ面试技术文档/【BAT必备】并发编程面试43问/并发编程面试专题（下）.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 0143681faed454c6 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=edf4c0d6ba3d7896）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/并发编程/并发编程面试专题（下）__edf4c0d6.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/京东W/京东面试技术岗W/前端一面.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 04319db78ad89c76 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=4e6be89068184ffc）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/前端/前端一面__4e6be890.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/多线程/多线程，高并发.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 05e9f6f8a31f9d6a 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=3aeeddefcca7b2bd）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/并发编程/并发编程面试题.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 07d75ce175107b18 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=d62e4445febb0a84）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/并发编程/并发编程面试题.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/并发编程/并发编程面试专题.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 07d75ce175107b18 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=f0be707a233fb254）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/阿里W/阿里面试非技术岗/文娱市场岗.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 08254eec7fed72c7 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=900b1a290d2c761b）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/文娱市场岗__900b1a29.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/携程W/携程面试技术岗W/一面.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 0a278a52ef6241a8 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=b31412f6f198a94a）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/一面__b31412f6.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/新浪W/新浪面试非技术岗W/项目部实习生.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 0a9f1f76c9d0c0b4 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=15edb728c56d9dec）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/项目部实习生__15edb728.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/华为W/华为面试技术岗W/C++.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 0da6bed42deff1cd 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=29a9da5615d94ddf）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/C++/C++__29a9da56.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/腾讯W/腾讯面试技术岗W/腾讯求职干货.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 0e4aec6efcb418f8 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=0d5c7cfbe17e6b8f）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/腾讯求职干货__0d5c7cfb.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/美团/3-面经分享/美团面试非技术岗/产品运营一二面.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 0ed70c2203b1fd2b 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=a77e73b8b2ee1101）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/非技术/产品运营一二面__a77e73b8.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/去哪儿W/去哪儿面试非技术岗W/产品策划.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 0f02353c2cc7f10e 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=0c2794824b7f9361）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/产品策划__0c279482.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/去哪儿W/去哪儿笔试非技术岗W/去哪儿2016 运营（沈阳区）.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 0ffeb8245d7d2fbd 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=48ef560dc45eb82d）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/去哪儿2016 运营（沈阳区）__48ef560d.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/阿里W/阿里笔试非技术岗/阿里巴巴2015 运营岗.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 117943d927c72b49 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=9b430add7e5670e0）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/阿里巴巴2015 运营岗__9b430add.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/美团W/美团面试非技术岗W/产品经理.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 12bfabb29480306b 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=603e959260a8cb0c）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/产品经理__603e9592.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/网易/2-笔试真题/网易笔试技术岗/网易2016研发工程师编程题.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 12cb93ebf0ff05a7 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=23e4dfcd69a8273d）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/网易2016研发工程师编程题__23e4dfcd.md"
+  },
+  {
+   "rel": "11-面经与真题/11.1-公司面经故事/唯品会面试技术岗/唯品会技术岗面试2.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 14a9270baef81cc1 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=d7020f5d7293800f）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/阿里W/阿里面试技术岗/Java五面.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 156d068034374ddd 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=8eae53f1932634c2）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Java基础/Java五面__8eae53f1.md"
+  },
+  {
+   "rel": "12-综合题库/1000道 互联网Java工程师面试题 485页_PDF密码解除.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 1627c049071a5186 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=3693c7c18b0ec4b7）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/1000道 互联网Java工程师面试题 485页_PDF密码解除.md"
+  },
+  {
+   "rel": "12-综合题库/1000道+互联网大厂Java工程师面试题.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 1627c049071a5186 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=a46cdaf7e029bc7a）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/1000道+互联网大厂Java工程师面试题.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/携程W/携程面试技术岗W/软件工程师.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 1b710a16493abf21 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=a863055fc1427c38）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/软件工程师__a863055f.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/迅雷W/迅雷笔试技术岗W/迅雷2014C++笔试卷A.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 1eaa7a222ce671bd 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=c56baca748fbb813）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/C++/迅雷2014C++笔试卷A__c56baca7.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/网易W/网易笔试非技术岗W/产品策划2.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 217f011526bef412 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=eb26b6c7a608c191）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/产品策划2__eb26b6c7.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/阿里W/阿里面试技术岗/中间件.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 221e38ca1f70ff87 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=8245d2b21e324c15）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/中间件__8245d2b2.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/百度W/百度面试技术岗W/智能云前端.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 255a6870464f4e0f 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=a26e651006d7fac3）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/前端/智能云前端__a26e6510.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/阿里W/阿里面试非技术岗/运营岗.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 267642cf8f433b11 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=547a7eaf01dc192c）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/运营岗__547a7eaf.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/迅雷W/迅雷笔试非技术岗W/产品经理(1).docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 272aeb5e1004c261 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=3141fe4d0b4918f2）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/产品经理(1)__3141fe4d.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/网易W/网易面试非技术岗W/虚拟世界架构师.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 290baf114c978065 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=41eed66d41681f65）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/虚拟世界架构师__41eed66d.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/去哪儿W/去哪儿面试非技术岗W/产品经理.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 290d63d4422670af 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=248f86c89ee0d24a）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/产品经理__248f86c8.md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/面向字节系列/面向字节_MyBatis.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 299bf82c2465cd36 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=313edaf416a6fd9b）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/面向字节_MyBatis.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/百度W/百度面试技术岗W/C++(1).docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 2a177e9ae329138c 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=472419d78942e76c）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/C++/C++(1)__472419d7.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/阿里W/阿里笔试非技术岗/阿里15运营笔试.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 2ad67c8a6b6b7467 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=97b049285946f3bc）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/阿里15运营笔试__97b04928.md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/面向字节系列/面向字节_Netty.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 2bbb874454214976 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=2ba0f7bd69e34689）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/面向字节_Netty.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-docs/面试资料简历模板/2022年最新面试合集/Netty面试题 20道.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 2bbb874454214976 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=3d6284f88aef90a5）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Netty/Netty面试题 20道__3d6284f8.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-docs/面试资料简历模板/2022年最新面试合集/Zookeeper面试题.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 2c0862f466502475 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=6b454156c6f1b0d8）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "11-面经与真题/11.1-公司面经故事/唯品会面试技术岗/唯品会技术岗面试经验1.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 2fa4a2b974573638 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=c47274b40830fe70）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-面试准备学习资料/Java架构面试专题/分布式通讯面试专题系列：ActiveMQ+RabbitMQ+Kafka/RabbitMQ消息中间件面试专题.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 30c276e806f42dad 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=b688a11a4c415091）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/RabbitMQ/RabbitMQ消息中间件面试专题__b688a11a.md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/面向字节系列/面向字节_RabbitMQ.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 30c276e806f42dad 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=bf019de9173a7fa4）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "专题笔记/RabbitMQ/面向字节_RabbitMQ__bf019de9.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/京东W/京东面试技术岗W/Java.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 3253507d20d46c9c 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=6e785a6a120319bf）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Java基础/Java__6e785a6a.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/携程W/携程笔试非技术岗W/校招运营.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 32e087486abd7f6c 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=80be9d62d2d36bc2）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/校招运营__80be9d62.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/美团W/美团笔试非技术岗W/美团商业分析师类笔试题.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 32f2d25b86e15294 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=3f2e7f86a6b7b529）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/美团商业分析师类笔试题__3f2e7f86.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/美团W/美团面试非技术岗W/产品运营.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 341384ee7c475426 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=8be134e261c8d994）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/产品运营__8be134e2.md"
+  },
+  {
+   "rel": "12-综合题库/2023 Java offer 收割指南.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 34cf2454aebfe34d 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=5034bbf0894887f8）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/2023 Java offer 收割指南.md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/2024 Java offer 收割指南.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 34cf2454aebfe34d 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=da770d4644f38cf5）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/2024 Java offer 收割指南.md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/Markdown版/这是Java面试题资料合集/MySQL高频面试题 10道.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 36b041b0736f45e8 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=646a6b37bce0836b）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "12-综合题库/JAVA核心面试知识整理_2.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 381b6c5b74584718 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=5c12c59d4c1c1ff7）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/JAVA核心面试知识整理_2.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/京东W/京东笔试技术岗W/2014京东校园招聘-软件开发笔试题.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 38d6bdcf8ffe05ed 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=075afa78b8994dad）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/2014京东校园招聘-软件开发笔试题__075afa78.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/京东/2-笔试真题/京东笔试技术岗/2014京东校园招聘-软件开发笔试题.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 38d6bdcf8ffe05ed 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=49b01bafc39f81ce）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/2014京东校园招聘-软件开发笔试题__49b01baf.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/京东W/京东笔试技术岗W/【技术岗】京东校园招聘-软件开发笔试题.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 38d6bdcf8ffe05ed 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=a8ca8c08a82f4de2）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/【技术岗】京东校园招聘-软件开发笔试题__a8ca8c08.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/华为W/华为面试非技术岗W/用户研究岗位.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 3aa8ad761e107cb0 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=6e5a7e30030f3899）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/用户研究岗位__6e5a7e30.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/京东W/京东面试非技术岗W/产品.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 3cac6fdfae69a605 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=b1ff3c798a8975d2）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/产品__b1ff3c79.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/唯品会W/唯品会面试非技术岗W/唯品会商务专员面试经验.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 3d404452757ca27d 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=5ef06aeffea3c64c）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/唯品会商务专员面试经验__5ef06aef.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/唯品会/3-面经分享/唯品会面试非技术岗/唯品会商务助理面试经验.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 3d404452757ca27d 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=8fdc44a0206ccbe9）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/唯品会商务助理面试经验__8fdc44a0.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/华为W/华为笔试非技术岗W/【笔试真题】华为2014校招-财务专员（北京）.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 3d780437f2e59069 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=06a3a29766602c4b）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/【笔试真题】华为2014校招-财务专员（北京）__06a3a297.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/腾讯W/腾讯笔试非技术岗W/腾讯校园招聘笔试题2010产品、策划、运营.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 3ec35c5d864cd856 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=1dedb4a3c2bb1846）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/腾讯校园招聘笔试题2010产品、策划、运营__1dedb4a3.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-面试准备学习资料/Java岗面试题库/2020年Java各知识点综合面试题/Spring/Spring面试专题.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 3f7298f0448d9c71 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=139929995f174165）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Spring/Spring面试专题__13992999.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/百度W/百度笔试非技术岗W/百度2016 产品岗.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 3f7a31e8fbe3c392 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=c88ffa1f80d37107）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/百度2016 产品岗__c88ffa1f.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/去哪儿/2-笔试真题/去哪儿笔试技术岗/软件开发工程师.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 3fb796e19cd699db 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=6a5a94cc67d63806）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/软件开发工程师__6a5a94cc.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/腾讯W/腾讯面试非技术岗W/2016腾讯产品校招offer真实面经.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 402e3c13083f536b 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=83ed80ffc813f0d3）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/2016腾讯产品校招offer真实面经__83ed80ff.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/百度W/百度面试非技术岗W/产品经理.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 40b8f95536c60e7e 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=280317cd11ce79ba）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/产品经理__280317cd.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/百度W/百度面试非技术岗W/产品经理群面.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 430b5202d94c9517 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=4d4b1caf6845b01d）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/产品经理群面__4d4b1caf.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/美团W/美团面试技术岗W/Java四面+HR.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 43a3f54aee1c4273 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=8d92caae6f20679b）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Java基础/Java四面+HR__8d92caae.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/MyBatis/MyBatis面试题.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 449be8690a4994b7 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=215111633d1c286a）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/MyBatis/MyBatis面试题.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/百度W/百度笔试非技术岗W/百度2014 产品岗.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 46ee7568a66530e1 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=3d38113cc7493939）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/百度2014 产品岗__3d38113c.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/百度/3-面经分享/百度面试非技术岗/软件销售.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 493f554d6eaede19 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=4eb4a320a6166fb3）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/非技术/软件销售__4eb4a320.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/Nginx/Nginx面试题.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 4ab71adbc9085524 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=15642ea8ff3b63a1）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Nginx/Nginx面试题.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/携程W/携程面试非技术岗W/酒店业务助理.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 4d19e2dec9148abe 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=21a7d4a93d26fe95）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/酒店业务助理__21a7d4a9.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/华为/3-面经分享/华为面试非技术岗/优招项目经理.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 4e2d590073019c55 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=106a42ab387cc53e）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/优招项目经理__106a42ab.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-面试准备学习资料/Java岗面试题库/2020年Java各知识点综合面试题/Nginx/Nginx篇.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 4fc5b4b5f63ec3fe 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=4dd16cd1a9f868cc）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Nginx/Nginx篇__4dd16cd1.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/新浪W/新浪笔试非技术岗W/非技术岗笔试题.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 50f2f6e01a2db9cd 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=370e2b93fa7d7d8f）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/非技术岗笔试题__370e2b93.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/新浪W/新浪笔试非技术岗W/新浪网络编辑笔试.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 50f2f6e01a2db9cd 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=8af49ac8facd7fb2）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/计算机网络/新浪网络编辑笔试__8af49ac8.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/百度W/百度笔试非技术岗W/百度2015 产品运营.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 5635dba3922653d6 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=2b15e6b578ddf17e）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/百度2015 产品运营__2b15e6b5.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/JVM/JVM执行子系统.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 56b139fa5faca121 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=11047e0c866ddbd4）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/新浪/3-面经分享/新浪面试技术岗/算法工程师.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 58841a1b1e41503e 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=36732351190a2f84）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/算法/算法工程师__36732351.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/百度W/百度笔试非技术岗W/百度2015 暑期实习 产品运营.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 5b3f0a8787dcd26b 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=98c4e1c2d55329e2）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/百度2015 暑期实习 产品运营__98c4e1c2.md"
+  },
+  {
+   "rel": "12-综合题库/1000道专题Java面试题手册.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 5d3edeb5a580d25d 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=ff518320b83092a4）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/1000道专题Java面试题手册.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/数据库面试题笔试题/sql面试.txt",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 5eb4837e427fd01b 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=7757048223b03d9b）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/MySQL/sql面试__77570482.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/网易W/网易面试技术岗W/网易云音乐 杭州 Android.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 5ee4c38109127978 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=6b4b26b8c85c3dae）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/前端/网易云音乐 杭州 Android__6b4b26b8.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/华为W/华为面试技术岗W/技术面经.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 5f5074cc8281c647 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=55088b3cdc41f29b）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/技术面经__55088b3c.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/阿里W/阿里笔试非技术岗/阿里巴巴2016 运营专员.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 610264fe2205eec2 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=e4475220e76a326e）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/阿里巴巴2016 运营专员__e4475220.md"
+  },
+  {
+   "rel": "12-综合题库/原创PDF面试手册/计算机基础/操作系统/图解操作系统.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 6132aecf3bab5274 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=28df8ce5895392c2）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/操作系统/图解操作系统__28df8ce5.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/美团W/美团笔试非技术岗W/美团产品运营类岗位笔试题.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 62bd6f7d19ebec0d 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=75397f17d8b3385a）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/美团产品运营类岗位笔试题__75397f17.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/新浪W/新浪面试技术岗W/算法岗.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 63efa13022c8a39d 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=41a841601ffa5781）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/算法/算法岗__41a84160.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/腾讯W/腾讯笔试非技术岗W/腾讯2016 运营岗笔试题.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 675b94a8e9e4cb0b 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=2a5c4c11223c95a0）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/腾讯2016 运营岗笔试题__2a5c4c11.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/新浪W/新浪面试非技术岗W/产品运营.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 706ad37c10f7f71e 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=e7b5f03db588ea6b）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/产品运营__e7b5f03d.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/华为/2-笔试真题/华为笔试非技术岗/资金管理.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 7195afbc0cbd6e65 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=3f7795a262de4f76）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/资金管理__3f7795a2.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/网易W/网易笔试非技术岗W/网易2016 产品岗.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 71f440a3f00b95ee 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=06ad0defbce1344e）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/网易2016 产品岗__06ad0def.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-面试准备学习资料/Java岗面试题库/2020年Java各知识点综合面试题/多线程/java面试题_多线程(68题).pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 726994adef9870bb 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=0559881a6c3af8a6）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/并发编程/java面试题_多线程(68题)__0559881a.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-面试准备学习资料/Java岗面试题库/2020年Java各知识点综合面试题/Zookeeper/zookeeper面试专题.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 740a84ec8652d2e4 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=d304260765b39fac）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Zookeeper/zookeeper面试专题__d3042607.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/MySQL/mysql面试题.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 771168291d910a92 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=4f95075debb2889f）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/MySQL/mysql面试题.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/华为W/华为笔试非技术岗W/【笔试真题】华为2014校招-财务专员（江西）.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 772e69bb2e9ad835 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=11d878e229e52730）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/【笔试真题】华为2014校招-财务专员（江西）__11d878e2.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/阿里W/阿里笔试非技术岗/阿里巴巴2015 暑期实习 游戏运营.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 774fd9236d006b5e 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=ca5fcf8f01b2e2b2）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/阿里巴巴2015 暑期实习 游戏运营__ca5fcf8f.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/腾讯/3-面经分享/腾讯面试技术岗/腾讯求职干货.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 7b91584a2e4043a1 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=832bff7c58d44c5e）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/腾讯求职干货__832bff7c.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/腾讯/3-面经分享/腾讯面试非技术岗/腾讯求职干货.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 7b91584a2e4043a1 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=9d27246d0f538d64）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/腾讯求职干货__9d27246d.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/腾讯/2-笔试真题/腾讯笔试非技术岗/腾讯求职干货.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 7b91584a2e4043a1 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=c98b9b61f3e82d4b）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/腾讯求职干货__c98b9b61.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/MySQL/MySQL篇.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 7cc3ed51cefa7763 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=0a0af8d4245d3abb）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/百度W/百度面试非技术岗W/内审.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 7e04cb2eeabe3422 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=0a20afacda283b5c）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/内审__0a20afac.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/携程W/携程面试技术岗W/算法工程师.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 7e0824812645b9a9 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=bac7f0577fdb36a7）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/算法/算法工程师__bac7f057.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/携程W/携程面试非技术岗W/产品经理.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 7f873aeb70d44a7b 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=b652a1d9bd1c0cbf）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/产品经理__b652a1d9.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/Linux/Linux面试专题.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 80478e15657c547d 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=0c1ac13d9a7a7e2a）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/新浪W/新浪面试非技术岗W/新媒体.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 81fe7a7ab1dac4dc 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=e209920abc7fbe0b）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/新媒体__e209920a.md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/面向字节系列/面向字节_MongoDB.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 835404b2703eb291 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=efda0342a9248e93）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/面向字节_MongoDB.md"
+  },
+  {
+   "rel": "11-面经与真题/11.1-公司面经故事/大厂面经(11)/2、商汤科技(20问).pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 835595593ac31f32 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=76c3d885b393a89e）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/2、商汤科技(20问).md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/迅雷W/迅雷面试非技术岗W/运营类.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 8443fde213fa76d6 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=b6734e68139ba10a）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/运营类__b6734e68.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/携程/2-笔试真题/携程笔试技术岗/携程JAVA研发.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 852198ae3fa0fbbc 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=423da5de97b4d9ca）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/Java基础/携程JAVA研发__423da5de.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/MongoDB/MongoDB面试专题.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 889882ae6b8529f3 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=e31c6da4ddd0f58c）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/面向字节系列/面向字节_Dubbo（上）.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 8a11aecebd465ca6 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=fbb3cf439cde1f5a）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "专题笔记/Dubbo/面向字节_Dubbo（上）__fbb3cf43.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/迅雷W/迅雷面试非技术岗W/市场营销.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 8d65dfb31ad2f2a4 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=a690c4de507c9147）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/市场营销__a690c4de.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/华为W/华为笔试非技术岗W/笔试.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 8db54e758416034d 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=c561011a91447ecd）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/笔试__c561011a.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/携程W/携程笔试非技术岗W/市场营销.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 8e01203978de163a 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=db513abfdc470500）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/市场营销__db513abf.md"
+  },
+  {
+   "rel": "11-面经与真题/11.2-大厂真题/大厂真题/大厂真题之中国平安-Java中级.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 919cf0259b69741e 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=38bd2368deb8b101）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/大厂真题之中国平安-Java中级.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/迅雷W/迅雷面试技术岗W/后台一面.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 933d3d9765098f35 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=df16238347a0d6b5）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/后台一面__df162383.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/唯品会W/唯品会笔试非技术岗W/唯品会综合经验非技术2.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 95335d4cd1cfd713 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=011efcb53a597258）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/唯品会综合经验非技术2__011efcb5.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/京东W/京东面试非技术岗W/产品运营.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 9947a22ca4d2e5f6 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=31827ea591675075）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/产品运营__31827ea5.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/携程W/携程面试非技术岗W/网站运营.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 9e79de148e349335 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=fdad568b01d9d753）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/网站运营__fdad568b.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/新浪W/新浪面试技术岗W/Java.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 9ecf287e4d535d1f 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=53332e2ec5f0fcbc）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Java基础/Java__53332e2e.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/京东W/京东面试非技术岗W/金融产品经理.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 9edd381195d89b2b 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=73f16ac6f2fb9689）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/金融产品经理__73f16ac6.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/迅雷W/迅雷面试技术岗W/C++工程师.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 9ef21a23c37a392c 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=c6f59ce8424168e3）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/C++/C++工程师__c6f59ce8.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/SpringCloud/SpringCloud面试题.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 a0991fbea0c4d0a8 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=01d74b795dca4afd）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/SpringCloud/SpringCloud面试题.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/京东W/京东面试非技术岗W/产品经理.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 a56803368b0cd157 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=2d8fb1d13ec4317d）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/产品经理__2d8fb1d1.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/携程W/携程笔试非技术岗W/运营岗.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 acdd28fc90a697e4 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=88a3e8d26131c3bb）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/运营岗__88a3e8d2.md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/面向字节系列/面向字节_Kafka.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 ad3ba858fc91df55 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=f8d94a167f2a72f1）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/面向字节_Kafka.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/华为W/华为面试非技术岗W/销售类.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 ad3d2c56811de9eb 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=2be302c0026c0454）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/销售类__2be302c0.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/华为W/华为面试非技术岗W/项目经理.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 aff6628607ae1416 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=5aa969744bd36d8f）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/项目经理__5aa96974.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/阿里W/阿里笔试非技术岗/阿里巴巴2015 暑期实习 运营专员.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 b0886bbb689dc162 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=1c56dd22e98d154d）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/阿里巴巴2015 暑期实习 运营专员__1c56dd22.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/JVM/JVM.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 b1b2ddd00d4aa603 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=4cedf299823e404c）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/JVM/JVM.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/迅雷W/迅雷面试技术岗W/JAVA一面.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 b539ed73e6836303 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=368fa208099f275e）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Java基础/JAVA一面__368fa208.md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/面向字节系列/面向字节_SpringCloud.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 b72bf5e980b24e67 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=e37a9a574af76df8）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/面向字节_SpringCloud.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/京东W/京东面试非技术岗W/市场职能管培生.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 b75c473baad672c3 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=4e59fb866ceca6d5）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/市场职能管培生__4e59fb86.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-面试准备学习资料/Java岗面试题库/2020年Java各知识点综合面试题/Nginx/Nginx面试专题(1).pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 bb97d7043e2f5b54 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=544b7ac30a0a7e06）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Nginx/Nginx面试专题(1)__544b7ac3.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/迅雷W/迅雷笔试非技术岗W/产品运营经理.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 c274b2de739528b2 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=f0296390173bc6ad）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/产品运营经理__f0296390.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/美团W/美团笔试非技术岗W/产品运营.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 c2a82265a6873f67 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=13e864595323d691）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/产品运营__13e86459.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/百度W/百度笔试非技术岗W/百度2015 产品岗.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 c31787b73d4101e7 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=41592649895c0500）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/百度2015 产品岗__41592649.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/新浪W/新浪面试非技术岗W/运营.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 c48ebfac180ed190 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=a61cf4fc2a46f7db）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/运营__a61cf4fc.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/唯品会W/唯品会笔试技术岗W/唯品会技术岗笔试3.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 c7498bb8b53cdde4 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=62cf2fe5ec0b0aa8）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/唯品会技术岗笔试3__62cf2fe5.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/携程/3-面经分享/携程面试技术岗/前端.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 c9a6a413de752c9f 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=560e9ebf0bf3b261）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/前端/前端__560e9ebf.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/华为W/华为面试技术岗W/算法工程师（机器学习）.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 cbf2cdfb3f0a0532 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=33a75a3f92a4c926）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/算法/算法工程师（机器学习）__33a75a3f.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/腾讯/3-面经分享/腾讯面试技术岗/后台开发.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 cf23e04e3d089a74 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=63341a924594b202）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/携程W/携程笔试非技术岗W/校招.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 cf54d34b8ebc5e87 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=2903a42a2e3ef87a）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/校招__2903a42a.md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/Markdown版/这是Java面试题资料合集/Spring面试题（含答案）.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 d1fab6d24a9711da 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=752928eb00bcbe78）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/Spring/Spring面试题（含答案）_.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 d1fab6d24a9711da 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=86fc75c860bea3fd）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Spring/Spring面试题（含答案）_.md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/面向字节系列/面向字节_Spring.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 d1fab6d24a9711da 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=aa7b1ada01980c56）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/面向字节_Spring.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/美团/3-面经分享/美团面试非技术岗/互联网产品经理 一面.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 d24cc052a2e708da 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=d04327c01cf80762）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/非技术/互联网产品经理 一面__d04327c0.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/百度/3-面经分享/百度面试非技术岗/行政管培生.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 d2640302ede5dbb9 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=6b5503b8c7d14b34）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/非技术/行政管培生__6b5503b8.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/唯品会/2-笔试真题/唯品会笔试技术岗/唯品会笔试技术岗1.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 d2bba1c4da2dc77d 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=33340e0237b603aa）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/唯品会笔试技术岗1__33340e02.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/迅雷W/迅雷面试非技术岗W/产品经理.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 d4595c326d945481 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=29f0625e54c7d930）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/产品经理__29f0625e.md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/面向字节系列/面向字节_Tomcat（上）.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 d4729188a310f72b 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=4b973e3344dae2ea）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/面向字节_Tomcat（上）.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/百度W/百度笔试非技术岗W/百度2015 运营岗（南京、上海、长春站）.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 d4aa749840bed6b2 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=6759751eab99c47a）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/百度2015 运营岗（南京、上海、长春站）__6759751e.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-面试准备学习资料/Java岗面试题库/2020年Java各知识点综合面试题/Dubbo/java面试题_微服务--dubbo(41题).pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 d5bcc95be1b03f62 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=4d4a139938fa2202）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/SpringCloud/java面试题_微服务--dubbo(41题).md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/面向字节系列/面向字节_SQL优化.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 d69b294bc6c385f0 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=28ab4225c1cf92a9）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/面向字节_SQL优化.md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/面向字节系列/面向字节_MySQL（下）.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 d69b294bc6c385f0 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=5f3ac1c3d1c0dcdf）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/面向字节_MySQL（下）.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/多线程/多线程面试59题（含答案）_.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 d6f9b8266bf66810 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=984a19ff1cb6c1b9）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/并发编程/多线程面试59题（含答案）_.md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/Markdown版/这是Java面试题资料合集/多线程面试59题（含答案）.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 d6f9b8266bf66810 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=c77e0fcd5fd4c7b5）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/京东W/京东面试技术岗W/数据开发岗一面.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 d78ad551ecb437a0 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=18d7763a36a7083b）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/大数据/数据开发岗一面__18d7763a.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-面试准备学习资料/Java岗面试题库/2020年Java各知识点综合面试题/SpringBoot/SpringBoot面试专题.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 da2a836f8aa5a4df 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=aae836433bcfa7e1）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/SpringBoot/SpringBoot面试专题__aae83643.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/去哪儿W/去哪儿面试技术岗W/JAVA工程师.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 da2d2e19bf5c1d83 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=1a42ebca072a4655）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Java基础/JAVA工程师__1a42ebca.md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/Markdown版/这是Java面试题资料合集/Mybatis面试题（含答案）.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 db1dd4bb71d53228 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=92f1986ebc136a5f）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/Markdown版/这是Java面试题资料合集/MySQL面试题（含答案）.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 dd150a68367ff602 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=9658b0af94f76401）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/Netty/Netty面试题.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 de2d438dce2ecb76 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=4d8a58ec622fa154）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Netty/Netty面试题.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/网易W/网易面试技术岗W/校招面经.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 e006340ffccd5871 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=52eee94cc3a7c9de）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/校招面经__52eee94c.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/华为W/华为笔试非技术岗W/文秘岗.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 e160332f63e0aa4b 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=894a3d43fe2029bf）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/文秘岗__894a3d43.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/唯品会W/唯品会笔试非技术岗W/唯品会面试非技术岗3.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 e36b52853eb61858 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=bd022a75710fde70）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/唯品会面试非技术岗3__bd022a75.md"
+  },
+  {
+   "rel": "11-面经与真题/11.1-公司面经故事/01-大厂面经汇总(22份)/阿里钉钉与字节抖音面经分享.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 e5ea99293db0c9ee 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=6d88304aadf66a4e）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/阿里钉钉与字节抖音面经分享.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/新浪W/新浪面试非技术岗W/产品.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 e7e50f5b495a0945 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=09bde263f8d27b12）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/产品__09bde263.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/Tomcat/Tomcat面试专题.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 e849a8d1584114d1 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=d56429f65c248185）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/新浪/2-笔试真题/新浪笔试技术岗/新浪网技术部.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 ebf4f663a546b279 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=ee17a561e274b4d9）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/新浪网技术部__ee17a561.md"
+  },
+  {
+   "rel": "03-并发编程/并发编程基础合集（57页）.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 efb8b9c8942c5e71 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=3b218c6665153de0）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/并发编程/并发编程基础合集（57页）__3b218c66.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/SpringMVC/SpringMVC面试专题.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 f04fd888e3480271 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=9093efc09e87f287）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/腾讯W/腾讯面试非技术岗W/腾讯产品面试流程及时间？.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 f1f6329483fcac6c 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=d3854152daf40897）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/腾讯产品面试流程及时间？__d3854152.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/JVM/JVM面试专题.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 f38b37c0e4c4904c 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=4decd6fa87d4b235）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/JVM/JVM面试题.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 f38b37c0e4c4904c 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=87652c1c01381707）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/JVM/JVM面试题.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/Kafka/Kafka面试题.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 f5736c1244a0d2f7 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=7f48f706c52b7110）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/Dubbo/Dubbo面试题.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 fd30aafce6375472 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=71909042214d0f94）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Dubbo/Dubbo面试题.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/Dubbo/Dubbo面试专题.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 fd30aafce6375472 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=948683cc3a311aa7）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/SpringBoot/SpringBoot面试专题.md",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 fd55d848704fc9d3 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=068b68b93591a044）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/SpringBoot/SpringBoot面试专题__068b68b9.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/迅雷W/迅雷面试非技术岗W/其他岗位.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 fd59875ef7106bcc 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=611f9cffd73a922f）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/其他岗位__611f9cff.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/腾讯/3-面经分享/腾讯面试技术岗/腾讯.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 fe2d18997c32d2ed 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=04bc962f5443d9ca）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/腾讯__04bc962f.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/腾讯/3-面经分享/腾讯面试非技术岗/腾讯.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 fe2d18997c32d2ed 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=b633df16fc7cada9）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/腾讯__b633df16.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/腾讯/2-笔试真题/腾讯笔试非技术岗/腾讯.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 fe2d18997c32d2ed 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=b9495725bbf987a5）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/腾讯__b9495725.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/阿里/2-笔试真题/阿里笔试非技术岗/阿里巴巴2015 产品岗.pdf",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 ff43f4e795a804cf 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=60a5d174424b0d79）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/阿里巴巴2015 产品岗__60a5d174.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/网易W/网易面试非技术岗W/游戏设计师.docx",
+   "reason": "P12 Tier A 注册文档镜像退役（被 processed 保留方 ff4efc2f672c702f 覆盖，覆盖率 1.0000，唯一有效 ok=0，保留方答案不短；doc_hash=87cca7ff567542e6）",
+   "decided_by": "review-p12-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/游戏设计师__87cca7ff.md"
   }
  ]
 }
