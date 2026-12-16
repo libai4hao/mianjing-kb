@@ -154,7 +154,9 @@ def reject(conn, items: dict[int, str], *, source: str = "manual", allow_source_
     logged = 0
     with conn:
         for qid, reason in items.items():
-            if conn.execute("SELECT 1 FROM questions WHERE qid=?", (qid,)).fetchone() is None:
+            qrow = conn.execute(
+                "SELECT q_key, q_text FROM questions WHERE qid=?", (qid,)).fetchone()
+            if qrow is None:
                 continue                        # qid 不存在：不写孤儿日志
             if allow_source_answer:
                 rolled += conn.execute(
@@ -173,8 +175,8 @@ def reject(conn, items: dict[int, str], *, source: str = "manual", allow_source_
             conn.execute(
                 # append-only：同一题可以被驳回多次（先驳回、后来放宽再驳回），每次理由都要留下。
                 # 主键 (qid, created_at) 配毫秒时间戳，重复执行不会互相覆盖。
-                "INSERT INTO q_reject_log (qid, reason, source, created_at) "
-                "VALUES (?,?,?,?)", (qid, reason, source, _now_ms()))
+                "INSERT INTO q_reject_log (qid, q_key, q_text, reason, source, created_at) "
+                "VALUES (?,?,?,?,?,?)", (qid, qrow[0], qrow[1], reason, source, _now_ms()))
             logged += 1
     return {"rejected": rolled, "logged": logged}
 

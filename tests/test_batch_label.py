@@ -758,6 +758,27 @@ def test_golden_load_validates_and_inserts(mini_db, tmp_path):
     assert len(hist) == 1 and tuple(hist[0]) == ("hash1", "Java基础", "张三", "复核后改判")
 
 
+def test_golden_overwrite_history_keeps_human_confirm(mini_db, tmp_path):
+    """033：覆盖金标时旧行留档要带上 human_confirmed_at/human_confirmer，否则谁确认过查不到。"""
+    _stage(mini_db, 1, "JVM")
+    todo = {"items": [{"qid": 1, "q_norm_hash": "hash1", "q_text": "什么是 HashMap？",
+                       "a_text": "…", "topic_gold": "Java基础", "qtype_gold": "八股",
+                       "difficulty_gold": 3}]}
+    p = tmp_path / "golden_todo.json"
+    p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
+    assert bl.golden_load(mini_db, p, annotator="张三")["ok"]
+    conf = bl.golden_confirm(mini_db, ["hash1"], "golden_50_review.csv/王五")
+    assert conf["confirmed"] == 1
+    archived = next(tmp_path.glob("golden_todo.loaded-*.json"))
+    out = bl.golden_load(mini_db, archived, annotator="李四", overwrite=True, reason="复核改判")
+    assert out["ok"] and out["overwritten"] == 1
+    hist = mini_db.execute(
+        "SELECT human_confirmed_at, human_confirmer FROM golden_labels_history "
+        "WHERE q_norm_hash='hash1'").fetchone()
+    assert hist["human_confirmed_at"] is not None
+    assert hist["human_confirmer"] == "golden_50_review.csv/王五"
+
+
 def test_golden_load_three_state(mini_db, tmp_path):
     """三态标注：agree 取库内当前 topic、disagree 必须与预测不同、
     只跳 topic 的行（028）入库但 topic_gold 留空、不吃准确率分母。"""

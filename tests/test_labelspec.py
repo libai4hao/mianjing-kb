@@ -116,3 +116,11 @@ def test_validate_accepts_integral_float_but_not_nan_inf():
     for bad in (float("nan"), float("inf"), float("-inf")):
         with pytest.raises(ValueError, match="difficulty"):
             ls.validate_label({"topic": "JVM", "qtype": "八股", "difficulty": bad})
+
+
+def test_vocab_own_labels_not_rewritten_by_synonyms():
+    """2026-12-16 复核：MVCC / HTTPS / 三次握手 在 tag_vocab 里是独立标签，不能被同义词改写成别的标签。"""
+    for label in ("MVCC", "HTTPS", "三次握手"):
+        assert label in ls.recommended_tags(), f"{label} 应在词表内"
+        out, hits, _ = ls.normalize_tags([label])
+        assert out == [label] and hits == 0, f"{label} 被同义词改写成了 {out}"

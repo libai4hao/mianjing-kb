@@ -55,6 +55,12 @@ PUBLISH_HISTORY_DIR = Path("manifests") / "refresh"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GOLDEN_MIN_RECALL = 0.40      # 2026-12-15 三次 refresh 后终值实测 kw 0.4659 / hybrid 0.6023（k=10），
 # 门槛按较弱的 kw 定，kw 相对 0.40 约 14% 余量；旧值 0.10 是金标 topic 硬过滤 + 死期望项下的塌陷值，已不适用。
+# 发布缩量保护（2026-12-16 复核 P1）：新旧检索库对比的阈值；样本量 < SHRINK_MIN_SAMPLE 时只报不判，
+# 避免小库/测试夹具被比例阈值放大成误报。
+SHRINK_MAX_DROP_RATIO = 0.02        # 题目数降幅超过 2% → FAIL
+SHRINK_MAX_ANSWER_SHRINK_RATIO = 0.01  # 共有题里答案明显变短（<60% 原长或变空）超过 1% → FAIL
+SHRINK_ANSWER_KEEP_RATIO = 0.6
+SHRINK_MIN_SAMPLE = 50
 
 
 def _atomic_write_json(path: Path, data: dict) -> None:
@@ -725,6 +731,131 @@ def check_gates(gates: list[dict]) -> list[str]:
     return problems
 
 
+def _release_questions_map(path: Path) -> dict[str, str]:
+    """读检索库 questions 的 {稳定键: a_text}；老库无 q_key 列时用 doc_hash:q_norm_hash 兜底。"""
+    con = sqlite3.connect(_ro_uri(path), uri=True)
+    try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(questions)")}
+        if not cols or "a_text" not in cols:
+            return {}
+        parts = []
+        if "q_key" in cols:
+            parts.append("NULLIF(q_key,'')")
+        if "doc_hash" in cols and "q_norm_hash" in cols:
+            parts.append("(COALESCE(doc_hash,'')||':'||COALESCE(q_norm_hash,''))")
+        if not parts:
+            return {}
+        key_expr = parts[0] if len(parts) == 1 else f"COALESCE({', '.join(parts)})"
+        rows = con.execute(f"SELECT {key_expr}, COALESCE(a_text,'') FROM questions").fetchall()
+        return {r[0]: r[1] for r in rows if r[0]}
+    finally:
+        con.close()
+
+
+def _kb_reason_map(kb_path: Path) -> dict[str, tuple[str | None, str | None]]:
+    """主库 questions {稳定键: (answer_state, 源文档 status)}，供对账解释差异题为何不在新库。"""
+    if not kb_path.exists():
+        return {}
+    con = sqlite3.connect(_ro_uri(kb_path), uri=True)
+    try:
+        tables = {r[0] for r in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if "questions" not in tables:
+            return {}
+        qcols = {r[1] for r in con.execute("PRAGMA table_info(questions)")}
+        if "q_key" not in qcols:
+            return {}
+        has_docs = "source_documents" in tables
+        if has_docs:
+            dcols = {r[1] for r in con.execute("PRAGMA table_info(source_documents)")}
+            if {"doc_hash", "status"} <= dcols:
+                rows = con.execute(
+                    "SELECT COALESCE(NULLIF(q.q_key,''), q.doc_hash||':'||q.q_norm_hash), "
+                    "q.answer_state, sd.status FROM questions q "
+                    "LEFT JOIN source_documents sd ON sd.doc_hash=q.doc_hash").fetchall()
+                return {r[0]: (r[1], r[2]) for r in rows if r[0]}
+        rows = con.execute(
+            "SELECT COALESCE(NULLIF(q_key,''), doc_hash||':'||q_norm_hash), answer_state "
+            "FROM questions").fetchall()
+        return {r[0]: (r[1], None) for r in rows if r[0]}
+    finally:
+        con.close()
+
+
+def shrink_guard(online: Path, shadow: Path, kb_path: Path) -> dict:
+    """发布缩量保护（2026-12-16 复核 P1）：新旧检索库对比题干集合、答案长度与行数降幅。
+
+    - 题目数：`shadow < online` 降幅超 `SHRINK_MAX_DROP_RATIO` → FAIL；
+    - 题干集合：按稳定键（q_key，老库退 doc_hash:q_norm_hash）算 removed/added；
+    - 答案长度：共有题里 `a_text` 变空或 < 原长 `SHRINK_ANSWER_KEEP_RATIO` 的占比超
+      `SHRINK_MAX_ANSWER_SHRINK_RATIO` → FAIL；
+    - 自动对账：被丢旧题 + 主库有而新库没有的题，按（源文档 status / answer_state）分桶，
+      例如 P12 退役后主库比新库多出的题应全部落在 `doc=superseded` 桶里。
+    样本量 < `SHRINK_MIN_SAMPLE` 时只报细节不判失败（小库/夹具不做比例判断）。
+    """
+    from collections import Counter
+
+    out: dict = {"ok": True, "details": [], "fails": [], "reconcile": {}}
+    if not online.exists():
+        out["details"].append("首次发布：线上库不存在，跳过缩量比较")
+        return out
+    old = _release_questions_map(online)
+    new = _release_questions_map(shadow)
+    old_keys, new_keys = set(old), set(new)
+    removed = sorted(old_keys - new_keys)
+    added = sorted(new_keys - old_keys)
+    common = old_keys & new_keys
+    drop_ratio = len(removed) / len(old) if old else 0.0
+    out["details"] += [f"online_questions={len(old)}", f"shadow_questions={len(new)}",
+                       f"removed={len(removed)}", f"added={len(added)}",
+                       f"drop_ratio={drop_ratio:.4f}"]
+    shrunk = [k for k in common
+              if old[k].strip() and (not new[k].strip()
+                                     or len(new[k]) < len(old[k]) * SHRINK_ANSWER_KEEP_RATIO)]
+    lost = [k for k in common if old[k].strip() and not new[k].strip()]
+    shrink_ratio = len(shrunk) / len(common) if common else 0.0
+    out["details"] += [f"answer_shrunk={len(shrunk)}", f"answer_lost={len(lost)}",
+                       f"answer_shrink_ratio={shrink_ratio:.4f}",
+                       f"min_sample={SHRINK_MIN_SAMPLE}"]
+    if len(old) >= SHRINK_MIN_SAMPLE and drop_ratio > SHRINK_MAX_DROP_RATIO:
+        out["fails"].append(
+            f"题目数缩水 {len(removed)}/{len(old)}（{drop_ratio:.2%}）"
+            f"超过阈值 {SHRINK_MAX_DROP_RATIO:.0%}")
+    if len(common) >= SHRINK_MIN_SAMPLE and shrink_ratio > SHRINK_MAX_ANSWER_SHRINK_RATIO:
+        out["fails"].append(
+            f"答案明显变短 {len(shrunk)}/{len(common)}（{shrink_ratio:.2%}）"
+            f"超过阈值 {SHRINK_MAX_ANSWER_SHRINK_RATIO:.0%}")
+
+    kb_map = _kb_reason_map(kb_path)
+    if removed or kb_map:
+        rem_reasons = Counter()
+        for k in removed:
+            info = kb_map.get(k)
+            if info is None:
+                rem_reasons["not_in_kb"] += 1
+                continue
+            state, doc_status = info
+            if doc_status and doc_status != "classified":
+                rem_reasons[f"doc={doc_status}"] += 1
+            else:
+                rem_reasons[f"kb_only/{state or 'unknown'}"] += 1
+        kb_minus_new = [k for k in kb_map if k not in new_keys]
+        kb_reasons = Counter()
+        for k in kb_minus_new:
+            state, doc_status = kb_map[k]
+            if doc_status and doc_status != "classified":
+                kb_reasons[f"doc={doc_status}"] += 1
+            else:
+                kb_reasons[f"answer_state={state or 'unknown'}"] += 1
+        out["reconcile"] = {
+            "removed_from_online": {"total": len(removed), "by_reason": dict(rem_reasons)},
+            "kb_minus_shadow": {"total": len(kb_minus_new), "by_reason": dict(kb_reasons)},
+            "samples": {"removed": removed[:10], "answer_shrunk": shrunk[:10]},
+        }
+    out["ok"] = not out["fails"]
+    return out
+
+
 def _disk_guard(online: Path, build_dir: Path) -> str | None:
     """磁盘余量：重建影子 + 快照 ≈ 线上库两份，再留 100MB 余量。"""
     if not online.exists():
@@ -896,11 +1027,15 @@ def main(argv=None) -> int:
             # 伪造/陈旧的 PASS 清单在这里被真实判定拦下（G9 软门不阻断，与主路径同口径）。
             gates_now = run_gates(shadow)
             problems = check_gates(gates_now)
+            shrink = shrink_guard(online, shadow, Path(config.DB_PATH)) if not problems else None
+            if shrink and not shrink["ok"]:
+                problems = [f"发布缩量保护：{f}" for f in shrink["fails"]]
             if problems:
                 print(json.dumps({"verdict": "ABORT",
                                   "why": "swap-only 复核门禁未过：" + "；".join(problems),
                                   "note": "发布清单的 PASS 不被信任；重跑 refresh 重建并过门禁",
-                                  "gate_problems": problems},
+                                  "gate_problems": problems,
+                                  "shrink_guard": shrink},
                                  ensure_ascii=False, indent=1))
                 return 2
         else:
@@ -960,12 +1095,16 @@ def main(argv=None) -> int:
 
             gates = run_gates(shadow)
             problems = check_gates(gates)
+            shrink = shrink_guard(online, shadow, Path(config.DB_PATH)) if not problems else None
+            if shrink and not shrink["ok"]:
+                problems = [f"发布缩量保护：{f}" for f in shrink["fails"]]
             summary = {
                 "verdict": "PASS" if not problems else "FAIL",
                 "build": {k: stats[k] for k in ("documents", "questions", "doc_contents", "size_mb")},
                 "vec": vec,
                 "gates": {g["id"]: g["state"] for g in gates},
                 "gate_problems": problems,
+                "shrink_guard": shrink,
                 "gate_fail_samples": {g["id"]: g["fails"][:5]
                                       for g in gates if g["state"] in ("FAIL", "SKIP")},
             }

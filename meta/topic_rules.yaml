@@ -27,7 +27,9 @@ rules:
   - {re: "JVM|Java虚拟机",               topic: JVM}
   - {re: "并发|多线程|线程|JUC|AQS|锁",    topic: 并发编程}
   - {re: "Linux",                       topic: Linux}
-  - {re: "TCP|UDP|Http|Socket|计算机网络|网络", topic: 计算机网络}
+  # 2026-12-16 复核：裸「网络」误命中「菜鸟网络/新浪网络编辑/神经网络」等非主题词，
+  # 收窄为明确的网络主题词（真实语料里 12 个含「网络」文件名只保留计算机网络系列命中）。
+  - {re: "TCP|UDP|Http|Socket|计算机网络|网络协议|网络编程|网络原理|网络分层|网络模型|网络基础|网络篇|网络面试", topic: 计算机网络}
   - {re: "操作系统",                     topic: 操作系统}
   - {re: "算法|LeetCode|剑指|数据结构|刷题", topic: 算法}
   - {re: "设计模式",                     topic: 设计模式}
@@ -124,14 +126,15 @@ title_only_rules:
   - {re: 'Python|Django|Flask',          topic: Python}
   - {re: '运维|DevOps|Kubernetes|K8s',    topic: 运维}
   - {re: '大数据|Hadoop|Spark|Flink|Hive|数据开发', topic: 大数据}
-  - {re: '测试|测开|QA|自动化测试',          topic: 软件测试}
+  - {re: '测试|测开|(?<![A-Za-z])QA(?![A-Za-z])|自动化测试',          topic: 软件测试}
   - {re: '产品经理|产品设计|PRD|需求分析|竞品|用户增长|数据运营|运营策略|用户运营|活动运营', topic: 产品运营}
-  - {re: 'HR|人力|招聘|职业规划|自我介绍|离职|薪酬|Offer|管培', topic: HR与求职}
+  - {re: '(?<![A-Za-z])HR(?![A-Za-z])|人力|招聘|职业规划|自我介绍|离职|薪酬|Offer|管培', topic: HR与求职}
   - {re: '产品|运营|销售|人力|行政|财务|投资|金融|市场|管培|非技术', topic: 非技术}
   - {re: 'Java|JAVA',                     topic: Java基础}
   # 2026-12-06：博客剪藏按「专题笔记」入库后复核，补齐标题里高频但词表缺位的技术主题。
   # 只加能唯一定位的词，宽泛词（性能优化/硬件/工具）不进规则——那类留「综合」比错标更诚实。
-  - {re: 'Layui|layui|jQuery|jquery|Less|less|position|fixed|Blob|js读取', topic: 前端}
+  # 2026-12-16 复核：ASCII 词补词边界，避免 Less 命中 Serverless、position 命中 positional encoding。
+  - {re: '(?<![A-Za-z])(?:Layui|jQuery|Less|position|fixed|Blob)(?![A-Za-z])|js读取', topic: 前端}
   - {re: '正则',                          topic: 正则表达式}
   - {re: 'git|Git|rebase|版本控制|未提交|代码丢失', topic: 工程与质量}
   - {re: 'ps命令|sh命令|Vim|Vi中|shell脚本', topic: Linux}

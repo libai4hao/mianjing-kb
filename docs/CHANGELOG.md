@@ -6,6 +6,16 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-16（外部复核未收口项：审计链 / 发布缩量保护 / 主键复审 / 同义词 / 词边界 / 文档漂移）
+
+- **迁移 `033_audit_chain`**（`mianjing_kb/kb/db.py`）：`q_reject_log` 加 `q_key`/`q_text` 并按现存 `questions` 回填；`golden_labels_history` 加 `human_confirmed_at`/`human_confirmer`；`question_noise` 存在时补 030/031 的 `answer_confirmed_at`/`answer_confirmer`/`source_batch` 三列。`answer_backfill --reject` 写 `q_key`/`q_text`，`batch_label --golden-load` 覆盖留档写入人工确认两列。
+- **发布缩量保护**（`mianjing_kb/refresh.py`）：新增 `shrink_guard`，对比新旧库 `q_key` 题干集合/题量降幅/答案长度缩水（阈值 2% / 1% / 保留 60%，小样本 ≥50 才判），并按 `source_documents.status` 与 `answer_state` 分桶对账；普通发布与 `--swap-only` 均在门禁后执行，失败拒切换。新增 `tests/test_shrink_guard.py`。
+- **`label_facts` 主键复审条件换数据源**（`mianjing_kb/batch_label.py`）：新增 `label_facts_pk_review()` 与只读 CLI `--label-facts-pk-review`，JOIN `source_documents` 按 `q_norm_hash` 聚合跨文档多 topic 与短题干；`docs/32` 复审条件同步。
+- **同义词表**（`meta/tag_synonyms.yaml`）：删除 `mvcc`/`https`/`三次握手` 三条会把词表独立标签改写的同义词。
+- **文件名主题规则词边界**（`meta/topic_rules.yaml`）：`Less/position/fixed/Blob/Layui/jQuery` 与 `HR/QA` 加 ASCII 词边界（修复 `Serverless.md`/`positional encoding.md`/`synchronized...` 误判）；计算机网络规则删除裸「网络」，收窄为明确网络主题词（修复 `神经网络`/`菜鸟网络`/`新浪网络编辑` 误判）。新增 `tests/test_topic_rules_boundary.py`。
+- **文档漂移**：`docs/32` 强制门禁「6 道」改为「7 道」并补 `stage_runs` 未落库/迁移号 014 占用说明；`docs/28`/`36` 迁移号 014/018 改为待定并标注占用原因；`docs/72`/`33`/`71`/`README` 迁移范围与 033 字段同步。
+- **CI**：`.github/workflows/ci.yml` 新增 `python -m mianjing_kb.consistency_check --docs-only`（不碰库的口径/台账一致性检查）。
+
 ## 2026-12-16（复核 F4/F7：answer_overlay 随 q_key 重写迁移 + 孤儿可见）
 
 - **`mianjing_kb/migrate_norm.py`**：`--apply` 同事务把 `answer_overlay.q_key/q_norm_hash` 按 `old_q_key → 新 q_key` 重映射（先挪临时命名空间防 PK 互撞）；被合并删除的重复行与保留行同目标时保留行优先，冲突与未命中写进报告 `overlay_collisions/overlay_unmapped`。

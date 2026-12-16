@@ -123,6 +123,16 @@ def test_reject_clears_backfill_and_logs_reason(conn):
     assert logs[1] == "事实错误：上市时间"
 
 
+def test_reject_log_records_q_key_and_q_text(conn):
+    """033：驳回日志带 q_key 与题干，重抽换 qid 后理由仍对得上题。"""
+    conn.execute("UPDATE questions SET q_key='doc1:hash1', q_text='HashMap 扩容机制？', "
+                 "a_text='模型答案', answer_source='llm_unverified' WHERE qid=1")
+    conn.commit()
+    ab.reject(conn, {1: "答非所问"}, source="test")
+    row = conn.execute("SELECT q_key, q_text, reason FROM q_reject_log WHERE qid=1").fetchone()
+    assert tuple(row) == ("doc1:hash1", "HashMap 扩容机制？", "答非所问")
+
+
 def test_parse_rejects_accepts_csv_text_and_file(tmp_path):
     assert ab._parse_rejects("1,事实错误, 补充\n2,题干碎片") == {1: "事实错误, 补充", 2: "题干碎片"}
     p = tmp_path / "rej.csv"

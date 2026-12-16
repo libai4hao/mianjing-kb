@@ -536,3 +536,41 @@ def test_reopen_does_not_take_write_lock_for_applied_migrations(tmp_path, monkey
     monkeypatch.setattr(kbdb, "_begin_immediate", counting)
     kbdb.connect(db_path).close()
     assert calls["n"] == 0
+
+
+def test_migration_033_audit_chain_backfills_and_alters_legacy_tables(tmp_path):
+    """033：q_reject_log 补 q_key/q_text 并按现存题回填；golden_labels_history 补人工确认列；
+    历史归档表 question_noise 存在时补 030/031 三列。"""
+    p = tmp_path / "kb.sqlite"
+    conn = db.connect(p)
+    # 退回 033 之前的表结构
+    conn.execute("DELETE FROM schema_version WHERE version='033_audit_chain'")
+    conn.execute("DROP TABLE q_reject_log")
+    conn.execute(
+        "CREATE TABLE q_reject_log (qid INTEGER NOT NULL, reason TEXT NOT NULL, "
+        "source TEXT NOT NULL DEFAULT 'manual', created_at TEXT NOT NULL, "
+        "PRIMARY KEY (qid, created_at))")
+    conn.execute("DROP TABLE golden_labels_history")
+    conn.execute(
+        "CREATE TABLE golden_labels_history (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "q_norm_hash TEXT NOT NULL, q_text TEXT, topic_gold TEXT, qtype_gold TEXT, "
+        "difficulty_gold INTEGER, annotator TEXT, created_at TEXT, sample_source TEXT, "
+        "verdict TEXT, blind INTEGER, replaced_at TEXT NOT NULL, replaced_by TEXT, "
+        "reason TEXT, topic_verdict TEXT, qtype_verdict TEXT, difficulty_verdict TEXT)")
+    conn.execute("CREATE TABLE question_noise (qid INTEGER PRIMARY KEY, q_text TEXT, a_text TEXT)")
+    conn.execute(
+        "INSERT INTO questions(doc_hash, seq, q_text, a_text, span_start, span_end, q_norm, "
+        "q_norm_hash, simhash, extracted_at, q_key) VALUES ('d',1,'什么是 A？','答案',0,1,"
+        "'什么是a','hashA',0,'now','d:hashA')")
+    qid = conn.execute("SELECT qid FROM questions").fetchone()[0]
+    conn.execute("INSERT INTO q_reject_log (qid, reason, source, created_at) VALUES (?,?,?,?)",
+                 (qid, "理由", "manual", "t"))
+    conn.commit()
+
+    db.migrate(conn)
+    assert {"q_key", "q_text"} <= _cols(conn, "q_reject_log")
+    log = conn.execute("SELECT q_key, q_text FROM q_reject_log WHERE qid=?", (qid,)).fetchone()
+    assert (log["q_key"], log["q_text"]) == ("d:hashA", "什么是 A？")
+    assert {"human_confirmed_at", "human_confirmer"} <= _cols(conn, "golden_labels_history")
+    assert {"answer_confirmed_at", "answer_confirmer", "source_batch"} <= _cols(conn, "question_noise")
+    conn.close()

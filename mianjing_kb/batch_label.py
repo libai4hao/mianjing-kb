@@ -640,6 +640,37 @@ def read_qids_file(path) -> tuple[list[int] | None, str | None]:
     return qids, None
 
 
+def label_facts_pk_review(conn, *, min_rows: int = 5, short_len: int = 8,
+                          sample_limit: int = 20) -> dict:
+    """label_facts 主键（q_norm_hash）复审条件的数据源（2026-12-16 复核 P1）。
+
+    原复审条件"同一 q_norm_hash 在 ≥2 个 topic 下大量出现"在主键即 q_norm_hash 的
+    `label_facts` 上不可能成立（一行只有一个 topic）。改以 `questions` 为数据源：
+    同一 `q_norm_hash` 的题分散在 ≥2 个 topic（题自身 topic 或源文档 topic）下，
+    尤其是短题干（归一后 ≤ `short_len` 字，如"了解吗"），说明按内容键复用标签会串。
+    任一命中 → verdict=REVIEW，应评估建 `label_overrides(q_key)`；只读。
+    """
+    rows = conn.execute(
+        "SELECT q.q_norm_hash, COUNT(*) AS n, "
+        " COUNT(DISTINCT COALESCE(NULLIF(sd.topic,''), NULLIF(q.topic,''), '')) AS n_topics, "
+        " MIN(LENGTH(COALESCE(q.q_norm,''))) AS min_len, "
+        " GROUP_CONCAT(DISTINCT COALESCE(NULLIF(sd.topic,''), NULLIF(q.topic,''), '')) AS topics "
+        "FROM questions q LEFT JOIN source_documents sd ON sd.doc_hash=q.doc_hash "
+        "WHERE COALESCE(q.q_norm_hash,'')<>'' "
+        "GROUP BY q.q_norm_hash "
+        "HAVING n_topics >= 2 ORDER BY n DESC").fetchall()
+    hits = [dict(r) for r in rows if r["n"] >= min_rows]
+    short_hits = [dict(r) for r in rows if (r["min_len"] or 99) <= short_len]
+    return {
+        "verdict": "REVIEW" if (hits or short_hits) else "OK",
+        "cross_topic_stems": len(rows),
+        "frequent_cross_topic": len(hits),
+        "short_stem_cross_topic": len(short_hits),
+        "samples": {"frequent": hits[:sample_limit], "short": short_hits[:sample_limit]},
+        "note": "命中 >0 说明同题干跨 topic 复用标签会串；评估建 label_overrides(q_key)",
+    }
+
+
 def facts_sync(conn, qids: list[int], apply: bool = False) -> dict:
     """把 `label_facts` 对齐到 `questions` 现况（T108）。
 
@@ -1596,7 +1627,8 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
     for r in rows:
         old = conn.execute(
             "SELECT q_norm_hash, q_text, topic_gold, qtype_gold, difficulty_gold, "
-            "       annotator, created_at, sample_source, verdict, blind "
+            "       annotator, created_at, sample_source, verdict, blind, "
+            "       human_confirmed_at, human_confirmer "
             "FROM golden_labels WHERE q_norm_hash=?", (r["q_norm_hash"],)).fetchone()
         if old is not None:
             conflicts.append((r, old))
@@ -1619,13 +1651,15 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
             "INSERT INTO golden_labels_history "
             "(q_norm_hash, q_text, topic_gold, qtype_gold, difficulty_gold, annotator, "
             " created_at, sample_source, verdict, blind, replaced_at, replaced_by, reason, "
-            " topic_verdict, qtype_verdict, difficulty_verdict) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " topic_verdict, qtype_verdict, difficulty_verdict, "
+            " human_confirmed_at, human_confirmer) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (old[0], old[1], old[2], old[3], old[4], old[5], old[6], old[7], old[8],
              old[9], now, annotator, reason,
              *conn.execute("SELECT topic_verdict, qtype_verdict, difficulty_verdict "
                            "FROM golden_labels WHERE q_norm_hash=?",
-                           (old[0],)).fetchone()))
+                           (old[0],)).fetchone(),
+             old[10], old[11]))
     for r in rows:
         old_created = next((o[6] for rr, o in conflicts
                             if rr["q_norm_hash"] == r["q_norm_hash"]), None)
@@ -2425,6 +2459,8 @@ def main(argv=None) -> int:
                          "默认 dry-run")
     ap.add_argument("--facts-sync-apply", action="store_true",
                     help="配合 --facts-sync-qids：真写 label_facts（source 记 resync）")
+    ap.add_argument("--label-facts-pk-review", action="store_true",
+                    help="只读：按 questions 数据源复审 label_facts 主键（同题干跨 topic）")
     args = ap.parse_args(argv)
     if args.limit < 0:
         ap.error("--limit 必须大于等于 0（0 表示不限制）")
@@ -2504,6 +2540,10 @@ def main(argv=None) -> int:
             if args.facts_sync_apply:
                 db.backup_db(args.db)      # 写事实源前先热备份，与 merge 同口径
             out = facts_sync(conn, qids, apply=args.facts_sync_apply)
+            print(json.dumps(out, ensure_ascii=False, indent=1))
+            return 0
+        if args.label_facts_pk_review:
+            out = label_facts_pk_review(conn)
             print(json.dumps(out, ensure_ascii=False, indent=1))
             return 0
         if args.offline:

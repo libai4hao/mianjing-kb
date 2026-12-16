@@ -855,6 +855,37 @@ def _ensure_answer_overlay(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_answer_overlay_hash ON answer_overlay(q_norm_hash)")
 
 
+def _ensure_audit_chain(conn: sqlite3.Connection) -> None:
+    """033：审计链补齐（2026-12-16 外部复核 P1）。
+
+    - `q_reject_log` 加 `q_key`、`q_text`：原表只记 qid，重抽后 qid 会变，半年后看驳回理由
+      对不上题。迁移时按现存 `questions` 回填一次（题已删的只能留 qid，不猜）。
+    - `golden_labels_history` 加 `human_confirmed_at`/`human_confirmer`：028 只给
+      `golden_labels` 加了人工确认列，覆盖金标时旧行留档却不带"谁确认过"，覆盖后就查不到。
+    - `question_noise`（2026-11-24 历史归档表，与 questions 同构）补 030/031 新增三列
+      （`answer_confirmed_at`/`answer_confirmer`/`source_batch`）；该表不在迁移里建，
+      只在已存在时补列（新库没有它）。
+    """
+    for col in ("q_key", "q_text"):
+        if not _column_exists(conn, "q_reject_log", col):
+            conn.execute(f"ALTER TABLE q_reject_log ADD COLUMN {col} TEXT")
+    conn.execute(
+        "UPDATE q_reject_log SET "
+        " q_key=COALESCE(q_key, (SELECT q.q_key FROM questions q WHERE q.qid=q_reject_log.qid)),"
+        " q_text=COALESCE(q_text, (SELECT q.q_text FROM questions q WHERE q.qid=q_reject_log.qid))"
+        " WHERE q_key IS NULL AND EXISTS "
+        " (SELECT 1 FROM questions q WHERE q.qid=q_reject_log.qid)")
+    for col in ("human_confirmed_at", "human_confirmer"):
+        if not _column_exists(conn, "golden_labels_history", col):
+            conn.execute(f"ALTER TABLE golden_labels_history ADD COLUMN {col} TEXT")
+    has_noise = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='question_noise'").fetchone()
+    if has_noise:
+        for col in ("answer_confirmed_at", "answer_confirmer", "source_batch"):
+            if not _column_exists(conn, "question_noise", col):
+                conn.execute(f"ALTER TABLE question_noise ADD COLUMN {col} TEXT")
+
+
 MIGRATIONS = [
     ("001_init", _init_schema),
     ("002_parent_dir", _ensure_parent_dir),
@@ -888,6 +919,7 @@ MIGRATIONS = [
     ("030_answer_confirm", _ensure_answer_confirm),
     ("031_question_source_batch", _ensure_question_source_batch),
     ("032_answer_overlay", _ensure_answer_overlay),
+    ("033_audit_chain", _ensure_audit_chain),
 ]
 
 
