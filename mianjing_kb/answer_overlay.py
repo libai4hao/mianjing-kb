@@ -15,6 +15,7 @@
 用法：
     python -m mianjing_kb.answer_overlay --db <kb.sqlite> --batch p12-tierb-clean \
         --plan <answer_merge_plan_xxx.csv>            # 预览（只读，`kb answer-overlay` 同）
+    python -m mianjing_kb.answer_overlay --db <kb.sqlite> --list   # 列出覆盖行/题状态/孤儿（只读）
     ... --apply                                        # 写库（写锁 + 写前备份 + 迁移）
     ... --apply --allow-partial                        # 计划与库不一致时仍导已验证条目（默认 ABORT）
 """
@@ -95,12 +96,45 @@ def count_overlay(conn) -> int:
     return conn.execute("SELECT COUNT(*) FROM answer_overlay").fetchone()[0]
 
 
+def orphan_keys(conn) -> list[str]:
+    """覆盖表里找不到同 `q_key` 题目的键（如 q_key 被重写/题目退役后未同步）。只读。"""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "answer_overlay" not in tables:
+        return []
+    rows = conn.execute(
+        "SELECT ao.q_key FROM answer_overlay ao LEFT JOIN questions q ON q.q_key=ao.q_key "
+        "WHERE q.qid IS NULL ORDER BY ao.q_key").fetchall()
+    return [r[0] for r in rows]
+
+
+def list_entries(conn) -> list[dict]:
+    """列出覆盖表条目并对照 questions 现状（qid 为空 = 孤儿；current_synced 看库内是否已套回）。"""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "answer_overlay" not in tables:
+        return []
+    rows = conn.execute(
+        "SELECT ao.q_key, ao.q_norm_hash, ao.batch, ao.note, ao.created_at, ao.a_text, "
+        "ao.a_text_sha256, q.qid AS qid, q.a_text AS db_a_text, q.answer_state AS answer_state "
+        "FROM answer_overlay ao LEFT JOIN questions q ON q.q_key=ao.q_key "
+        "ORDER BY ao.created_at, ao.q_key").fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["orphan"] = d["qid"] is None
+        d["current_synced"] = (d["db_a_text"] == d["a_text"])
+        d["sha_ok"] = (sha256_text(d["a_text"]) == d["a_text_sha256"])
+        out.append(d)
+    return out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="人工择优答案覆盖表（answer_overlay）导入与预览")
     ap.add_argument("--db", default=str(config.DB_PATH))
-    ap.add_argument("--batch", required=True, help="批次标识，如 p12-tierb-clean")
-    ap.add_argument("--plan", action="append", required=True,
-                    help="answer_merge_plan CSV 路径，可给多次")
+    ap.add_argument("--batch", help="批次标识，如 p12-tierb-clean（--list 时不需要）")
+    ap.add_argument("--plan", action="append", default=[],
+                    help="answer_merge_plan CSV 路径，可给多次（--list 时不需要）")
+    ap.add_argument("--list", action="store_true",
+                    help="列出覆盖表条目、对应题状态与孤儿键（只读）")
     ap.add_argument("--apply", action="store_true", help="写库（默认只预览）")
     ap.add_argument("--allow-partial", action="store_true",
                     help="计划里存在 missing/mismatch 时仍写入已验证条目（默认整体中止，不写库）")
@@ -110,7 +144,11 @@ def main(argv=None) -> int:
     if not path.exists():
         print(json.dumps({"error": f"数据库不存在：{path}"}, ensure_ascii=False))
         return 2
-    apply = bool(args.apply)
+    if not args.list and (not args.batch or not args.plan):
+        print(json.dumps({"error": "需要 --batch 与至少一个 --plan（或使用 --list）"},
+                         ensure_ascii=False))
+        return 2
+    apply = bool(args.apply) and not args.list
     lock = nullcontext()
     if apply:
         lock = wlock.write_lock("kb", tool="answer_overlay", build_dir=path.parent,
@@ -119,8 +157,17 @@ def main(argv=None) -> int:
         with lock:
             conn = db.connect(path, create=False, readonly=not apply)
             try:
+                if args.list:
+                    entries = list_entries(conn)
+                    print(json.dumps({
+                        "overlay_total": len(entries),
+                        "orphans": [e["q_key"] for e in entries if e["orphan"]],
+                        "entries": entries,
+                    }, ensure_ascii=False, indent=1))
+                    return 0
                 out = {"batch": args.batch, "apply": apply, "plans": [],
-                       "overlay_total": count_overlay(conn)}
+                       "overlay_total": count_overlay(conn),
+                       "overlay_orphans": len(orphan_keys(conn))}
                 entries: list[dict] = []
                 blocked = False
                 for plan in args.plan:

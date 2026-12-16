@@ -2,8 +2,9 @@
 
 用途：
 - 先 dry-run 生成 old_hash → new_hash 快照，核对受影响题数和标签数；
-- `--apply` 在同一事务里更新 questions.q_norm/q_norm_hash/q_key/simhash，以及
-  label_facts.q_norm_hash/q_norm_sample/normalizer_version；
+- `--apply` 在同一事务里更新 questions.q_norm/q_norm_hash/q_key/simhash，
+  label_facts.q_norm_hash/q_norm_sample/normalizer_version，以及 answer_overlay 的
+  q_key/q_norm_hash（按 qid 的 old_q_key → 新 q_key 重映射；2026-12-16 复核 F4）；
 - question_variants / canonical 不在这里改：迁移完成后必须重建 canonical，否则旧
   variant 的 q_key 会悬空。
 
@@ -152,6 +153,52 @@ def _plan_labels(rows: list[dict], mapping: dict[str, str],
     return planned, dropped, unknown
 
 
+def _load_overlay(conn: sqlite3.Connection) -> list[dict]:
+    """读 answer_overlay（迁移 032）。旧库无此表时返回空列表。"""
+    has = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='answer_overlay'").fetchone()
+    if not has:
+        return []
+    rows = conn.execute("SELECT q_key, q_norm_hash FROM answer_overlay ORDER BY q_key").fetchall()
+    return [dict(r) for r in rows]
+
+
+def _plan_overlay(rows: list[dict], updates: list[dict], drop_qids: set[int]) -> dict:
+    """answer_overlay 的 q_key 随归一器重算迁移（2026-12-16 复核 F4）。
+
+    overlay 只存 `q_key`（old doc_hash:old_hash），归一器升版后必失配且不报错——
+    按 `old_q_key → 新 q_key`（同一 qid 的 updates 项已带两者）重映射；被合并删掉
+    的重复行与保留行的新 q_key 相同，保留行的 overlay 优先占位，重复行记冲突不覆盖。
+    """
+    by_old = {u["old_q_key"]: u for u in updates if u.get("old_q_key")}
+    existing = {r["q_key"] for r in rows}
+    unmapped = [r["q_key"] for r in rows if r["q_key"] not in by_old]
+    candidates = []
+    for r in rows:
+        u = by_old.get(r["q_key"])
+        if u is None:
+            continue
+        if u["q_key"] == r["q_key"] and u["q_norm_hash"] == r["q_norm_hash"]:
+            continue
+        candidates.append((r, u))
+    # 保留行（不在 drop_qids）先占位，被删重复行后到，冲突只记不覆盖
+    candidates.sort(key=lambda ru: (1 if ru[1]["qid"] in drop_qids else 0, ru[0]["q_key"]))
+    moved_old = {r["q_key"] for r, _ in candidates}
+    occupied = existing - moved_old
+    remap, collisions = [], []
+    for r, u in candidates:
+        target = u["q_key"]
+        if target in occupied:
+            collisions.append({"old_q_key": r["q_key"], "new_q_key": target,
+                               "reason": "target_occupied"})
+            continue
+        occupied.add(target)
+        remap.append({"old_q_key": r["q_key"], "new_q_key": target,
+                      "new_q_norm_hash": u["q_norm_hash"], "qid": u["qid"]})
+    return {"total": len(rows), "remap": remap, "collisions": collisions,
+            "unmapped": unmapped}
+
+
 def _apply(conn: sqlite3.Connection, plan: dict) -> None:
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -200,6 +247,18 @@ def _apply(conn: sqlite3.Connection, plan: dict) -> None:
                 f"VALUES ({', '.join('?' * len(cols))})",
                 vals,
             )
+        # answer_overlay 的 q_key 同步重映射（2026-12-16 复核 F4）：先挪到临时命名空间
+        # 再落新 key，避免新旧 q_key 在 PK 上互撞。计划为空时（旧库无表）不动。
+        remap = plan.get("overlay_remap") or []
+        if remap:
+            for m in remap:
+                conn.execute("UPDATE answer_overlay SET q_key=? WHERE q_key=?",
+                             (f"__qnorm_mig_overlay__:{m['old_q_key']}", m["old_q_key"]))
+            for m in remap:
+                conn.execute(
+                    "UPDATE answer_overlay SET q_key=?, q_norm_hash=? WHERE q_key=?",
+                    (m["new_q_key"], m["new_q_norm_hash"],
+                     f"__qnorm_mig_overlay__:{m['old_q_key']}"))
         conn.commit()
     except Exception:
         conn.rollback()
@@ -234,6 +293,7 @@ def run(db_path: Path, *, apply: bool = False, out: Path | None = None) -> dict:
                 label_rows, mapping, q_by_old_hash,
             )
             labels_total = len(label_rows)
+            overlay = _plan_overlay(_load_overlay(conn), updates, drop_qids)
             changed = sum(
                 1 for u in updates
                 if u["old_q_norm"] != u["q_norm"]
@@ -263,6 +323,10 @@ def run(db_path: Path, *, apply: bool = False, out: Path | None = None) -> dict:
                 "labels_rewritten": len(labels),
                 "labels_dropped": len(label_drops),
                 "labels_unmapped": label_unknown,
+                "overlay_total": overlay["total"],
+                "overlay_remap": overlay["remap"],
+                "overlay_collisions": overlay["collisions"],
+                "overlay_unmapped": overlay["unmapped"],
                 "old_to_new": dict(sorted(mapping.items())),
                 "updates": updates,
                 "labels": labels,
@@ -280,6 +344,10 @@ def run(db_path: Path, *, apply: bool = False, out: Path | None = None) -> dict:
             }
             summary["old_to_new_count"] = len(plan["old_to_new"])
             summary["hash_mapping_conflicts"] = mapping_conflicts
+            summary["overlay_total"] = plan["overlay_total"]
+            summary["overlay_remapped"] = len(plan["overlay_remap"])
+            summary["overlay_collisions"] = plan["overlay_collisions"]
+            summary["overlay_unmapped"] = plan["overlay_unmapped"]
             if backup is not None:
                 summary["backup"] = str(backup)
             summary["drop_qids"] = plan["drop_qids"]

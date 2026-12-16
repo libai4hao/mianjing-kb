@@ -236,6 +236,7 @@ def apply(conn, p: dict, out_dir: Path, write_missing: bool = True) -> dict:
     facts_cols = ({r[1] for r in conn.execute("PRAGMA table_info(label_facts)")}
                   if has_facts else set())
     facts_moved = facts_conflict_dropped = facts_orphan_removed = 0
+    overlay_moved = overlay_conflict_dropped = 0
 
     for s in p["split"]:
         if s["conflict"]:
@@ -263,6 +264,20 @@ def apply(conn, p: dict, out_dir: Path, write_missing: bool = True) -> dict:
                 "update question_variants set q_key=?, answering_text=? where q_key=?",
                 (s["new_q_key"], s["new_a"], s["old_q_key"]),
             )
+        if "answer_overlay" in tables and s["old_q_key"]:
+            # 人工择优答案覆盖表按 q_key 挂题（2026-12-16 复核 F4）：拆题换 q_key 时同步搬走，
+            # 目标 key 已有覆盖行的保留目标、旧行记冲突删除，避免变成静默孤儿。
+            if s["new_q_key"] == s["old_q_key"]:
+                conn.execute("UPDATE answer_overlay SET q_norm_hash=? WHERE q_key=?",
+                             (ident["q_norm_hash"], s["old_q_key"]))
+            elif conn.execute("SELECT 1 FROM answer_overlay WHERE q_key=?",
+                              (s["new_q_key"],)).fetchone():
+                overlay_conflict_dropped += conn.execute(
+                    "DELETE FROM answer_overlay WHERE q_key=?", (s["old_q_key"],)).rowcount
+            else:
+                overlay_moved += conn.execute(
+                    "UPDATE answer_overlay SET q_key=?, q_norm_hash=? WHERE q_key=?",
+                    (s["new_q_key"], ident["q_norm_hash"], s["old_q_key"])).rowcount
         if "merge_candidates" in tables:
             candidates_moved += conn.execute(
                 "update merge_candidates set q_key=? where q_key=?",
@@ -368,7 +383,9 @@ def apply(conn, p: dict, out_dir: Path, write_missing: bool = True) -> dict:
             "blanked_whitespace_a_text": blanked,
             "label_facts_moved": facts_moved,
             "label_facts_conflict_dropped": facts_conflict_dropped,
-            "label_facts_orphan_removed": facts_orphan_removed}
+            "label_facts_orphan_removed": facts_orphan_removed,
+            "answer_overlay_moved": overlay_moved,
+            "answer_overlay_conflict_dropped": overlay_conflict_dropped}
 
 
 def main(argv=None) -> int:

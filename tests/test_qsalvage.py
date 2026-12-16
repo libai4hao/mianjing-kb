@@ -325,3 +325,37 @@ def test_apply_keeps_existing_fact_when_split_target_already_has_one(tmp_path):
                         (new_hash,)).fetchone()[0] == "Redis"
     assert conn.execute("SELECT COUNT(*) FROM label_facts WHERE q_norm_hash='h_split'"
                         ).fetchone()[0] == 0
+
+
+def test_apply_moves_answer_overlay_on_split_and_drops_on_conflict(tmp_path):
+    """2026-12-16 复核 F4：拆题换 q_key 时 answer_overlay 同步搬走；目标 key 已有覆盖行则保留目标。"""
+    conn = _facts_conn()
+    conn.execute(
+        "CREATE TABLE answer_overlay(q_key TEXT PRIMARY KEY, q_norm_hash TEXT NOT NULL, "
+        "a_text TEXT NOT NULL, a_text_sha256 TEXT NOT NULL, batch TEXT NOT NULL, "
+        "note TEXT, created_at TEXT NOT NULL)")
+    conn.execute("INSERT INTO answer_overlay VALUES('d1:h_split','h_split','merged','sha','b',NULL,'t')")
+    plan = qsalvage.plan(conn)
+    out = qsalvage.apply(conn, plan, tmp_path / "out")
+    new_key = plan["split"][0]["new_q_key"]
+    assert out["answer_overlay_moved"] == 1
+    row = conn.execute("SELECT q_key, q_norm_hash, a_text FROM answer_overlay").fetchone()
+    q = conn.execute("SELECT q_norm_hash FROM questions WHERE qid=1").fetchone()
+    assert row[0] == new_key and row[1] == q[0] and row[2] == "merged"
+
+    # 目标 key 已有覆盖行：保留目标，旧行记冲突删除
+    conn2 = _facts_conn()
+    conn2.execute(
+        "CREATE TABLE answer_overlay(q_key TEXT PRIMARY KEY, q_norm_hash TEXT NOT NULL, "
+        "a_text TEXT NOT NULL, a_text_sha256 TEXT NOT NULL, batch TEXT NOT NULL, "
+        "note TEXT, created_at TEXT NOT NULL)")
+    plan2 = qsalvage.plan(conn2)
+    new_key2 = plan2["split"][0]["new_q_key"]
+    conn2.execute("INSERT INTO answer_overlay VALUES('d1:h_split','h_split','old','sha','b',NULL,'t')")
+    conn2.execute("INSERT INTO answer_overlay VALUES(?, 'x','target','sha','b',NULL,'t')",
+                  (new_key2,))
+    out2 = qsalvage.apply(conn2, plan2, tmp_path / "out2")
+    assert out2["answer_overlay_moved"] == 0
+    assert out2["answer_overlay_conflict_dropped"] == 1
+    assert conn2.execute("SELECT a_text FROM answer_overlay WHERE q_key=?",
+                         (new_key2,)).fetchone()[0] == "target"

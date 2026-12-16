@@ -171,3 +171,27 @@ def test_apply_preserves_orphaned_at_and_later_columns(tmp_path):
     assert lab["orphaned_at"] == "2026-12-11T10:00:00"    # 修复前为 None
     assert lab["reviewer_note"] == "人工复核过"
     conn.close()
+
+
+def test_apply_remaps_answer_overlay_q_key(tmp_path):
+    """2026-12-16 复核 F4：归一器升版重写 questions.q_key 时，answer_overlay 的 q_key 必须跟着迁。"""
+    p = tmp_path / "kb.sqlite"
+    conn = db.connect(p)
+    old = _q(conn, 1, "i++")
+    conn.execute(
+        "INSERT INTO answer_overlay(q_key,q_norm_hash,a_text,a_text_sha256,batch,note,created_at) "
+        "VALUES(?,?,?,?,?,?,?)", (f"doc:{old}", old, "merged", "sha", "b", None, "t"))
+    conn.commit()
+    conn.close()
+
+    r = run(p, apply=True, out=tmp_path / "snap.json")
+    assert r["overlay_total"] == 1
+    assert r["overlay_remapped"] == 1
+    assert r["overlay_collisions"] == [] and r["overlay_unmapped"] == []
+
+    conn = db.connect(p, readonly=True)
+    q = conn.execute("SELECT q_norm_hash, q_key FROM questions").fetchone()
+    o = conn.execute("SELECT q_key, q_norm_hash, a_text FROM answer_overlay").fetchone()
+    assert o["q_key"] == q["q_key"] and o["q_norm_hash"] == q["q_norm_hash"]
+    assert o["a_text"] == "merged"
+    conn.close()

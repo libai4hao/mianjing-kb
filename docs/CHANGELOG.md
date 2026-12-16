@@ -6,6 +6,14 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-16（复核 F4/F7：answer_overlay 随 q_key 重写迁移 + 孤儿可见）
+
+- **`mianjing_kb/migrate_norm.py`**：`--apply` 同事务把 `answer_overlay.q_key/q_norm_hash` 按 `old_q_key → 新 q_key` 重映射（先挪临时命名空间防 PK 互撞）；被合并删除的重复行与保留行同目标时保留行优先，冲突与未命中写进报告 `overlay_collisions/overlay_unmapped`。
+- **`mianjing_kb/qsalvage.py`**：拆题换 `q_key` 时同步搬 `answer_overlay`；目标 key 已有覆盖行则保留目标（`answer_overlay_moved`/`answer_overlay_conflict_dropped` 计数）。
+- **`mianjing_kb/answer_overlay.py`**：新增 `--list`（列出覆盖行、对应题 `qid/answer_state`、孤儿键、`sha_ok`、`current_synced`）与 `orphan_keys()`；预览/`--apply` 输出带 `overlay_orphans` 计数。
+- **测试**：`test_migrate_norm.py` 新增重映射用例；`test_qsalvage.py` 新增拆分搬移 + 冲突保留目标用例；`test_answer_overlay.py` 新增 `--list` 孤儿用例。
+- **`docs/33`**：`migrate_norm`、`answer_overlay` 行同步。
+
 ## 2026-12-16（近期提交复核修补：answer_overlay 健壮性与代码地图）
 
 - **`mianjing_kb/answer_overlay.py`**：计划存在 `missing`/`mismatch` 时 `--apply` 默认整体 ABORT（返回 2、不写库），新增 `--allow-partial` 才写入已验证条目；备份提前到 `db.migrate` 之前，写前备份回到写库前 schema。`collect_entries` 不再重复读 CSV。

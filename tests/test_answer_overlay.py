@@ -204,3 +204,35 @@ def test_overlay_skips_rejected(tmp_path, monkeypatch):
                        (q["qid"],)).fetchone()
     assert got["a_text"] == "" and got["answer_state"] == "rejected"
     conn.close()
+
+
+def test_list_reports_entries_and_orphans(tmp_path, monkeypatch, capsys):
+    """--list 列出覆盖表条目、库内是否已套回，并暴露 q_key 悬空的孤儿（复核 F4/F7）。"""
+    import json
+    corpus, build = _env(tmp_path, monkeypatch)
+    dbp = build / "kb.sqlite"
+    conn = kbdb.connect(dbp)
+    h, p = _seed(conn, corpus, "a.md", MD)
+    extract.store(conn, h, extract.extract_doc(h, p))
+    conn.commit()
+    q = conn.execute("SELECT qid, q_key, q_norm_hash FROM questions ORDER BY qid").fetchone()
+    full = "人工择优后的完整答案（更长版本）"
+    AO.upsert(conn, [
+        {"q_key": q["q_key"], "q_norm_hash": q["q_norm_hash"], "a_text": full,
+         "a_text_sha256": AO.sha256_text(full), "batch": "test", "note": None,
+         "created_at": "2026-12-16T00:00:00"},
+        {"q_key": "gone-doc:deadbeefdeadbeef", "q_norm_hash": "deadbeefdeadbeef",
+         "a_text": "orphan", "a_text_sha256": AO.sha256_text("orphan"), "batch": "test",
+         "note": None, "created_at": "2026-12-16T00:00:01"},
+    ])
+    conn.commit()
+    conn.close()
+    capsys.readouterr()
+    assert AO.main(["--db", str(dbp), "--list"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["overlay_total"] == 2
+    assert out["orphans"] == ["gone-doc:deadbeefdeadbeef"]
+    by_key = {e["q_key"]: e for e in out["entries"]}
+    assert by_key[q["q_key"]]["orphan"] is False
+    assert by_key[q["q_key"]]["sha_ok"] is True
+    assert by_key[q["q_key"]]["current_synced"] is False   # 尚未 apply_answer_overlays
