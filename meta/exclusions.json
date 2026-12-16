@@ -1442,6 +1442,250 @@
    "decided_by": "review-p12-tierb-20261216",
    "decided_at": "2026-12-16",
    "md_rel": "面经/综合/女生面试如何面对尴尬问题__3b393283.md"
+  },
+  {
+   "rel": "12-综合题库/阿里巴巴 Java 面试参考指南（泰山版）.pdf",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 b4675258d1e5683b 覆盖；doc_hash=33f1329453ff968e）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/阿里巴巴 Java 面试参考指南（泰山版）.md"
+  },
+  {
+   "rel": "12-综合题库/JAVA核心面试知识整理.pdf",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5+fmt；被 processed 保留方 6a3471338c392f8f 覆盖；doc_hash=0b4fd8aa7326cfea）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/JAVA核心面试知识整理_0b4fd8aa.md"
+  },
+  {
+   "rel": "12-综合题库/2020最新Java面试题及答案（超全）.pdf",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5+fmt；被 processed 保留方 6a3471338c392f8f 覆盖；doc_hash=381b6c5b74584718）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/2020最新Java面试题及答案（超全）.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/百度W/百度面试技术岗W/提前批后台开发.docx",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 3eaba1220f3098e1 覆盖；doc_hash=1ed989a46638cfbc）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/提前批后台开发__1ed989a4.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/美团/3-面经分享/美团面试技术岗/Java.pdf",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5+fmt；被 processed 保留方 f8fb45cd09754547 覆盖；doc_hash=ca4e0d40933c124d）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/Java基础/Java__ca4e0d40.md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/面向字节系列/面向字节_SpringBoot.pdf",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 deb096f6983351ea 覆盖；doc_hash=da2a836f8aa5a4df）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "专题笔记/SpringBoot/面向字节_SpringBoot__da2a836f.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/SpringBoot/SpringBoot面试题.md",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5+fmt；被 processed 保留方 deb096f6983351ea 覆盖；doc_hash=fd55d848704fc9d3）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/SpringBoot/SpringBoot面试题__fd55d848.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/美团W/美团面试技术岗W/前端面经（二三面+hr面）.docx",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5+fmt；被 processed 保留方 60dcd80193216d4e 覆盖；doc_hash=c2380d6a52fac7f5）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/前端/前端面经（二三面+hr面）__c2380d6a.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/美团W/美团面试技术岗W/测开四面.docx",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5+fmt；被 processed 保留方 bf5ecfd85b2609d8 覆盖；doc_hash=d2c4bffa24b086a5）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/软件测试/测开四面__d2c4bffa.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/去哪儿W/去哪儿面试技术岗W/面经.docx",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5+fmt；被 processed 保留方 9842dc86cfbe137c 覆盖；doc_hash=57d585608c25b89c）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/面经__57d58560.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/阿里W/阿里面试技术岗/Android转后台.docx",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 fd6a465916fc9c89 覆盖；doc_hash=5a79cbace819233e）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/前端/Android转后台__5a79cbac.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/阿里W/阿里面试技术岗/阿里C++.docx",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 22fdf937a811c73e 覆盖；doc_hash=1458845af7b083c2）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/C++/阿里C++__1458845a.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/京东W/京东面试技术岗W/数据开发.docx",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5+prefix_clean；被 processed 保留方 849ae4931ee21c3a 覆盖；doc_hash=74bb3210a999ba38）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/大数据/数据开发__74bb3210.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/百度W/百度面试技术岗W/Android开发工程师.docx",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 2c00dd2ebd250aaa 覆盖；doc_hash=b76dce9055ec83a2）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/前端/Android开发工程师__b76dce90.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/美团/3-面经分享/美团面试技术岗/测开.pdf",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 482f70ab30254a00 覆盖；doc_hash=29fdf6f41c011a51）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/软件测试/测开__29fdf6f4.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/美团/3-面经分享/美团面试非技术岗/产品运营面经.pdf",
+   "reason": "P12 Tier B clean 子集退役（format_only；被 processed 保留方 cb5a755df6293261 覆盖；doc_hash=28ebbdeecc665e48）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/非技术/产品运营面经__28ebbdee.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/美团W/美团面试技术岗W/综合算法岗.docx",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5+fmt；被 processed 保留方 58748e14e80a4614 覆盖；doc_hash=20f2b1f23169ddc7）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/算法/综合算法岗__20f2b1f2.md"
+  },
+  {
+   "rel": "11-面经与真题/11.2-大厂真题/百度篇.pdf",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 234114b5200edd4c 覆盖；doc_hash=3882c9d68e439b81）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/百度篇__3882c9d6.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/华为/3-面经分享/华为面试技术岗/IT应用软件开发.pdf",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 1da9ee465c72046e 覆盖；doc_hash=a48fd4759f86050f）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/IT应用软件开发__a48fd475.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/去哪儿W/去哪儿面试非技术岗W/财务类.docx",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 889e90b46f9272f0 覆盖；doc_hash=03550993b2dd5f5a）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/财务类__03550993.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/新浪W/新浪面试技术岗W/技术岗面试合集.docx",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 a8d9d7108412f959 覆盖；doc_hash=76c462d44b4ac506）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/技术岗面试合集__76c462d4.md"
+  },
+  {
+   "rel": "11-面经与真题/11.1-公司面经故事/去哪儿面试技术岗/C++.pdf",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 b10c9203bde1b7ac 覆盖；doc_hash=49a1989c49556ec3）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/C++/C++__49a1989c.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/新浪W/新浪笔试技术岗W/工程师笔试15题.docx",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5+fmt；被 processed 保留方 2232f8c84987cd52 覆盖；doc_hash=937de6ca1143f338）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/工程师笔试15题__937de6ca.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/迅雷W/迅雷笔试非技术岗W/迅雷产品.docx",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 c3ad5e96d16a007a 覆盖；doc_hash=e6641f3375360b9f）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/迅雷产品__e6641f33.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/携程W/携程面试非技术岗W/面试合集.docx",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 7c98e098f9f5f37a 覆盖；doc_hash=bd77359d06c59072）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/面试合集__bd77359d.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/华为/3-面经分享/华为面试技术岗/算法.pdf",
+   "reason": "P12 Tier B clean 子集退役（prefix_clean；被 processed 保留方 e8ca594eee4313bc 覆盖；doc_hash=e383f4d69621cc07）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/算法/算法__e383f4d6.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/新浪W/新浪笔试非技术岗W/18产品.docx",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 cb6bc328fbc13c64 覆盖；doc_hash=12be25f9e909791c）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/18产品__12be25f9.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/新浪W/新浪笔试非技术岗W/新浪产品.docx",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 ea17f10dbe2737b7 覆盖；doc_hash=5ac9169b2dc3a7a5）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/新浪产品__5ac9169b.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/阿里/2-笔试真题/阿里笔试非技术岗/2017运营岗.pdf",
+   "reason": "P12 Tier B clean 子集退役（format_only；被 processed 保留方 10ba2deac28133ff 覆盖；doc_hash=2eb9aeea1eb5654f）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/2017运营岗__2eb9aeea.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/腾讯W/腾讯面试非技术岗W/（非技术类）面经1.docx",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 107b2a94c50c8660 覆盖；doc_hash=20e9b602ac4c4885）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/非技术/（非技术类）面经1__20e9b602.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/唯品会/2-笔试真题/唯品会笔试非技术岗/唯品会综合经验非技术.pdf",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 3d404452757ca27d 覆盖；doc_hash=66dd62cd0657c009）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/唯品会综合经验非技术__66dd62cd.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/携程/3-面经分享/携程面试非技术岗/产品运营.pdf",
+   "reason": "P12 Tier B clean 子集退役（format_only；被 processed 保留方 6b45520a6892058f 覆盖；doc_hash=819cf3fd9c60cc74）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/非技术/产品运营__819cf3fd.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/唯品会W/唯品会面试技术岗W/唯品会技术岗面试5.docx",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 44b2dd0a9c597404 覆盖；doc_hash=9463471df4ca5f0b）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/唯品会/3-面经分享/唯品会面试非技术岗/唯品会商务专员面试经验.pdf",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 3d404452757ca27d 覆盖；doc_hash=9b1fae2cdf42cd92）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/唯品会商务专员面试经验__9b1fae2c.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/去哪儿/2-笔试真题/去哪儿笔试技术岗/18编程.pdf",
+   "reason": "P12 Tier B clean 子集退役（clean_grow<=1.5；被 processed 保留方 0cc764fbd493a279 覆盖；doc_hash=c447c4a5be558f5a）",
+   "decided_by": "review-p12-tierb-clean-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/18编程__c447c4a5.md"
   }
  ]
 }
