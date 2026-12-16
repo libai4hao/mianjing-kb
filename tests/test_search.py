@@ -163,8 +163,9 @@ def test_rag_contexts_flags_whitespace_answer_as_no_answer(mini_db):
     mini_db.execute("UPDATE questions SET a_text=char(10) || char(10) "
                     "WHERE q_text LIKE '%手写LRU%'")
     mini_db.commit()
+    # 2026-12-16 起空答案默认在检索层隐藏，不再进入 context。
     ctx = rag_contexts(mini_db, "手写LRU", 3)["contexts"]
-    assert ctx and ctx[0]["answer"] == "" and ctx[0]["has_answer"] is False
+    assert ctx == []
 
 
 def test_keyword_filters_difficulty_position_quality_tags(mini_db):
@@ -207,7 +208,7 @@ def test_vector_old_schema_filter_oversamples(tmp_path, monkeypatch):
     for i in range(1, 21):
         topic = "B" if i <= 10 else "A"
         con.execute("INSERT INTO questions(qid, doc_hash, q_text, a_text, qtype, topic, difficulty, q_key) "
-                    "VALUES (?, 'h', ?, '', '八股', ?, 3, ?)", (i, f"题{i}", topic, f"h:{i}"))
+                    "VALUES (?, 'h', ?, '答案', '八股', ?, 3, ?)", (i, f"题{i}", topic, f"h:{i}"))
         near = 0.01 if topic == "B" else 0.5 + i / 1000
         con.execute("INSERT INTO vec_questions(rowid, embedding) VALUES (?,?)",
                     (i, sqlite_vec.serialize_float32(vec(1.0, near))))
@@ -265,7 +266,7 @@ def test_vector_filter_pushed_into_knn(tmp_path, monkeypatch):
         topic = "B" if i <= 10 else "A"
         qid = i
         con.execute("INSERT INTO questions(qid, doc_hash, q_text, a_text, qtype, topic, difficulty, q_key) "
-                    "VALUES (?, 'h', ?, '', '八股', ?, 3, ?)", (qid, f"题{qid}", topic, f"h:{qid}"))
+                    "VALUES (?, 'h', ?, '答案', '八股', ?, 3, ?)", (qid, f"题{qid}", topic, f"h:{qid}"))
         near = 0.01 if topic == "B" else 0.5 + i / 1000
         con.execute("INSERT INTO vec_questions(rowid, embedding, topic, qtype, difficulty, q_key) "
                     "VALUES (?,?,?,?,?,?)",
@@ -771,3 +772,29 @@ def test_ngram_terms_caps_at_max_and_keeps_head():
     # 短查询不触发截断
     assert len(S.ngram_terms("事务失效怎么办")) < S.NGRAM_MAX_TERMS
 
+
+
+def test_search_hides_blank_and_rejected_toc_noise(tmp_path):
+    con = sqlite3.connect(str(tmp_path / "vis.db"))
+    con.row_factory = sqlite3.Row
+    con.executescript("""
+CREATE TABLE documents(doc_hash TEXT PRIMARY KEY, file_name TEXT);
+CREATE TABLE doc_contents(doc_id INTEGER PRIMARY KEY, md_rel TEXT, doc_hash TEXT, mirror_hash TEXT, content TEXT);
+CREATE TABLE questions(qid INTEGER PRIMARY KEY, doc_hash TEXT, q_text TEXT, a_text TEXT,
+  qtype TEXT, topic TEXT, category TEXT, difficulty INTEGER, tags_json TEXT,
+  position TEXT, quality TEXT, q_key TEXT, answer_state TEXT);
+CREATE TABLE question_tags(qid INTEGER, tag TEXT, tag_norm TEXT);
+CREATE VIRTUAL TABLE questions_fts USING fts5(q_text, a_text, tokenize='trigram');
+INSERT INTO questions(qid, doc_hash, q_text, a_text, qtype, topic, q_key, answer_state) VALUES
+ (1,'h1','MySQL 主从复制原理是什么？','binlog 回放。','八股','MySQL','h1:q1','ok'),
+ (2,'h1','MySQL 主从复制原理是什么？','binlog 回放。','八股','MySQL','h1:q2','rejected'),
+ (3,'h1','MySQL 主从复制原理是什么？','binlog 回放。','八股','MySQL','h1:q3','toc_noise'),
+ (4,'h1','MySQL 主从复制原理是什么？','','八股','MySQL','h1:q4','ok'),
+ (5,'h1','MySQL 主从复制原理是什么？','   ','八股','MySQL','h1:q5','boundary_gap'),
+ (6,'h1','MySQL 主从复制原理是什么？','补答内容。','八股','MySQL','h1:q6','boundary_gap');
+INSERT INTO questions_fts(rowid, q_text, a_text)
+SELECT qid, q_text, a_text FROM questions;
+""")
+    con.commit()
+    assert {r["qid"] for r in keyword_search(con, "主从复制", 10)} == {1, 6}
+    con.close()

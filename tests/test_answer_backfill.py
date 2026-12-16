@@ -54,11 +54,13 @@ def test_run_writes_answer_with_provenance(conn, monkeypatch):
 
     res = ab.run(conn, [(1, "什么是 JVM 类加载？"), (2, "Redis 为什么快？")], concurrency=1)
     assert res["answered"] == 1 and res["refused"] == 1
-    row = conn.execute("SELECT a_text, answer_source, answer_model FROM questions WHERE qid=1").fetchone()
+    row = conn.execute("SELECT a_text, answer_source, answer_model, answer_state FROM questions WHERE qid=1").fetchone()
     assert row["a_text"] == "类加载分五个阶段。" and row["answer_source"] == "llm_unverified"
     assert row["answer_model"]
-    refused = conn.execute("SELECT a_text, answer_source FROM questions WHERE qid=2").fetchone()
+    assert row["answer_state"] == "ok"
+    refused = conn.execute("SELECT a_text, answer_source, answer_state FROM questions WHERE qid=2").fetchone()
     assert refused["a_text"] == "" and refused["answer_source"] == "llm_refused"
+    assert refused["answer_state"] == "ok"
 
 
 def test_run_treats_sentinel_inside_text_as_refusal(conn, monkeypatch):
@@ -543,3 +545,14 @@ def test_cli_allow_source_answer_previews_by_default_and_applies_with_flag(conn,
     assert out == {"rejected": 1, "logged": 1}
     row = conn.execute("SELECT a_text, answer_source, answer_state FROM questions WHERE qid=1").fetchone()
     assert row["a_text"] == "" and row["answer_source"] == "" and row["answer_state"] == "rejected"
+
+
+def test_run_refusal_keeps_answer_state(conn, monkeypatch):
+    """拒答不写答案，也不能把状态改成 ok（避免空答案伪装成已作答）。"""
+    conn.execute("UPDATE questions SET answer_state='boundary_gap' WHERE qid=2")
+    conn.commit()
+    monkeypatch.setattr(ab.llm_client, "chat", lambda *a, **k: {"text": "NO_ANSWER"})
+    ab.run(conn, [(2, "Redis 为什么快？")], concurrency=1)
+    row = conn.execute("SELECT a_text, answer_source, answer_state FROM questions WHERE qid=2").fetchone()
+    assert row["a_text"] == "" and row["answer_source"] == "llm_refused"
+    assert row["answer_state"] == "boundary_gap"

@@ -21,6 +21,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "mianjing_kb"))
 from mianjing_kb.kb import config  # noqa: E402
+from mianjing_kb.kb.db import ANSWER_BLANK_SQL  # noqa: E402
 from mianjing_kb.kb.textnorm import normalize_search_text  # noqa: E402
 
 OUT_DB = Path(config.BUILD_DIR) / "面经库.db"
@@ -193,6 +194,20 @@ def _tag_values(tags) -> list[str]:
     return [str(t).strip().lower() for t in vals if str(t).strip()]
 
 
+def _has_answer_state(con) -> bool:
+    """旧库/精简测试库可能没有 answer_state 列；有列时才按状态过滤。"""
+    return any(r[1] == "answer_state" for r in con.execute("PRAGMA table_info(questions)"))
+
+
+def _visibility_filter(con) -> str:
+    """检索默认隐藏空答案与人工判定非题的 rejected/toc_noise 行（库内仍保留可审计）。"""
+    blank = ANSWER_BLANK_SQL.replace("a_text", "q.a_text")
+    filt = " AND NOT " + blank
+    if _has_answer_state(con):
+        filt += " AND COALESCE(q.answer_state,'') NOT IN ('rejected','toc_noise')"
+    return filt
+
+
 def _sql_filters(topic: str | None = None, qtype: str | None = None,
                  difficulty: int | None = None, position: str | None = None,
                  quality: str | None = None, tags=None) -> tuple[str, list]:
@@ -233,6 +248,7 @@ def keyword_search(con, query: str, limit: int = 10, topic: str | None = None,
     query = normalize_search_text(query)
     _guard_quality_filter(con, quality)
     filt, params = _sql_filters(topic, qtype, difficulty, position, quality, tags)
+    filt = _visibility_filter(con) + filt
 
     def run_fts(fts_query: str) -> list:
         # FTS5 MATCH 语法敏感（? " 等会炸），trigram 下用引号短语查询最稳：
@@ -325,11 +341,12 @@ def vector_search(con, query: str, limit: int = 10, topic: str | None = None,
     meta = vec_metadata_ready(con)
     # 标量字段可下推；多选/标签只能在 KNN 后过滤。旧表没有 metadata 时，
     # topic/qtype/difficulty 也是后过滤，必须一起纳入过采样判断。
-    post = bool(position or quality or tags
-                or (not meta and (topic or qtype or difficulty is not None)))
+    # 空答案/质量状态过滤始终在 KNN 之后做（不在 vec metadata 里），必须过采样。
+    post = True
     filt, params = _sql_filters(
         None if meta else topic, None if meta else qtype,
         None if meta else difficulty, position, quality, tags)
+    filt = _visibility_filter(con) + filt
     meta_filt, meta_params = "", []
     if meta:
         if topic:

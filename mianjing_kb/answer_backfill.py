@@ -66,7 +66,8 @@ DRY_RUN_LIMIT = 20      # 不写库的预览默认上限：旧实现对全部目
 WRITE_BATCH = 50
 # 状态守卫：选题与写回之间可能隔很久（等模型），期间答案可能已被别的工具补上。
 _UPDATE_GUARDED = (
-    "UPDATE questions SET a_text=?, answer_source=?, answer_model=?, answered_at=? "
+    "UPDATE questions SET a_text=?, answer_source=?, answer_model=?, answered_at=?, "
+    "answer_state=CASE WHEN ? <> '' THEN 'ok' ELSE answer_state END "
     f"WHERE qid=? AND q_text=? AND {ANSWER_BLANK_SQL} "
     "AND COALESCE(answer_source,'') IN ('', 'llm_error') "
     # 选题到写回之间可能有人把这题判成 rejected（或识别为目录噪声）：人工结论优先
@@ -355,7 +356,7 @@ def run(conn, qids: list[tuple], *, concurrency: int = 2, dry_run: bool = False,
         with ctx, conn:
             for text, src, model, answered_at, q, q_text, entry in pending:
                 cur = conn.execute(
-                    _UPDATE_GUARDED, (text, src, model, answered_at, q, q_text))
+                    _UPDATE_GUARDED, (text, src, model, answered_at, text, q, q_text))
                 if cur.rowcount == 1:
                     stats_out["written"] += 1
                     if src in ANSWERED_SOURCES:
