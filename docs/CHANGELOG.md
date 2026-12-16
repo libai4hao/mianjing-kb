@@ -6,6 +6,11 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-17（切题逐篇重抽与发布护栏手册）
+
+- **新增 `docs/73-切题逐篇重抽与发布护栏-2026-12-17.md`**：把单篇定向重抽固化为四道 Gate——Gate 0 输入/哈希冻结与只读门禁；Gate 1 影子结果在该篇的题量/空答案/弱题/碎片/结构损失/probe 与形态专项对比；Gate 2 治理字段 `governed_snapshots` 与 `remap_state --reattach` 挂回核对（`lost_fact_hashes` 非零即停、`--allow-state-loss` 非默认）；Gate 3 主库 `extract --doc-list` → `remap_state` → `canonical` → `refresh --reembed` 顺序执行与回滚留痕；附逐篇留痕模板、禁止事项和验收清单。
+- **文档导航**：`docs/README.md` 收录取用索引；`docs/33` 维护决策表补逐篇重抽条目。本手册不修改切题器与数据库。
+
 ## 2026-12-17（切题评测 dev 种子画像：`kb chunk-seed`）
 
 - **新增 `mianjing_kb/chunk_seed.py`（`kb chunk-seed`）**：把 `eval/chunk_regress/docs.txt` 的 23 篇与旧 `build/_gold_100.json` 的 34 篇（去重后 55 篇）冻成 dev 种子画像。每篇读语料 md → `extract.text_of` 文本，输出 `md_sha256`/`text_sha256`、结构特征（非空行、标题数/标题问句数、非标题编号行/编号问句数、问号数、叙述标记数、答案标记数、`chunk_v2` 预测题数）和启发式形态候选 `doc_shape_guess`/`doc_shape_confidence`；不写库、不含原文或路径，md 不可达记 `unresolved`。
