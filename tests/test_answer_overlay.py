@@ -145,3 +145,62 @@ def test_cli_apply_imports_plan(tmp_path, monkeypatch):
     conn = kbdb.connect(dbp, create=False, readonly=True)
     assert conn.execute("SELECT COUNT(*) FROM answer_overlay").fetchone()[0] == 1
     conn.close()
+
+
+def test_cli_apply_aborts_on_mismatch(tmp_path, monkeypatch):
+    """计划与库内现状不一致时 --apply 整体中止（不写库、返回非零），不能静默只导一部分。"""
+    corpus, build = _env(tmp_path, monkeypatch)
+    dbp = build / "kb.sqlite"
+    conn = kbdb.connect(dbp)
+    h, p = _seed(conn, corpus, "a.md", MD)
+    extract.store(conn, h, extract.extract_doc(h, p))
+    conn.commit()
+    q = conn.execute("SELECT qid, q_norm_hash, a_text FROM questions ORDER BY qid").fetchone()
+    conn.close()
+    plan = tmp_path / "plan.csv"
+    cols = ["keeper_qid", "donor_qid", "q_norm_hash", "q_text", "old_sha256", "new_sha256",
+            "old_len", "new_len", "change_kind", "note"]
+    with open(plan, "w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols)
+        w.writeheader()
+        w.writerow({"keeper_qid": q["qid"], "donor_qid": 1, "q_norm_hash": q["q_norm_hash"],
+                    "q_text": "x", "old_sha256": "0", "new_sha256": AO.sha256_text(q["a_text"]),
+                    "old_len": 1, "new_len": len(q["a_text"]), "change_kind": "manual_upgrade",
+                    "note": ""})
+        w.writerow({"keeper_qid": q["qid"], "donor_qid": 2, "q_norm_hash": q["q_norm_hash"],
+                    "q_text": "x", "old_sha256": "0", "new_sha256": "deadbeef",
+                    "old_len": 1, "new_len": 1, "change_kind": "manual_upgrade", "note": ""})
+    rc = AO.main(["--db", str(dbp), "--batch", "test-batch", "--plan", str(plan), "--apply"])
+    assert rc == 2
+    conn = kbdb.connect(dbp, create=False, readonly=True)
+    assert conn.execute("SELECT COUNT(*) FROM answer_overlay").fetchone()[0] == 0
+    conn.close()
+    # 显式 --allow-partial 才写入已验证的那条
+    rc = AO.main(["--db", str(dbp), "--batch", "test-batch", "--plan", str(plan),
+                  "--apply", "--allow-partial"])
+    assert rc == 0
+    conn = kbdb.connect(dbp, create=False, readonly=True)
+    assert conn.execute("SELECT COUNT(*) FROM answer_overlay").fetchone()[0] == 1
+    conn.close()
+
+
+def test_overlay_skips_rejected(tmp_path, monkeypatch):
+    """人工驳回（answer_state='rejected'）的题不被覆盖表翻回 ok。"""
+    corpus, build = _env(tmp_path, monkeypatch)
+    conn = kbdb.connect(build / "kb.sqlite")
+    h, p = _seed(conn, corpus, "a.md", MD)
+    extract.store(conn, h, extract.extract_doc(h, p))
+    conn.commit()
+    q = conn.execute("SELECT qid, q_key, q_norm_hash FROM questions ORDER BY qid").fetchone()
+    full = "人工择优后的完整答案（更长版本）"
+    AO.upsert(conn, [{
+        "q_key": q["q_key"], "q_norm_hash": q["q_norm_hash"], "a_text": full,
+        "a_text_sha256": AO.sha256_text(full), "batch": "test", "note": None,
+        "created_at": "2026-12-16T00:00:00"}])
+    conn.execute("UPDATE questions SET a_text='', answer_state='rejected' WHERE qid=?", (q["qid"],))
+    conn.commit()
+    assert extract.apply_answer_overlays(conn, h) == 0
+    got = conn.execute("SELECT a_text, answer_state FROM questions WHERE qid=?",
+                       (q["qid"],)).fetchone()
+    assert got["a_text"] == "" and got["answer_state"] == "rejected"
+    conn.close()

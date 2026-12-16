@@ -10,12 +10,13 @@
 - `import-plan`：从各批 answer_merge_plan CSV 的 `manual_upgrade` 行导入，逐条校验
   库内当前 `a_text` 的 SHA256 == 计划 `new_sha256`（防止把错行/过期计划导进去）；
 - `extract.store` 在插完新题、重挂 `label_facts` 之后调 `apply_answer_overlays`，
-  按 `q_key` 把覆盖表里的 `a_text` 覆写回去并置 `answer_state='ok'`。
+  按 `q_key` 把覆盖表里的 `a_text` 覆写回去并置 `answer_state='ok'`（`rejected` 的题跳过）。
 
 用法：
     python -m mianjing_kb.answer_overlay --db <kb.sqlite> --batch p12-tierb-clean \
-        --plan <answer_merge_plan_xxx.csv>            # 预览（只读）
+        --plan <answer_merge_plan_xxx.csv>            # 预览（只读，`kb answer-overlay` 同）
     ... --apply                                        # 写库（写锁 + 写前备份 + 迁移）
+    ... --apply --allow-partial                        # 计划与库不一致时仍导已验证条目（默认 ABORT）
 """
 from __future__ import annotations
 
@@ -49,7 +50,8 @@ def collect_entries(conn, plan_path: Path, batch: str, *, now: str | None = None
     """把一份合并计划里的 manual_upgrade 行校验成 answer_overlay 条目。只读。"""
     created_at = now or datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     entries, missing, mismatch = [], [], []
-    for r in load_plan_rows(plan_path):
+    plan_rows = load_plan_rows(plan_path)
+    for r in plan_rows:
         keeper_qid = int(r["keeper_qid"])
         row = conn.execute(
             "SELECT qid, q_key, q_norm_hash, a_text FROM questions WHERE qid=?",
@@ -70,7 +72,7 @@ def collect_entries(conn, plan_path: Path, batch: str, *, now: str | None = None
             "created_at": created_at,
         })
     return {"entries": entries, "missing": missing, "mismatch": mismatch,
-            "plan_rows": len(load_plan_rows(plan_path))}
+            "plan_rows": len(plan_rows)}
 
 
 def upsert(conn, entries: list[dict]) -> int:
@@ -100,6 +102,8 @@ def main(argv=None) -> int:
     ap.add_argument("--plan", action="append", required=True,
                     help="answer_merge_plan CSV 路径，可给多次")
     ap.add_argument("--apply", action="store_true", help="写库（默认只预览）")
+    ap.add_argument("--allow-partial", action="store_true",
+                    help="计划里存在 missing/mismatch 时仍写入已验证条目（默认整体中止，不写库）")
     args = ap.parse_args(argv)
 
     path = Path(args.db)
@@ -115,13 +119,14 @@ def main(argv=None) -> int:
         with lock:
             conn = db.connect(path, create=False, readonly=not apply)
             try:
-                if apply:
-                    db.migrate(conn)
                 out = {"batch": args.batch, "apply": apply, "plans": [],
                        "overlay_total": count_overlay(conn)}
                 entries: list[dict] = []
+                blocked = False
                 for plan in args.plan:
                     res = collect_entries(conn, Path(plan), args.batch)
+                    if res["missing"] or res["mismatch"]:
+                        blocked = True
                     out["plans"].append({
                         "plan": str(plan), "plan_rows": res["plan_rows"],
                         "upgrades": len(res["entries"]) + len(res["mismatch"]) + len(res["missing"]),
@@ -130,8 +135,16 @@ def main(argv=None) -> int:
                     })
                     entries.extend(res["entries"])
                 out["verified"] = len(entries)
+                if apply and blocked and not args.allow_partial:
+                    out["verdict"] = "ABORT"
+                    out["why"] = ("计划与库内现状不一致（missing/mismatch），未写库；"
+                                  "确认只导已验证条目请重跑并加 --allow-partial")
+                    print(json.dumps(out, ensure_ascii=False, indent=1))
+                    return 2
                 if apply:
+                    # 先备份再迁移：备份必须能回到写库前的 schema 与数据（旧序备份的是已迁移库）
                     backup = db.backup_db(path)
+                    db.migrate(conn)
                     with conn:
                         out["written"] = upsert(conn, entries)
                         from mianjing_kb.extract import apply_answer_overlays

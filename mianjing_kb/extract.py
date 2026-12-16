@@ -599,9 +599,11 @@ def apply_answer_overlays(conn, doc_hash: str | None = None) -> int:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
     set_clause = ("a_text=(SELECT ao.a_text FROM answer_overlay ao "
                   "WHERE ao.q_key=questions.q_key)")
+    where = "q_key IN (SELECT q_key FROM answer_overlay WHERE COALESCE(a_text,'')<>'')"
     if "answer_state" in cols:
         set_clause += ", answer_state='ok'"
-    where = "q_key IN (SELECT q_key FROM answer_overlay WHERE COALESCE(a_text,'')<>'')"
+        # 人工驳回是结论不是空白：`rejected` 的题不套覆盖表，否则重抽会把驳回翻回 ok
+        where += " AND COALESCE(answer_state,'')<>'rejected'"
     params: tuple = ()
     if doc_hash is not None:
         where += " AND doc_hash=?"

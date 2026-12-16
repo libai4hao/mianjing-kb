@@ -58,6 +58,7 @@ COMMANDS = {
     "eval": "eval_retrieval",
     "pilot": "pilot5000",
     "privacy": "privacy_scan",
+    "answer-overlay": "answer_overlay",
 }
 
 

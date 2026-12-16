@@ -6,6 +6,14 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-16（近期提交复核修补：answer_overlay 健壮性与代码地图）
+
+- **`mianjing_kb/answer_overlay.py`**：计划存在 `missing`/`mismatch` 时 `--apply` 默认整体 ABORT（返回 2、不写库），新增 `--allow-partial` 才写入已验证条目；备份提前到 `db.migrate` 之前，写前备份回到写库前 schema。`collect_entries` 不再重复读 CSV。
+- **`mianjing_kb/extract.py`**：`apply_answer_overlays()` 跳过 `answer_state='rejected'` 的题，人工驳回不被覆盖表翻回 `ok`。
+- **`mianjing_kb/cli.py`**：注册 `kb answer-overlay` 子命令（`cli.COMMANDS`），不再新增游离 `python -m` 入口。
+- **`docs/33`**：补 `answer-overlay` 命令表行、§4.6 `answer_overlay.py` 模块行、`db.py` 迁移说明 032、`questions` 写入方。
+- **`tests/test_answer_overlay.py`**：新增 mismatch 中止与 `--allow-partial`、`rejected` 跳过两条。
+
 ## 2026-12-16（外部复核 P0-1：answer_overlay 覆盖表，人工合并答案重抽不丢）
 
 - **迁移 `032_answer_overlay`**（`mianjing_kb/kb/db.py`）：新增 `answer_overlay(q_key PK, q_norm_hash, a_text, a_text_sha256, batch, note, created_at)`，以稳定身份 `q_key` 存人工择优合并后的答案正文。
