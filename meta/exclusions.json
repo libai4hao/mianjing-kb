@@ -1905,6 +1905,34 @@
    "decided_by": "review-p12-tierb-rest-20261216",
    "decided_at": "2026-12-16",
    "md_rel": "题库/JVM/Java虚拟机（JVM）面试题 51道__c18e3fce.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/腾讯/2-笔试真题/腾讯笔试非技术岗/腾讯2016 产品岗.pdf",
+   "reason": "P12 Tier B rest2 子集退役（4 条人工答案升级补全截断；被 processed 保留方 ba41eee5071c1643 覆盖；doc_hash=69ebf98e2d6036c6）",
+   "decided_by": "review-p12-tierb-rest2-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/腾讯2016 产品岗__69ebf98e.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/网易/2-笔试真题/网易笔试非技术岗/网易2016暑期实习 产品运营.pdf",
+   "reason": "P12 Tier B rest2 子集退役（4 条人工答案升级补全截断；被 processed 保留方 1029208bffce5ec1 覆盖；doc_hash=583493cac0444544）",
+   "decided_by": "review-p12-tierb-rest2-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/网易2016暑期实习 产品运营__583493ca.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-docs/面试资料简历模板/2022年最新面试合集/Java并发编程最全面试题 123道.pdf",
+   "reason": "P12 Tier B rest2 子集退役（4 条人工答案升级补全截断；被 processed 保留方 726994adef9870bb 覆盖；doc_hash=bc764fdb2ee2bbff）",
+   "decided_by": "review-p12-tierb-rest2-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/并发编程/Java并发编程最全面试题 123道__bc764fdb.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/腾讯/2-笔试真题/腾讯笔试非技术岗/腾讯2016校招笔试题.pdf",
+   "reason": "P12 Tier B rest2 子集退役（4 条人工答案升级补全截断；被 processed 保留方 fbf548bd55248c3c 覆盖；doc_hash=6b85dbd92ffd932c）",
+   "decided_by": "review-p12-tierb-rest2-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/腾讯2016校招笔试题__6b85dbd9.md"
   }
  ]
 }
