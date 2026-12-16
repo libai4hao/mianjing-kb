@@ -834,7 +834,29 @@ def _ensure_q_reject_log(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_q_reject_log_qid ON q_reject_log(qid)")
 
 
-MIGRATIONS = [    ("001_init", _init_schema),
+def _ensure_answer_overlay(conn: sqlite3.Connection) -> None:
+    """032：人工择优答案覆盖表（2026-12-16 外部复核 P0-1）。
+
+    P12 Tier B 退役时把 13 条更完整的答案人工择优合并进了保留方的 `questions.a_text`
+    （clean 7 / rest2 4 / rest3 2），但 `extract.store` 的重抽规则是"新源答案非空则以
+    源文为准"，保留方一重抽就退回截断版。事实行不在题目行上：以稳定身份 `q_key` 为键
+    存最终答案正文，`extract.store` 写完新题后按 `q_key` 覆写回 `questions.a_text`。
+    """
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS answer_overlay ("
+        " q_key TEXT PRIMARY KEY,"
+        " q_norm_hash TEXT NOT NULL,"
+        " a_text TEXT NOT NULL,"
+        " a_text_sha256 TEXT NOT NULL,"
+        " batch TEXT NOT NULL,"
+        " note TEXT,"
+        " created_at TEXT NOT NULL)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_answer_overlay_hash ON answer_overlay(q_norm_hash)")
+
+
+MIGRATIONS = [
+    ("001_init", _init_schema),
     ("002_parent_dir", _ensure_parent_dir),
     ("003_source_spans", _ensure_source_spans),
     ("004_questions", _ensure_questions),
@@ -865,6 +887,7 @@ MIGRATIONS = [    ("001_init", _init_schema),
     ("029_q_reject_log", _ensure_q_reject_log),
     ("030_answer_confirm", _ensure_answer_confirm),
     ("031_question_source_batch", _ensure_question_source_batch),
+    ("032_answer_overlay", _ensure_answer_overlay),
 ]
 
 

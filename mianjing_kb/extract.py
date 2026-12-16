@@ -585,6 +585,31 @@ def _prepare_rows_preserving_state(conn, doc_hash: str, rows: list[dict], *,
     return new_rows
 
 
+def apply_answer_overlays(conn, doc_hash: str | None = None) -> int:
+    """把 `answer_overlay`（人工择优合并的答案）按稳定身份 `q_key` 套回 questions。
+
+    2026-12-16 外部复核 P0-1：`store` 的重抽规则是"新源答案非空则以源文为准"，
+    P12 Tier B 退役时人工合并进保留方的更完整答案会被源文静默退回截断版。
+    覆盖表以 q_key 为键（跨重抽稳定），写在 `store` 插完新行、重挂 label_facts 之后。
+    表不存在（未迁移 032 的旧库）直接跳过。
+    """
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "answer_overlay" not in tables:
+        return 0
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
+    set_clause = ("a_text=(SELECT ao.a_text FROM answer_overlay ao "
+                  "WHERE ao.q_key=questions.q_key)")
+    if "answer_state" in cols:
+        set_clause += ", answer_state='ok'"
+    where = "q_key IN (SELECT q_key FROM answer_overlay WHERE COALESCE(a_text,'')<>'')"
+    params: tuple = ()
+    if doc_hash is not None:
+        where += " AND doc_hash=?"
+        params = (doc_hash,)
+    cur = conn.execute(f"UPDATE questions SET {set_clause} WHERE {where}", params)
+    return cur.rowcount
+
+
 def store(conn, doc_hash: str, rows: list[dict], *, allow_state_loss: bool = False,
           snapshot_state: bool = False, loss_report: dict | None = None) -> int:
     """按稳定题干 hash 继承答案和治理字段，再替换该文档的题目。
@@ -648,6 +673,7 @@ def store(conn, doc_hash: str, rows: list[dict], *, allow_state_loss: bool = Fal
         " tags=COALESCE(NULLIF((SELECT lf.tags FROM label_facts lf "
         "                        WHERE lf.q_norm_hash=questions.q_norm_hash), '[]'), tags) "
         "WHERE doc_hash=? AND q_norm_hash IN (SELECT q_norm_hash FROM label_facts)", (doc_hash,))
+    apply_answer_overlays(conn, doc_hash)
     return cur.rowcount
 
 

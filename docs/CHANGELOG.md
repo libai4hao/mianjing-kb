@@ -6,6 +6,13 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-16（外部复核 P0-1：answer_overlay 覆盖表，人工合并答案重抽不丢）
+
+- **迁移 `032_answer_overlay`**（`mianjing_kb/kb/db.py`）：新增 `answer_overlay(q_key PK, q_norm_hash, a_text, a_text_sha256, batch, note, created_at)`，以稳定身份 `q_key` 存人工择优合并后的答案正文。
+- **`mianjing_kb/extract.py`**：新增 `apply_answer_overlays()`；`store()` 在插入新题、重挂 `label_facts` 之后按 `q_key` 把覆盖表答案套回 `questions.a_text` 并置 `answer_state='ok'`，覆盖"新源答案非空则以源文为准"的回退路径。
+- **新增 `mianjing_kb/answer_overlay.py`**：从各批 `answer_merge_plan_*.csv` 的 `manual_upgrade` 行导入覆盖表（逐条校验库内 `a_text` SHA256 == 计划 `new_sha256`）；默认只读预览，`--apply` 走写锁 + 写前备份 + 迁移。生产库已导入 13 条（p12-tierb-clean 7 / rest2 4 / rest3 2）。
+- **`tests/test_answer_overlay.py`**：覆盖迁移建表、重抽不回退（对照旧行为会回退）、计划哈希校验、CLI `--apply` 四条。
+
 ## 2026-12-16（外部复核 P0-2：backup_db 保留策略改按写入时间）
 
 - **`mianjing_kb/kb/db.py`**：`backup_db` 保留策略由 `sorted(glob)`（文件名字典序）改为按 `st_mtime_ns` 排序再截取最近 `keep` 份。原因：`backups/` 同时存在时间戳名 `kb-YYYYmmdd-HHMMSS-ffffff.db` 与自定义标签名 `kb-YYYYmmdd-<label>.db`，字典序里字母名排在数字名之后，实测按名保留 5 份会留下 04:19–15:44 的旧标签备份、误删 17:58–18:44 的四份最新备份。
