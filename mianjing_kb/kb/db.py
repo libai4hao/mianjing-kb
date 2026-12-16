@@ -1203,7 +1203,11 @@ def backup_db(db_path: Path | str, backup_dir: Path | str | None = None,
         src.close()
     # 保留策略只清"文件"：目录（历史上有人误把备份建成同名目录）一律跳过，
 # 否则 unlink 抛 PermissionError（WinError 5）把整条写库链路带崩。
-    survivors = [p for p in sorted(bdir.glob(f"{src_path.stem}-*.db")) if p.is_file()]
+    survivors = [p for p in bdir.glob(f"{src_path.stem}-*.db") if p.is_file()]
+    # 保留策略按写入时间排序，不能按文件名：备份既有 kb-YYYYmmdd-HHMMSS-ffffff.db，
+    # 也有自定义标签 kb-YYYYmmdd-<label>.db。字典序里字母名排在数字名之后，实测按名排序
+    # 会把 18:44 的最新备份当"旧文件"删掉、留下 04:19 的旧标签备份（2026-12-16 复核）。
+    survivors.sort(key=lambda p: (p.stat().st_mtime_ns, p.name))
     if keep > 0:
         for old in survivors[:-keep]:
             old.unlink(missing_ok=True)

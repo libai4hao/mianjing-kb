@@ -6,6 +6,11 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-16（外部复核 P0-2：backup_db 保留策略改按写入时间）
+
+- **`mianjing_kb/kb/db.py`**：`backup_db` 保留策略由 `sorted(glob)`（文件名字典序）改为按 `st_mtime_ns` 排序再截取最近 `keep` 份。原因：`backups/` 同时存在时间戳名 `kb-YYYYmmdd-HHMMSS-ffffff.db` 与自定义标签名 `kb-YYYYmmdd-<label>.db`，字典序里字母名排在数字名之后，实测按名保留 5 份会留下 04:19–15:44 的旧标签备份、误删 17:58–18:44 的四份最新备份。
+- **`tests/test_db_migrations.py`**：新增 `test_backup_db_retention_sorts_by_write_time`（字母名最新 + 时间戳名旧的混放用例）。
+
 ## 2026-12-16（文档更新：PRD / 数据结构设计 / 代码地图 / 功能流程图）
 
 - **新增 `docs/71-产品需求文档-PRD-2026-12-16.md`**：背景/目标/范围、FR-01～FR-13、NFR、G1–G10 验收矩阵、验收清单、当前基线与已知遗留。

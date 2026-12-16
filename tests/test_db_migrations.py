@@ -242,6 +242,35 @@ def test_backup_db_includes_uncheckpointed_wal(tmp_path):
     conn.close()
 
 
+def test_backup_db_retention_sorts_by_write_time(tmp_path):
+    """保留策略按写入时间而非文件名：字母标签名不能把较新的时间戳备份挤掉。
+
+    2026-12-16 复核：kb-20261216-<label>.db 与 kb-YYYYmmdd-HHMMSS-ffffff.db 混放时，
+    字典序把字母名排在数字名之后，keep=5 会误删 18:44 的最新备份。
+    """
+    import os
+    src = tmp_path / "kb.sqlite"
+    conn = db.connect(src)
+    conn.close()
+    bdir = tmp_path / "backups"
+    bdir.mkdir()
+    # 预置三份：按名排序 aaa 最前，但它是 mtime 最新的
+    older = bdir / "kb-20261216-000001-000000.db"
+    older.write_bytes(b"old")
+    mid = bdir / "kb-20261216-zzz.db"
+    mid.write_bytes(b"mid")
+    newest = bdir / "kb-20261216-aaa.db"
+    newest.write_bytes(b"new")
+    base = 1_700_000_000
+    os.utime(older, (base, base))
+    os.utime(mid, (base + 60, base + 60))
+    os.utime(newest, (base + 120, base + 120))
+    fresh = db.backup_db(src, bdir, keep=2)
+    names = {p.name for p in bdir.iterdir() if p.is_file()}
+    assert names == {fresh.name, newest.name}
+    assert not older.exists() and not mid.exists()
+
+
 def test_fresh_and_upgraded_schema_identical(tmp_path):
     """全新库 vs 从 001~008 增量升级的库，sqlite_master 必须完全一致。"""
     import sqlite3
