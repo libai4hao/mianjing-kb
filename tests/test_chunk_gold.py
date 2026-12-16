@@ -121,19 +121,26 @@ def test_find_answer_end_requires_text_adjacent_to_question():
     assert loose[0] == 4 and loose[1] == 2 and loose[2] == "ok_loose"
     assert cg._find_answer_end(["问题", "前缀内容", "缺尾部"], 1,
                                "前缀内容尾部唯一字符串") == (None, 2, "tail_not_found")
+    # 整段命中在很晚的位置，但题行附近有同内容的页码噪声副本 → 取近邻副本而非 late
+    late_with_noisy = ["问题", "前缀内容", "第1页", "尾部唯一字符串"] + \
+                      [f"无关{i}" for i in range(1, 15)] + ["前缀内容尾部唯一字符串"]
+    end, start, why = cg._find_answer_end(late_with_noisy, 1, na)
+    assert (end, start, why) == (4, 2, "ok_loose")
 
 
 def test_score_legacy_no_pr_and_stale_detection(tmp_path):
     conn, root, _p, _prod, items = _setup(tmp_path)
     try:
         rows = [{"sample_id": f"S{i}", "doc_hash": "dh1", "md_rel": "a.md",
-                 "source_kind": "question_bank", "q_text": it["q"], "a_text": it["a"]}
+                 "source_kind": "question_bank", "q_text": it["q"], "a_text": it["a"],
+                 "q_verdict": "correct", "decision": "accept"}
                 for i, it in enumerate(items)]
         mig = cg.migrate_data(conn, root, rows)
         res = cg.score_legacy(mig, conn, root)
         s = res["summary"]
         assert s["docs_scored"] == 1 and s["precision"] is None and s["recall"] is None
         assert s["gold_found_rate"] == 1.0
+        assert s["valid_gold_found_rate"] == 1.0
         assert s["boundary_checked"] >= 1 and s["boundary_accuracy"] == 1.0
         # text_sha256 变化 → stale，不静默用旧标打分
         mig["docs"]["dh1"]["text_sha256"] = "bad_hash"
@@ -150,13 +157,14 @@ def test_score_gold_window_pr_boundary_and_shape(tmp_path):
         preds = cg.predict_lines(prod)
         assert len(preds) >= 2
         n_lines = len(prod.splitlines())
-        meta = {"text_sha256": cg._digest_text(prod), "doc_shape": "编号题库", "split": "dev",
-                "source_kind": "question_bank", "window_start_line": 1, "window_end_line": n_lines}
+        meta = {"status": "ok", "text_sha256": cg._digest_text(prod), "doc_shape": "编号题库",
+                "split": "dev", "source_kind": "question_bank",
+                "window_start_line": 1, "window_end_line": n_lines}
         # 只标前两题，全窗口穷尽 → 第 3 个预测算 FP
         gold = [{"doc_hash": "dh1", "q_line_start": preds[0]["line_start"],
                  "a_end_line": preds[0]["line_end"]},
                 {"doc_hash": "dh1", "q_line_start": preds[1]["line_start"],
-                 "a_end_line": 1}]  # 故意错的边界
+                 "a_end_line": preds[1]["line_start"]}]  # 故意错的边界（合法行号，但过短）
         ann = {"docs": {"dh1": meta}, "items": gold}
         res = cg.score_gold(ann, conn, root)
         s = res["summary"]
@@ -165,11 +173,58 @@ def test_score_gold_window_pr_boundary_and_shape(tmp_path):
         assert s["recall"] == 1.0
         assert s["boundary_checked"] == 2 and s["boundary_exact"] == 1
         assert s["boundary_accuracy"] == 0.5
+        assert s["macro_f1"] is not None
         assert s["by_doc_shape"]["编号题库"]["docs"] == 1
         # 窗口收窄到第一题之前 → 第 3 题及以后预测不计入
         meta2 = dict(meta, window_end_line=preds[0]["line_end"])
         res2 = cg.score_gold({"docs": {"dh1": meta2}, "items": gold[:1]}, conn, root)
         assert res2["summary"]["n_pred"] == 1 and res2["summary"]["precision"] == 1.0
+    finally:
+        conn.close()
+
+
+def test_score_gold_rejects_unfrozen_unresolved_and_migration(tmp_path):
+    conn, root, _p, prod, items = _setup(tmp_path)
+    try:
+        preds = cg.predict_lines(prod)
+        gold = [{"doc_hash": "dh1", "q_line_start": preds[0]["line_start"],
+                 "a_end_line": preds[0]["line_end"]}]
+        good_meta = {"status": "ok", "text_sha256": cg._digest_text(prod),
+                     "doc_shape": "编号题库", "split": "dev"}
+        # 缺 text_sha256 → stale，不静默评分
+        res = cg.score_gold({"docs": {"dh1": {**good_meta, "text_sha256": ""}}, "items": gold},
+                            conn, root)
+        assert res["summary"]["docs_stale"] == 1 and res["summary"]["docs_scored"] == 0
+        assert res["per_doc"]["dh1"]["reason"] == "missing_text_sha256"
+        # 非 ok 文档跳过
+        res2 = cg.score_gold({"docs": {"dh1": {**good_meta, "status": "unresolved"}},
+                              "items": gold}, conn, root)
+        assert res2["summary"]["docs_scored"] == 0
+        assert res2["per_doc"]["dh1"]["status"] == "unresolved"
+        # 旧标注迁移产物不能当穷尽标注集
+        legacy_like = {"annotation_kind": "legacy_migration", "docs": {"dh1": good_meta},
+                       "items": [{**gold[0], "status": "exact_unique"}]}
+        import pytest
+        with pytest.raises(ValueError):
+            cg.score_gold(legacy_like, conn, root)
+
+        # 畸形 gold 标注：重复起点、窗口倒挂、a_end < q_line_start 都拒绝
+        bad_dup = {"docs": {"dh1": good_meta},
+                   "items": [gold[0], dict(gold[0])]}
+        with pytest.raises(ValueError, match="重复"):
+            cg.score_gold(bad_dup, conn, root)
+        bad_window = {"docs": {"dh1": {**good_meta, "window_start_line": 10,
+                                       "window_end_line": 2}}, "items": gold}
+        with pytest.raises(ValueError, match="窗口"):
+            cg.score_gold(bad_window, conn, root)
+        bad_end = {"docs": {"dh1": good_meta},
+                   "items": [{"doc_hash": "dh1", "q_line_start": preds[0]["line_start"],
+                              "a_end_line": preds[0]["line_start"] - 1}]}
+        with pytest.raises(ValueError, match="a_end_line"):
+            cg.score_gold(bad_end, conn, root)
+        bad_split = {"docs": {"dh1": {**good_meta, "split": ""}}, "items": gold}
+        with pytest.raises(ValueError, match="split"):
+            cg.score_gold(bad_split, conn, root)
     finally:
         conn.close()
 
@@ -187,6 +242,16 @@ def test_cli_migrate_and_score_legacy(tmp_path):
     rc = cg.main(["--migrate", "--legacy", str(legacy), "--out", str(out),
                   "--db", str(db), "--corpus-root", str(tmp_path)])
     assert rc == 0 and out.exists()
+    mig = json.loads(out.read_text(encoding="utf-8"))
+    assert mig.get("annotation_kind") == "legacy_migration"
     rc2 = cg.main(["--score-legacy", "--set", str(out), "--db", str(db),
                    "--corpus-root", str(tmp_path), "--json"])
     assert rc2 == 0
+    # --score 不允许默认读取迁移产物，必须显式 --set
+    import pytest
+    with pytest.raises(SystemExit) as exc:
+        cg.main(["--score", "--db", str(db), "--corpus-root", str(tmp_path)])
+    assert exc.value.code == 2
+    rc4 = cg.main(["--score", "--set", str(out), "--db", str(db),
+                   "--corpus-root", str(tmp_path)])
+    assert rc4 == 2

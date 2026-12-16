@@ -3,18 +3,19 @@
 
 背景（2026-12-16 复核）：
 - 旧切题标注 `build/_gold_100.json` 绑在 `qid + span_start/end`（2026-11-20 切题输出）上，
-  现库 qid 存活 0/100；但 34 篇文档仍在，91/100 行可按题干回管线文本重锚。
+  现库 qid 存活 0/100；但 34 篇文档仍在，98/100 行已自动重锚（另 2 行因 md 不可达 retired）。
 - 切题器吃的是 `extract.text_of(md)` 的输出，不是原始 md；坐标统一为 `text_of` 输出文本的
   1-based 行号，并冻结 `md_sha256` + `text_sha256`（文本变了即判 stale，不静默用旧标打分）。
-- 边界统一为「区间内最后一个非空内容行」：预测与金标评分前都剥掉尾部空行/空白行。
+- 边界统一为「区间内最后一个非空内容行」：预测与金标评分前剥掉尾部空行/空白行，并跳过尾部
+  页码页脚与水平分割线（如 `-----`）。
 - 旧 100 条是从切题输出抽的样本，抽样外预测无法判 FP、抽样外真问题未知：
   `legacy` 模式只报「旧金标起点找回率 + 已锚定答案边界一致率」，**不报 P/R**；
-  `gold` 模式（窗口内穷尽标注的文档集）才报起点精确率/召回率、按文档宏平均、按 doc_shape 分组。
+  `gold` 模式（窗口内穷尽标注的文档集）才报起点精确率/召回率/F1、按文档宏平均、按 doc_shape 分组。
 
 用法：
     kb chunk-gold --migrate                     # 旧 _gold_100 → build/chunk_gold_v2.json
     kb chunk-gold --score-legacy [--json]       # 对现行切题器跑 legacy 口径
-    kb chunk-gold --score --set <gold.json>     # 对穷尽标注集跑 P/R（gold 口径）
+    kb chunk-gold --score --set <gold.json>     # 对穷尽标注集跑 P/R（必须显式 --set）
 """
 from __future__ import annotations
 
@@ -124,6 +125,8 @@ def _find_answer_end(norm_lines: list[str], qs: int, na: str,
     优先整段连续匹配；旧 a_text 与现行文本有页码/OCR 小差异时退回「前缀锚点 + 尾串」：
     - 起点必须距 q 行 ≤ ADJACENT_LINES 行，防同文后文重复句/重复段落误锚；
     - 尾串必须从起点之后开始，结束行即旧答案结束行；
+    - 同一前缀有多处临近出现时逐处验证，不因第一处缺尾串就放弃；
+    - 整段命中但起点过晚时记录 exact_late，宽松近邻副本必须结束在它之前；
     - 超过 max_lines 未命中或起始过晚 → 人工队列。
     """
     window = min(len(norm_lines), qs - 1 + max_lines) - (qs - 1)
@@ -139,29 +142,40 @@ def _find_answer_end(norm_lines: list[str], qs: int, na: str,
     def line_at(pos: int) -> int:
         return qs + next(j for j, b in enumerate(bounds) if b > pos)
 
+    exact_late = None
     p = seg.find(na)
-    if p >= 0 and line_at(p) <= qs + ADJACENT_LINES:
-        return line_at(p + len(na) - 1), line_at(p), "ok"
-    tail_len = min(20, max(4, len(na) // 2))
+    if p >= 0:
+        exact_start = line_at(p)
+        if exact_start <= qs + ADJACENT_LINES:
+            return line_at(p + len(na) - 1), exact_start, "ok"
+        exact_late = exact_start
+    tail = na[-min(20, max(4, len(na) // 2)):]
+    tail_len = len(tail)
     prefix_max = max(4, len(na) - tail_len)
-    first_late = None
+    first_late = exact_late
+    first_early = None
     for n in (20, 16, 12, 8, 6, 4):
         if n > prefix_max:
             continue
-        p2 = seg.find(na[:n])
-        if p2 < 0:
-            continue
-        start_line = line_at(p2)
-        if start_line > qs + ADJACENT_LINES:
-            first_late = first_late or start_line
-            continue
-        t = seg.find(na[-tail_len:], p2 + n)
-        if t >= 0:
-            return line_at(t + tail_len - 1), start_line, "ok_loose"
-        return None, start_line, "tail_not_found"
+        prefix = na[:n]
+        p2 = seg.find(prefix)
+        while p2 >= 0:
+            start_line = line_at(p2)
+            if start_line > qs + ADJACENT_LINES:
+                first_late = first_late or start_line
+                break
+            first_early = first_early or start_line
+            t = seg.find(tail, p2 + n)
+            if t >= 0:
+                end_line = line_at(t + tail_len - 1)
+                if exact_late is None or end_line < exact_late:
+                    return end_line, start_line, "ok_loose"
+            p2 = seg.find(prefix, p2 + 1)
     if first_late is not None:
         return None, first_late, "late_match"
-    return None, (line_at(p) if p >= 0 else None), ("late_match" if p >= 0 else "not_found")
+    if first_early is not None:
+        return None, first_early, "tail_not_found"
+    return None, None, "not_found"
 
 
 def migrate_data(conn: sqlite3.Connection, corpus_root: Path, legacy_rows: list[dict],
@@ -228,16 +242,18 @@ def migrate_data(conn: sqlite3.Connection, corpus_root: Path, legacy_rows: list[
                         for c in cands:
                             end, _st, why = _find_answer_end(norm_lines, c, na)
                             if end is not None:
-                                picked.append((c, end))
+                                picked.append((c, end, why))
                                 if why == "ok":
-                                    exact_picked.append((c, end))
+                                    exact_picked.append((c, end, why))
                     chosen = exact_picked if len(exact_picked) == 1 else (
                         picked if len(picked) == 1 else [])
                     if len(chosen) == 1:
-                        qs, resolved_a_end = chosen[0]
+                        qs, resolved_a_end, why = chosen[0]
                         rec["status"] = "anchor_unique"
-                        rec["disambiguated_by"] = "answer_contiguous"
+                        rec["disambiguated_by"] = (
+                            "answer_contiguous" if why == "ok" else "answer_loose")
                         rec["_resolved_a_end"] = resolved_a_end
+                        rec["_resolved_a_match"] = "exact" if why == "ok" else "loose"
                     else:
                         rec["status"] = "ambiguous"
                         rec["anchor_candidates"] = cands[:10]
@@ -247,14 +263,18 @@ def migrate_data(conn: sqlite3.Connection, corpus_root: Path, legacy_rows: list[
             if qs is not None:
                 rec["q_line_start"] = qs
                 if "_resolved_a_end" in rec:
-                    a_end, a_status = rec.pop("_resolved_a_end"), "ok"
+                    a_end = rec.pop("_resolved_a_end")
+                    a_status, a_match = "ok", rec.pop("_resolved_a_match", None)
                 else:
-                    a_end, a_status = _resolve_a_end(norm_lines, qs, na)
+                    a_end, a_status, a_match = _resolve_a_end(norm_lines, qs, na)
                 rec["a_end_line"] = a_end
                 rec["a_status"] = a_status
+                if a_match is not None:
+                    rec["a_match"] = a_match
             else:
                 rec["a_end_line"] = None
                 rec["a_status"] = None
+                rec["a_match"] = None
             items_out.append(rec)
 
         docs[dh] = {
@@ -264,20 +284,22 @@ def migrate_data(conn: sqlite3.Connection, corpus_root: Path, legacy_rows: list[
             "n_old_rows": len(rows), "n_lines": len(lines), "n_pred": len(items),
         }
 
-    return {"schema": SCHEMA_VERSION, "coordinate": COORDINATE, "boundary": BOUNDARY,
+    return {"schema": SCHEMA_VERSION, "annotation_kind": "legacy_migration",
+            "coordinate": COORDINATE, "boundary": BOUNDARY,
             "created_at": date.today().isoformat(), "docs": docs, "items": items_out}
 
 
-def _resolve_a_end(norm_lines: list[str], qs: int, na: str) -> tuple[int | None, str]:
-    """旧答案尾行重锚：旧 a_text 为空→no_answer；否则按整段连续匹配定位（起点须贴近 q 行）。"""
+def _resolve_a_end(norm_lines: list[str], qs: int, na: str
+                   ) -> tuple[int | None, str, str | None]:
+    """旧答案尾行重锚：旧 a_text 为空→no_answer；否则按整段/宽松匹配定位。"""
     if not na:
-        return None, "no_answer"
+        return None, "no_answer", None
     if len(na) < 10:
-        return None, "too_short"
+        return None, "too_short", None
     end, _start, why = _find_answer_end(norm_lines, qs, na)
     if end is not None:
-        return end, "ok"
-    return None, f"manual_{why}"
+        return end, "ok", ("exact" if why == "ok" else "loose")
+    return None, f"manual_{why}", None
 
 
 def _base_item(row: dict, dh: str, source_kind: str, *, status: str, **extra) -> dict:
@@ -327,10 +349,18 @@ def _text_for_doc(conn, corpus_root: Path, dh: str, meta: dict) -> str | None:
         meta["_stale"] = "text_of_failed"
         return None
     want = meta.get("text_sha256")
-    if want and _digest_text(prod_text) != want:
+    if not want:
+        meta["_stale"] = "missing_text_sha256"
+        return None
+    if _digest_text(prod_text) != want:
         meta["_stale"] = "text_sha256_changed"
         return None
     return prod_text
+
+
+def _is_valid_legacy_gold(rec: dict) -> bool:
+    """legacy 金标有效性：旧判定为 correct/minor 且不是 exclude。"""
+    return rec.get("q_verdict") in ("correct", "minor") and rec.get("decision") != "exclude"
 
 
 def score_legacy(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) -> dict:
@@ -362,12 +392,18 @@ def score_legacy(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) 
         pstarts = collections.Counter(p["line_start"] for p in preds)
         matched_starts = gstarts & pstarts
         matched = sum(matched_starts.values())
+        valid_golds = [r for r in golds if _is_valid_legacy_gold(r)]
+        vgstarts = collections.Counter(int(r["q_line_start"]) for r in valid_golds)
+        valid_matched = sum((vgstarts & pstarts).values())
         per_doc[dh] = {**base, "status": "ok", "n_gold": len(golds), "n_pred": len(preds),
                        "matched": matched,
                        "gold_found_rate": round(matched / len(golds), 4) if golds else None,
+                       "n_gold_valid": len(valid_golds), "matched_valid": valid_matched,
+                       "valid_gold_found_rate": (round(valid_matched / len(valid_golds), 4)
+                                                 if valid_golds else None),
                        "precision": None, "recall": None,
                        "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界"}
-        for k in ("n_gold", "n_pred", "matched"):
+        for k in ("n_gold", "n_pred", "matched", "n_gold_valid", "matched_valid"):
             tot[k] += per_doc[dh][k]
         tot["docs_scored"] += 1
         # 答案边界：仅统计已自动锚定 a_end 且起点匹配上的题
@@ -394,6 +430,9 @@ def score_legacy(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) 
             "docs_stale": tot["docs_stale"], "n_gold": tot["n_gold"], "n_pred": tot["n_pred"],
             "matched": tot["matched"],
             "gold_found_rate": round(tot["matched"] / tot["n_gold"], 4) if tot["n_gold"] else None,
+            "n_gold_valid": tot["n_gold_valid"], "matched_valid": tot["matched_valid"],
+            "valid_gold_found_rate": (round(tot["matched_valid"] / tot["n_gold_valid"], 4)
+                                      if tot["n_gold_valid"] else None),
             "boundary_checked": tot["boundary_checked"], "boundary_exact": tot["boundary_exact"],
             "boundary_accuracy": (round(tot["boundary_exact"] / tot["boundary_checked"], 4)
                                   if tot["boundary_checked"] else None),
@@ -404,23 +443,74 @@ def score_legacy(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) 
     }
 
 
+MIGRATION_STATUSES = ("exact_unique", "anchor_unique", "ambiguous", "manual", "retired")
+
+
+def _is_legacy_migration(annotation: dict) -> bool:
+    if annotation.get("annotation_kind") == "legacy_migration":
+        return True
+    return any(r.get("status") in MIGRATION_STATUSES for r in annotation.get("items") or []
+               if isinstance(r, dict))
+
+
+def _validate_gold_annotation(docs: dict, by_doc: dict) -> None:
+    """gold 标注集基础校验：文档字段、窗口、重复 q_line_start、a_end 边界。"""
+    for dh in by_doc:
+        if dh not in docs:
+            raise ValueError(f"gold 标注集引用了未声明的 doc_hash: {dh}")
+    for dh, meta in docs.items():
+        if not meta.get("doc_shape"):
+            raise ValueError(f"gold 标注集文档缺少 doc_shape: {dh}")
+        if meta.get("split") not in ("dev", "holdout"):
+            raise ValueError(f"gold 标注集 split 必须是 dev/holdout: {dh}")
+        try:
+            ws = meta.get("window_start_line")
+            we = meta.get("window_end_line")
+            if ws is not None and we is not None and int(ws) > int(we):
+                raise ValueError(f"gold 标注集窗口非法（start > end）: {dh}")
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"gold 标注集窗口非法: {dh}: {exc}") from exc
+        seen: set[int] = set()
+        for r in by_doc.get(dh) or []:
+            try:
+                qs = int(r["q_line_start"])
+                ae = r.get("a_end_line")
+                ae_i = None if ae is None else int(ae)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"gold 标注集行列号非法: {dh}: {exc}") from exc
+            if qs < 1:
+                raise ValueError(f"gold 标注集 q_line_start < 1: {dh}")
+            if ae_i is not None and ae_i < qs:
+                raise ValueError(f"gold 标注集 a_end_line < q_line_start: {dh}:{qs}")
+            if qs in seen:
+                raise ValueError(f"gold 标注集同一文档 q_line_start 重复: {dh}:{qs}")
+            seen.add(qs)
+
+
 def score_gold(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) -> dict:
     """gold 口径：窗口内穷尽标注集，报起点 P/R/F1、边界准确率、按文档宏平均与按 doc_shape 分组。"""
+    if _is_legacy_migration(annotation):
+        raise ValueError("gold 口径需要窗口内穷尽标注集，拒绝旧标注迁移产物（legacy_migration）")
     docs = annotation.get("docs") or {}
     items = annotation.get("items") or []
     by_doc: dict[str, list[dict]] = collections.defaultdict(list)
     for rec in items:
         if rec.get("doc_hash") is not None and rec.get("q_line_start") is not None:
             by_doc[rec["doc_hash"]].append(rec)
+    _validate_gold_annotation(docs, by_doc)
 
     per_doc: dict[str, dict] = {}
     shape_acc: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     tot = collections.Counter()
     macro_p: list[float] = []
     macro_r: list[float] = []
+    macro_f1s: list[float] = []
     for dh in sorted(docs):
         meta = docs[dh]
         base = _base_score_row(dh, meta)
+        if meta.get("status") != "ok":
+            per_doc[dh] = {**base, "status": meta.get("status") or "unresolved"}
+            continue
         work = dict(meta)
         prod_text = _text_for_doc(conn, corpus_root, dh, work)
         if prod_text is None:
@@ -470,6 +560,8 @@ def score_gold(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) ->
             macro_p.append(precision)
         if recall is not None:
             macro_r.append(recall)
+        if f1 is not None:
+            macro_f1s.append(f1)
         sk = row["doc_shape"] or "unknown"
         shape_acc[sk]["docs"] += 1
         for k in ("n_gold", "n_pred", "matched", "boundary_checked", "boundary_exact"):
@@ -497,6 +589,7 @@ def score_gold(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) ->
             "docs_stale": tot["docs_stale"], **micro,
             "macro_precision": round(sum(macro_p) / len(macro_p), 4) if macro_p else None,
             "macro_recall": round(sum(macro_r) / len(macro_r), 4) if macro_r else None,
+            "macro_f1": round(sum(macro_f1s) / len(macro_f1s), 4) if macro_f1s else None,
             "boundary_checked": tot["boundary_checked"], "boundary_exact": tot["boundary_exact"],
             "boundary_accuracy": (round(tot["boundary_exact"] / tot["boundary_checked"], 4)
                                   if tot["boundary_checked"] else None),
@@ -515,13 +608,15 @@ def main(argv=None) -> int:
     ap.add_argument("--legacy", default=str(LEGACY_FILE), help="旧标注 JSON 路径")
     ap.add_argument("--out", default=None,
                     help=f"输出路径（迁移默认 {GOLD_FILE}；评分默认只打印）")
-    ap.add_argument("--set", dest="gold_set", default=str(GOLD_FILE),
-                    help="迁移产物或穷尽标注集 JSON")
+    ap.add_argument("--set", dest="gold_set", default=None,
+                    help=f"标注集 JSON（--score 必填穷尽标注集；--score-legacy 默认 {GOLD_FILE}）")
     ap.add_argument("--db", default=str(config.DB_PATH))
     ap.add_argument("--corpus-root", default=str(config.CORPUS_ROOT))
     ap.add_argument("--doc-hash", action="append", default=None, help="只处理指定 doc_hash（可重复）")
     ap.add_argument("--json", action="store_true", help="输出完整 JSON")
     args = ap.parse_args(argv)
+    if args.score and not args.gold_set:
+        ap.error("--score 必须显式指定 --set <窗口内穷尽标注集 JSON>；不能默认读取旧标注迁移产物")
     corpus_root = Path(args.corpus_root)
     conn = _ro_conn(Path(args.db))
     try:
@@ -540,11 +635,14 @@ def main(argv=None) -> int:
                   f"[ok] 迁移 {len(out['items'])} 行 / {len(out['docs'])} 篇 → {dst}\n"
                   f"     status: {dict(st)}\n     a_status: {dict(ast)}")
             return 0
-        data = json.loads(Path(args.gold_set).read_text(encoding="utf-8"))
+        data = json.loads(Path(args.gold_set or str(GOLD_FILE)).read_text(encoding="utf-8"))
         if args.score_legacy:
             res = score_legacy(data, conn, corpus_root)
         else:
             res = score_gold(data, conn, corpus_root)
+    except ValueError as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return 2
     finally:
         conn.close()
     if args.out:
@@ -558,12 +656,14 @@ def main(argv=None) -> int:
         print(f"[{res['mode']}] docs {s['docs_scored']}/{s['docs_total']} (stale {s['docs_stale']})")
         if res["mode"] == "legacy":
             print(f"  n_gold={s['n_gold']} n_pred={s['n_pred']} matched={s['matched']} "
-                  f"gold_found_rate={s['gold_found_rate']} boundary={s['boundary_exact']}/"
+                  f"gold_found_rate={s['gold_found_rate']} "
+                  f"valid_gold_found_rate={s['valid_gold_found_rate']} "
+                  f"boundary={s['boundary_exact']}/"
                   f"{s['boundary_checked']}={s['boundary_accuracy']}")
         else:
             print(f"  gold={s['n_gold']} pred={s['n_pred']} matched={s['matched']} "
                   f"P={s['precision']} R={s['recall']} macroP={s['macro_precision']} "
-                  f"macroR={s['macro_recall']} boundary={s['boundary_exact']}/"
+                  f"macroR={s['macro_recall']} macroF1={s['macro_f1']} boundary={s['boundary_exact']}/"
                   f"{s['boundary_checked']}={s['boundary_accuracy']}")
             for sk, d in s["by_doc_shape"].items():
                 print(f"  - {sk}: {d}")

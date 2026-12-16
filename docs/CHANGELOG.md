@@ -9,9 +9,10 @@
 ## 2026-12-16（切题金标 v2：旧标注重锚 + 两口径评分）
 
 - **`mianjing_kb/chunk_gold.py`（`kb chunk-gold`）**：新增切题金标工具。`--migrate` 把旧 `build/_gold_100.json` 重锚为 `extract.text_of` 输出文本的 1-based 行号金标（完整归一题干精确唯一 → 题干锚点唯一，多候选时优先用旧答案整段连续命中唯一消歧 → 人工队列；文档侧冻结 `md_sha256`/`text_sha256`/`extractor_version`，答案尾锚点要求整段连续匹配且起点距 q 行 ≤12 行、窗口 ≤400 行，页码/OCR 小差异时退回前缀+尾串兜底，防后文重复句误锚；边界统一为最后非空内容行并跳过尾部页码/`-----` 分隔线）。`--score-legacy` 只报旧金标起点找回率与边界一致率、**不报 P/R**（抽样集不可算 P/R）；`--score --set` 对窗口内穷尽标注集报起点 P/R/F1、边界准确率、按文档宏平均与 `doc_shape` 分组，文本哈希变化即判 stale。
-- **实测（第二轮）**：旧 100 行全部自动迁移 `exact_unique 77 / anchor_unique 21 / retired 2`，无 ambiguous/manual；`a_status ok 80 / no_answer 17 / too_short 1`（3 条歧义均由 `disambiguated_by=answer_contiguous` 自动消歧，9 条 `manual_*` 答案边界由前缀+尾串兜底解决）。现行切题器 legacy 基线（33 篇可评、98 条旧金标）`gold_found_rate 87/98=0.8878`、`boundary 65/72=0.9028`；边界不一致 7 条中 3 条是旧标注本身 `wrong/not_question/exclude` 错位，4 条为现行切题器边界争议。落盘 `eval/chunk_gold/legacy_baseline.json`。
+- **实测（第二轮）**：旧 100 行全部自动迁移 `exact_unique 77 / anchor_unique 21 / retired 2`，无 ambiguous/manual；`a_status ok 80 / no_answer 17 / too_short 1`（3 条歧义由答案命中消歧，9 条 `manual_*` 答案边界由前缀+尾串兜底解决）。现行切题器 legacy 基线（33 篇可评、98 条旧金标）`gold_found_rate 87/98=0.8878`、`boundary 65/72=0.9028`；边界不一致 7 条中 3 条是旧标注本身 `wrong/not_question/exclude` 错位，4 条为现行切题器边界争议。落盘 `eval/chunk_gold/legacy_baseline.json`。
+- **评审修复（第三轮）**：`score_gold` 增加文档 `status=ok`/`doc_shape`/`split`/窗口校验与 `text_sha256` 必填校验（缺失/变化记 stale），拒绝 `annotation_kind=legacy_migration` 迁移产物、重复起点、`a_end_line<q_line_start` 等畸形标注；`--score` 取消默认 `--set`，必须显式指定穷尽标注集；`_find_answer_end` 支持整段晚命中时仅接受其之前的近邻宽松副本、前缀多位置验证；`score_legacy` 新增 `valid_gold_found_rate`（仅 `correct/minor` 且非 `exclude`，74/77=0.9610）；补充 `a_match`（exact/loose）、`a_status` 的 `too_short` 口径说明、宏平均 `macro_f1`；同步 `docs/40`/`docs/33` 字段与边界口径。
 - **文档**：`docs/40` 升 v2（新增 §3.3.1 行号坐标/窗口字段/迁移状态/两口径评分），`docs/33` 登记 `chunk-gold` 命令与模块，`docs/README` 状态改 v2。
-- **测试**：新增 `tests/test_chunk_gold.py`（9 条：行边界剥空行/尾部页码分隔线、迁移状态、锚点歧义、答案重锚拒后文重复与宽松兜底、legacy 无 P/R 与 stale、gold 窗口 P/R/边界/分形态、CLI）。
+- **测试**：`tests/test_chunk_gold.py` 共 10 条，覆盖行边界剥空行/尾部页码分隔线、迁移状态、锚点歧义、答案重锚拒后文重复与宽松兜底、gold 未冻结/未解析/迁移产物拒绝、legacy 无 P/R 与 stale、gold 窗口 P/R/边界/分形态、CLI（`--score` 必须显式 `--set`）。
 
 ## 2026-12-16（复核 #7/#14：record_status 软退役 + canonical_dependents 改视图）
 
