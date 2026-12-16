@@ -1814,6 +1814,48 @@
    "reason": "P12 Tier B complete 子集退役（保留方答案完整，无答案覆盖；被 processed 保留方 e0ae908692554cb1 覆盖；doc_hash=eb25e4f9c9bf3164）",
    "decided_by": "review-p12-tierb-complete-20261216",
    "decided_at": "2026-12-16"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-docs/06-Java最新2022版面试题及解答-阿里内部资料(266页).pdf",
+   "reason": "P12 Tier B near 子集退役（近重复/保留方完整，无答案覆盖；被 processed 保留方 6b2a5c11431195d9 覆盖；doc_hash=1d02fc7ecc2cd61c）",
+   "decided_by": "review-p12-tierb-near-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Java基础/06-Java最新2022版面试题及解答-阿里内部资料(266页)__1d02fc7e.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/阿里巴巴2022年Java架构师面试题(第三方整理·原文件名2023).pdf",
+   "reason": "P12 Tier B near 子集退役（近重复/保留方完整，无答案覆盖；被 processed 保留方 6b2a5c11431195d9 覆盖；doc_hash=6e9b5468d2e1c5d5）",
+   "decided_by": "review-p12-tierb-near-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Java基础/阿里巴巴2022年Java架构师面试题(第三方整理·原文件名2023)__6e9b5468.md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/12万字 java 面经总结.pdf",
+   "reason": "P12 Tier B near 子集退役（近重复/保留方完整，无答案覆盖；被 processed 保留方 6b2a5c11431195d9 覆盖；doc_hash=b647870c29627b29）",
+   "decided_by": "review-p12-tierb-near-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/12万字 java 面经总结.md"
+  },
+  {
+   "rel": "11-面经与真题/11.1-公司面经故事/01-大厂面经汇总(22份)/阿里云面试总结及面试题详解.pdf",
+   "reason": "P12 Tier B near 子集退役（近重复/保留方完整，无答案覆盖；被 processed 保留方 beb1e85b036eb053 覆盖；doc_hash=2ab5b90a752bf00a）",
+   "decided_by": "review-p12-tierb-near-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/阿里云面试总结及面试题详解.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/京东W/京东面试技术岗W/算法岗.docx",
+   "reason": "P12 Tier B near 子集退役（近重复/保留方完整，无答案覆盖；被 processed 保留方 2f9765e678720caf 覆盖；doc_hash=907f3855921addaf）",
+   "decided_by": "review-p12-tierb-near-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/算法/算法岗__907f3855.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/京东W/京东笔试非技术岗W/A001-2015京东校园招聘试题-用户研究-卷1.docx",
+   "reason": "P12 Tier B near 子集退役（近重复/保留方完整，无答案覆盖；被 processed 保留方 0608f8d5f4e766bb 覆盖；doc_hash=423018493d5a7d7c）",
+   "decided_by": "review-p12-tierb-near-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/A001-2015京东校园招聘试题-用户研究-卷1__42301849.md"
   }
  ]
 }
