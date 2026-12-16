@@ -1856,6 +1856,55 @@
    "decided_by": "review-p12-tierb-near-20261216",
    "decided_at": "2026-12-16",
    "md_rel": "真题/综合/A001-2015京东校园招聘试题-用户研究-卷1__42301849.md"
+  },
+  {
+   "rel": "12-综合题库/原创PDF面试手册/Java面试手册/字节大佬总结的Java面试资料（来自网络，一般推荐）.pdf",
+   "reason": "P12 Tier B rest 子集退役（近重复/格式等价/纯噪声差异，无答案覆盖；被 processed 保留方 6a3471338c392f8f 覆盖；doc_hash=f2ff59e4efb341ae）",
+   "decided_by": "review-p12-tierb-rest-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/计算机网络/字节大佬总结的Java面试资料（来自网络，一般推荐）.md"
+  },
+  {
+   "rel": "11-面经与真题/11.3-专题总结包/面向字节系列/面向字节_MySQL（上）.pdf",
+   "reason": "P12 Tier B rest 子集退役（近重复/格式等价/纯噪声差异，无答案覆盖；被 processed 保留方 d41e01c4f8f425b9 覆盖；doc_hash=f2e378bfc3984602）",
+   "decided_by": "review-p12-tierb-rest-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/面向字节_MySQL（上）.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/网易/3-面经分享/网易面试非技术岗/数值策划.pdf",
+   "reason": "P12 Tier B rest 子集退役（近重复/格式等价/纯噪声差异，无答案覆盖；被 processed 保留方 5909dca33d8bcd95 覆盖；doc_hash=2ccd79d4bae45c2a）",
+   "decided_by": "review-p12-tierb-rest-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/数值策划__2ccd79d4.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-99区抢救/07-中间件与分布式/Kafka知识汇总 18道.pdf",
+   "reason": "P12 Tier B rest 子集退役（近重复/格式等价/纯噪声差异，无答案覆盖；被 processed 保留方 ad3ba858fc91df55 覆盖；doc_hash=efd78f790382bc0d）",
+   "decided_by": "review-p12-tierb-rest-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/Kafka/Kafka知识汇总 18道__efd78f79.md"
+  },
+  {
+   "rel": "31-收件箱/面经/2026-11-17-就业资料/阿里/3-面经分享/阿里面试非技术岗/运营岗问题及答案.pdf",
+   "reason": "P12 Tier B rest 子集退役（近重复/格式等价/纯噪声差异，无答案覆盖；被 processed 保留方 f724f5d1e7ff4854 覆盖；doc_hash=1754408329db7954）",
+   "decided_by": "review-p12-tierb-rest-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/非技术/运营岗问题及答案__17544083.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-docs/咕泡学院BATJ面试技术文档/【BAT必备】MySQL面试88问/MySQL面试专题（下）.pdf",
+   "reason": "P12 Tier B rest 子集退役（近重复/格式等价/纯噪声差异，无答案覆盖；被 processed 保留方 21a6a3f6574c8693 覆盖；doc_hash=9fddc75a12a64fc9）",
+   "decided_by": "review-p12-tierb-rest-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/MySQL/MySQL面试专题（下）__9fddc75a.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-docs/面试资料简历模板/2022年最新面试合集/Java虚拟机（JVM）面试题 51道.pdf",
+   "reason": "P12 Tier B rest 子集退役（近重复/格式等价/纯噪声差异，无答案覆盖；被 processed 保留方 4d445662e2cab6b1 覆盖；doc_hash=c18e3fce808b2377）",
+   "decided_by": "review-p12-tierb-rest-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/JVM/Java虚拟机（JVM）面试题 51道__c18e3fce.md"
   }
  ]
 }
