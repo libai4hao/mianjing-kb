@@ -1358,6 +1358,90 @@
    "decided_by": "review-p12-20261216",
    "decided_at": "2026-12-16",
    "md_rel": "题库/综合/游戏设计师__87cca7ff.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-面试准备学习资料/Java岗面试题库/2020年Java各知识点综合面试题/SpringCloud/SpringCloud面试专题.pdf",
+   "reason": "P12 Tier B 安全子集退役（strict；被 processed 保留方 a0991fbea0c4d0a8 覆盖；doc_hash=3d2a51078f9b652f）",
+   "decided_by": "review-p12-tierb-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/SpringCloud/SpringCloud面试专题.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/携程/2-笔试真题/携程笔试非技术岗/携程2016 产培生.pdf",
+   "reason": "P12 Tier B 安全子集退役（strict；被 processed 保留方 caa0cce3fad3a353 覆盖；doc_hash=32521688b03858e5）",
+   "decided_by": "review-p12-tierb-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/携程2016 产培生__32521688.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/阿里W/阿里笔试非技术岗/运营类真题.docx",
+   "reason": "P12 Tier B 安全子集退役（equiv_merge；被 processed 保留方 18fb2926a7169d56 覆盖；doc_hash=404d2b62441424ee）",
+   "decided_by": "review-p12-tierb-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/运营类真题__404d2b62.md"
+  },
+  {
+   "rel": "31-收件箱/面试题/2026-11-17-就业资料/网易W/网易面试非技术岗W/游戏项目管理.docx",
+   "reason": "P12 Tier B 安全子集退役（equiv_merge；被 processed 保留方 23cca4c1af9dac47 覆盖；doc_hash=9f2e3a343ae10683）",
+   "decided_by": "review-p12-tierb-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/综合/游戏项目管理__9f2e3a34.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/阿里W/阿里笔试非技术岗/阿里巴巴笔试题.docx",
+   "reason": "P12 Tier B 安全子集退役（equiv_merge；被 processed 保留方 24fbef570a05973f 覆盖；doc_hash=9ad2c8b8634ef9af）",
+   "decided_by": "review-p12-tierb-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/阿里巴巴笔试题__9ad2c8b8.md"
+  },
+  {
+   "rel": "12-综合题库/Markdown笔记/Java岗面试题库/2020年Java各知识点综合面试题/设计模式/设计模式面试题.md",
+   "reason": "P12 Tier B 安全子集退役（equiv_merge；被 processed 保留方 3afb55d83ce320e0 覆盖；doc_hash=cf44cfd6e27e11ec）",
+   "decided_by": "review-p12-tierb-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "题库/设计模式/设计模式面试题.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/迅雷W/迅雷笔试技术岗W/迅雷C++.docx",
+   "reason": "P12 Tier B 安全子集退役（equiv_merge；被 processed 保留方 1eaa7a222ce671bd 覆盖；doc_hash=07fababbe1c6aef6）",
+   "decided_by": "review-p12-tierb-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/C++/迅雷C++__07fababb.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/新浪/2-笔试真题/新浪笔试技术岗/技术岗笔试.pdf",
+   "reason": "P12 Tier B 安全子集退役（equiv_merge；被 processed 保留方 29bb40505981e4a5 覆盖；doc_hash=24edab9f1133c75e）",
+   "decided_by": "review-p12-tierb-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/综合/技术岗笔试__24edab9f.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/阿里W/阿里笔试非技术岗/阿里运营岗.docx",
+   "reason": "P12 Tier B 安全子集退役（equiv_merge；被 processed 保留方 98620bc2b37b9ea8 覆盖；doc_hash=0efb532e9653c26e）",
+   "decided_by": "review-p12-tierb-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/阿里运营岗__0efb532e.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/阿里W/阿里笔试非技术岗/2016-阿里运营笔试.docx",
+   "reason": "P12 Tier B 安全子集退役（equiv_merge；被 processed 保留方 0303f451b5f47cae 覆盖；doc_hash=d2b3fdb1ecaddd34）",
+   "decided_by": "review-p12-tierb-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/2016-阿里运营笔试__d2b3fdb1.md"
+  },
+  {
+   "rel": "31-收件箱/笔试/2026-11-17-就业资料/腾讯W/腾讯笔试非技术岗W/（非技术类）笔试题1.docx",
+   "reason": "P12 Tier B 安全子集退役（equiv_merge；被 processed 保留方 7462fb78c91adc62 覆盖；doc_hash=943b6341c88e9897）",
+   "decided_by": "review-p12-tierb-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "真题/非技术/（非技术类）笔试题1__943b6341.md"
+  },
+  {
+   "rel": "11-面经与真题/11.1-公司面经故事/01-大厂面经汇总(22份)/女生面试如何面对尴尬问题.pdf",
+   "reason": "P12 Tier B 安全子集退役（equiv_merge；被 processed 保留方 d09eb1cc041fb4d4 覆盖；doc_hash=3b3932832426c548）",
+   "decided_by": "review-p12-tierb-20261216",
+   "decided_at": "2026-12-16",
+   "md_rel": "面经/综合/女生面试如何面对尴尬问题__3b393283.md"
   }
  ]
 }
