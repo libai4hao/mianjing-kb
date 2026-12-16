@@ -6,6 +6,12 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-17（holdout 候选抽选与窗口标注工作纸：`kb chunk-holdout`）
+
+- **新增 `mianjing_kb/chunk_holdout.py`（`kb chunk-holdout`）**：只读遍历 `source_documents.status='processed'` 且有产物的文档，排除 `eval/chunk_gold/dev_seed.json`；按 `chunk_seed.guess_doc_shape` 分层固定种子抽样；固定窗口规则（短文档整篇；长文档首个预测题前 2 行起 120 行）。输出 `eval/chunk_gold/holdout_seed.json`（仅哈希/特征/窗口，`split=holdout`、`candidate_status=needs_confirmation`）和 `build/chunk_holdout_worksheet.json`（含 `text_of` 行文本的人工标注工作纸，gitignored，不含预测）。
+- **实测**：非 dev `processed` 文档 1207 篇可解析；抽中 25 篇（编号题库 6 / 标题问答 5 / 笔试卷 5 / 面经清单 5 / 教程叙述 4；置信度 high 14 / medium 11），与 dev 55 篇无重叠；工作纸 25 篇共 2482 行。未生成 gold 标注，未改切题器与数据库。
+- **测试与文档**：新增 `tests/test_chunk_holdout.py` 3 条（窗口、分层确定性、CLI dev 排除/工作纸）；`docs/33` 登记命令/模块/测试地图，`docs/40` §3.3.1 补 holdout 候选口径。
+
 ## 2026-12-17（切题逐篇重抽与发布护栏手册）
 
 - **新增 `docs/73-切题逐篇重抽与发布护栏-2026-12-17.md`**：把单篇定向重抽固化为四道 Gate——Gate 0 输入/哈希冻结与只读门禁；Gate 1 影子结果在该篇的题量/空答案/弱题/碎片/结构损失/probe 与形态专项对比；Gate 2 治理字段 `governed_snapshots` 与 `remap_state --reattach` 挂回核对（`lost_fact_hashes` 非零即停、`--allow-state-loss` 非默认）；Gate 3 主库 `extract --doc-list` → `remap_state` → `canonical` → `refresh --reembed` 顺序执行与回滚留痕；附逐篇留痕模板、禁止事项和验收清单。

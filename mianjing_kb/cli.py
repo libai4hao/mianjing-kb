@@ -58,6 +58,7 @@ COMMANDS = {
     "eval": "eval_retrieval",
     "chunk-gold": "chunk_gold",
     "chunk-seed": "chunk_seed",
+    "chunk-holdout": "chunk_holdout",
     "pilot": "pilot5000",
     "privacy": "privacy_scan",
     "answer-overlay": "answer_overlay",
