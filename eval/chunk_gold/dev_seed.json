@@ -1,0 +1,1552 @@
+{
+ "schema": 1,
+ "kind": "chunk_seed_dev_profile",
+ "created_at": "2026-12-17",
+ "summary": {
+  "docs_total": 55,
+  "docs_ok": 54,
+  "docs_unresolved": 1,
+  "by_shape_guess": {
+   "教程叙述": 5,
+   "未知": 1,
+   "标题问答": 10,
+   "笔试卷": 14,
+   "编号题库": 16,
+   "面经清单": 9
+  },
+  "by_confidence": {
+   "high": 28,
+   "low": 3,
+   "medium": 24
+  },
+  "note": "doc_shape_guess 为启发式候选，需人工确认后才能作为 gold 标注的 doc_shape"
+ },
+ "docs": {
+  "039de87cc92c0909": {
+   "doc_hash": "039de87cc92c0909",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "4909_621b_7363_378f_e290_b2ab_a0f9_92dc_fb60_8bfb_75bb_b95f_bafa_8006_1c87_d513",
+   "text_sha256": "c21d_52db_014b_19cc_7c2e_c001_898b_c270_1da7_f2d9_9060_fd15_c8ab_3335_7d25_6c75",
+   "features": {
+    "n_lines": 23177,
+    "n_nonempty": 12518,
+    "n_pred": 101,
+    "n_headings": 398,
+    "n_heading_questions": 0,
+    "n_numbered": 552,
+    "n_numbered_questions": 0,
+    "n_question_marks": 38,
+    "n_narrative_hits": 0,
+    "n_answer_marks": 0,
+    "pred_density": 0.0081,
+    "qmark_density": 0.003
+   },
+   "doc_shape_guess": "教程叙述",
+   "doc_shape_confidence": "medium"
+  },
+  "1239c157c5f26cf6": {
+   "doc_hash": "1239c157c5f26cf6",
+   "seed_sources": [
+    "chunk_regress",
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "question_bank",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "7701_0c9b_35fd_737a_6bde_f63e_e569_5c6b_ee37_f1ad_af2e_5b55_fb8c_2e24_01fa_7ca2",
+   "text_sha256": "c1d8_3dee_d62f_db5e_8ffb_a217_d5f6_b44f_59a2_77fa_d726_3521_482f_5990_9dec_342b",
+   "features": {
+    "n_lines": 11591,
+    "n_nonempty": 5554,
+    "n_pred": 215,
+    "n_headings": 33,
+    "n_heading_questions": 7,
+    "n_numbered": 144,
+    "n_numbered_questions": 6,
+    "n_question_marks": 313,
+    "n_narrative_hits": 13,
+    "n_answer_marks": 0,
+    "pred_density": 0.0387,
+    "qmark_density": 0.0564
+   },
+   "doc_shape_guess": "编号题库",
+   "doc_shape_confidence": "medium"
+  },
+  "14a9270baef81cc1": {
+   "doc_hash": "14a9270baef81cc1",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "interview",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "bc8e_93d0_4e08_d7ca_9747_31d9_3c07_d341_df1b_7c7d_9b9f_477a_0caa_abab_4af4_c67f",
+   "text_sha256": "f0a1_37b5_9a02_b823_6b6c_fe9c_4889_f2ce_ea1d_4a84_eae4_11a0_7875_19b7_5b39_8f84",
+   "features": {
+    "n_lines": 491,
+    "n_nonempty": 241,
+    "n_pred": 30,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 35,
+    "n_numbered_questions": 15,
+    "n_question_marks": 21,
+    "n_narrative_hits": 23,
+    "n_answer_marks": 15,
+    "pred_density": 0.1245,
+    "qmark_density": 0.0871
+   },
+   "doc_shape_guess": "面经清单",
+   "doc_shape_confidence": "medium"
+  },
+  "1538233dc6083e19": {
+   "doc_hash": "1538233dc6083e19",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "question_bank",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "cac2_007b_5cb9_761f_1d43_339f_6eda_e08b_a717_d53a_01d0_3d6b_c882_9fdc_1196_a7f1",
+   "text_sha256": "967b_e4f2_0642_0c69_d8f6_f099_d045_e980_350d_8381_ba8a_7ba3_d843_4fec_f380_a27a",
+   "features": {
+    "n_lines": 796,
+    "n_nonempty": 491,
+    "n_pred": 49,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 77,
+    "n_numbered_questions": 0,
+    "n_question_marks": 60,
+    "n_narrative_hits": 0,
+    "n_answer_marks": 0,
+    "pred_density": 0.0998,
+    "qmark_density": 0.1222
+   },
+   "doc_shape_guess": "编号题库",
+   "doc_shape_confidence": "medium"
+  },
+  "1627c049071a5186": {
+   "doc_hash": "1627c049071a5186",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "question_bank",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "56f9_9fbc_c5bb_4b39_7bb3_c862_692c_6278_60d8_7249_af82_2c6d_5b6e_7690_5b4e_0fa7",
+   "text_sha256": "4021_d027_3ca6_c74e_3561_341f_fced_3833_eaa1_ebe5_e36c_5bbf_0d5f_1de0_db6d_7a24",
+   "features": {
+    "n_lines": 23969,
+    "n_nonempty": 10772,
+    "n_pred": 951,
+    "n_headings": 842,
+    "n_heading_questions": 602,
+    "n_numbered": 1327,
+    "n_numbered_questions": 660,
+    "n_question_marks": 1678,
+    "n_narrative_hits": 13,
+    "n_answer_marks": 136,
+    "pred_density": 0.0883,
+    "qmark_density": 0.1558
+   },
+   "doc_shape_guess": "标题问答",
+   "doc_shape_confidence": "high"
+  },
+  "18d7763a36a7083b": {
+   "doc_hash": "18d7763a36a7083b",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "0ae1_db15_e29a_ac8d_33b7_738b_b965_aacd_d234_7995_18be_ef8e_7c39_ed2f_631a_eb16",
+   "text_sha256": "bacf_a218_beaf_de91_47d7_07b7_8984_ae16_e1b6_27b7_0cd9_c45b_66c1_711d_af33_a2be",
+   "features": {
+    "n_lines": 20,
+    "n_nonempty": 10,
+    "n_pred": 9,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 9,
+    "n_numbered_questions": 0,
+    "n_question_marks": 0,
+    "n_narrative_hits": 0,
+    "n_answer_marks": 0,
+    "pred_density": 0.9,
+    "qmark_density": 0.0
+   },
+   "doc_shape_guess": "编号题库",
+   "doc_shape_confidence": "medium"
+  },
+  "1b69b9a6a1c32253": {
+   "doc_hash": "1b69b9a6a1c32253",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "question_bank",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "8089_34b4_dc7b_b668_2d41_3c45_61c5_b999_7954_9e48_61b7_7d89_b8ab_252e_7f02_4bb9",
+   "text_sha256": "1a5b_3cc7_6838_2fa5_7299_f5b0_4931_7f1e_bae7_6078_75ac_bdf3_348b_18de_c267_3a3a",
+   "features": {
+    "n_lines": 1734,
+    "n_nonempty": 776,
+    "n_pred": 62,
+    "n_headings": 36,
+    "n_heading_questions": 26,
+    "n_numbered": 87,
+    "n_numbered_questions": 18,
+    "n_question_marks": 59,
+    "n_narrative_hits": 2,
+    "n_answer_marks": 0,
+    "pred_density": 0.0799,
+    "qmark_density": 0.076
+   },
+   "doc_shape_guess": "标题问答",
+   "doc_shape_confidence": "high"
+  },
+  "217f011526bef412": {
+   "doc_hash": "217f011526bef412",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "真题",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "6263_f385_3dff_fb29_4e6e_5a7f_c876_8661_02ce_1983_1741_2931_7459_cafb_37b9_bde9",
+   "text_sha256": "e6e1_fa96_9c54_31dd_698e_dd90_51de_d604_0958_bdbc_7ac1_1fbb_13ad_5af5_9825_9b2b",
+   "features": {
+    "n_lines": 38,
+    "n_nonempty": 18,
+    "n_pred": 14,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 14,
+    "n_numbered_questions": 0,
+    "n_question_marks": 0,
+    "n_narrative_hits": 0,
+    "n_answer_marks": 0,
+    "pred_density": 0.7778,
+    "qmark_density": 0.0
+   },
+   "doc_shape_guess": "笔试卷",
+   "doc_shape_confidence": "high"
+  },
+  "225ae19a1ac1760d": {
+   "doc_hash": "225ae19a1ac1760d",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "interview",
+   "category": "面经",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "cce6_642e_c2ef_58a5_cebb_2d84_4dc7_0501_cd8f_54fa_48f1_236f_95fc_764d_bfc4_69d7",
+   "text_sha256": "b610_4bad_37ed_3797_69d0_715e_fe33_5180_df97_de07_753e_179b_1b0d_fe7c_a594_34de",
+   "features": {
+    "n_lines": 507,
+    "n_nonempty": 242,
+    "n_pred": 27,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 0,
+    "n_numbered_questions": 0,
+    "n_question_marks": 24,
+    "n_narrative_hits": 41,
+    "n_answer_marks": 0,
+    "pred_density": 0.1116,
+    "qmark_density": 0.0992
+   },
+   "doc_shape_guess": "面经清单",
+   "doc_shape_confidence": "high"
+  },
+  "26a37758676a1a4d": {
+   "doc_hash": "26a37758676a1a4d",
+   "seed_sources": [
+    "chunk_regress",
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "question_bank",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "bc43_e29d_d327_a70e_5ecd_ed98_ad53_ac71_024e_da12_da8f_3eba_6566_0cf6_108b_6421",
+   "text_sha256": "9d13_41a3_0ec6_50fd_f6cb_bbeb_54eb_3025_1747_584d_c2ec_6046_bee3_9958_7b0c_d3f0",
+   "features": {
+    "n_lines": 4089,
+    "n_nonempty": 1400,
+    "n_pred": 211,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 209,
+    "n_numbered_questions": 206,
+    "n_question_marks": 234,
+    "n_narrative_hits": 1,
+    "n_answer_marks": 1,
+    "pred_density": 0.1507,
+    "qmark_density": 0.1671
+   },
+   "doc_shape_guess": "编号题库",
+   "doc_shape_confidence": "medium"
+  },
+  "2d0a05966f6ab922": {
+   "doc_hash": "2d0a05966f6ab922",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "2145_b1da_1dd9_2e58_638d_d763_c0ca_27ec_177b_7936_1043_bc42_84b2_1fdd_d089_d458",
+   "text_sha256": "4f9e_f98b_a32f_1f97_5832_52ee_844f_5971_0539_3920_8893_a332_6840_cf95_e729_405a",
+   "features": {
+    "n_lines": 7824,
+    "n_nonempty": 3918,
+    "n_pred": 521,
+    "n_headings": 17,
+    "n_heading_questions": 0,
+    "n_numbered": 224,
+    "n_numbered_questions": 42,
+    "n_question_marks": 723,
+    "n_narrative_hits": 9,
+    "n_answer_marks": 1,
+    "pred_density": 0.133,
+    "qmark_density": 0.1845
+   },
+   "doc_shape_guess": "编号题库",
+   "doc_shape_confidence": "medium"
+  },
+  "3172966472fd3409": {
+   "doc_hash": "3172966472fd3409",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "exam",
+   "category": "真题",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "ec61_ddd6_2fda_cb53_b680_e849_4c42_6e5a_4973_dcdb_e267_654f_7134_b8a5_cbe9_2e88",
+   "text_sha256": "4c8d_a386_403d_5d1e_c9d1_16d1_666e_cad0_5070_2ce5_fe0c_664d_b3c9_30f2_b55b_d4eb",
+   "features": {
+    "n_lines": 207,
+    "n_nonempty": 118,
+    "n_pred": 3,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 4,
+    "n_numbered_questions": 0,
+    "n_question_marks": 9,
+    "n_narrative_hits": 0,
+    "n_answer_marks": 0,
+    "pred_density": 0.0254,
+    "qmark_density": 0.0763
+   },
+   "doc_shape_guess": "笔试卷",
+   "doc_shape_confidence": "high"
+  },
+  "34cf2454aebfe34d": {
+   "doc_hash": "34cf2454aebfe34d",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "7c28_8a0a_47a6_ac8d_cd65_e539_54f2_ae88_5c2f_536d_ee57_fd71_afd5_d38e_0990_f81b",
+   "text_sha256": "d39b_a8d5_0f57_a31d_099b_381e_c4d2_50c0_6d4b_9d8e_e999_8f75_1f0f_cfff_45b9_fd9b",
+   "features": {
+    "n_lines": 89766,
+    "n_nonempty": 42236,
+    "n_pred": 2210,
+    "n_headings": 569,
+    "n_heading_questions": 26,
+    "n_numbered": 2786,
+    "n_numbered_questions": 47,
+    "n_question_marks": 2245,
+    "n_narrative_hits": 431,
+    "n_answer_marks": 143,
+    "pred_density": 0.0523,
+    "qmark_density": 0.0532
+   },
+   "doc_shape_guess": "编号题库",
+   "doc_shape_confidence": "medium"
+  },
+  "354bd372a9700f1e": {
+   "doc_hash": "354bd372a9700f1e",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "exam",
+   "category": "真题",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "7bdd_d5d4_df6b_423b_6057_3660_d99a_dcad_d011_647a_28bf_0e46_b1cd_711f_4b6e_9d73",
+   "text_sha256": "5061_98b0_ecdc_4856_8ba4_e8be_3528_1c9b_b74a_667d_47d7_0327_e9b0_7f46_34e7_ac7d",
+   "features": {
+    "n_lines": 82,
+    "n_nonempty": 41,
+    "n_pred": 26,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 25,
+    "n_numbered_questions": 5,
+    "n_question_marks": 18,
+    "n_narrative_hits": 0,
+    "n_answer_marks": 0,
+    "pred_density": 0.6341,
+    "qmark_density": 0.439
+   },
+   "doc_shape_guess": "笔试卷",
+   "doc_shape_confidence": "high"
+  },
+  "370e2b93fa7d7d8f": {
+   "doc_hash": "370e2b93fa7d7d8f",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "exam",
+   "category": "真题",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "7462_53d5_d52d_f5d0_008f_eb93_e30f_e1aa_390b_4c9f_85a7_ee4e_bddd_815f_c507_d01a",
+   "text_sha256": "b29e_0fb6_186e_20d7_b4ae_8331_c031_4a23_eb3d_c526_db18_ac9c_5eae_4117_2330_c0a0",
+   "features": {
+    "n_lines": 376,
+    "n_nonempty": 188,
+    "n_pred": 52,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 66,
+    "n_numbered_questions": 6,
+    "n_question_marks": 18,
+    "n_narrative_hits": 1,
+    "n_answer_marks": 0,
+    "pred_density": 0.2766,
+    "qmark_density": 0.0957
+   },
+   "doc_shape_guess": "笔试卷",
+   "doc_shape_confidence": "high"
+  },
+  "3d404452757ca27d": {
+   "doc_hash": "3d404452757ca27d",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "interview",
+   "category": "面经",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "451f_eb6d_e413_a953_f273_8ec9_c225_4491_13db_c70c_8076_7420_0f4b_b339_9ce3_7cd2",
+   "text_sha256": "c44a_a375_c4d4_0b08_132c_b396_555b_c8aa_67a9_285b_9802_6307_8054_cb13_06e5_4d69",
+   "features": {
+    "n_lines": 455,
+    "n_nonempty": 155,
+    "n_pred": 4,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 5,
+    "n_numbered_questions": 0,
+    "n_question_marks": 24,
+    "n_narrative_hits": 13,
+    "n_answer_marks": 0,
+    "pred_density": 0.0258,
+    "qmark_density": 0.1548
+   },
+   "doc_shape_guess": "面经清单",
+   "doc_shape_confidence": "high"
+  },
+  "3da09be76d8cb124": {
+   "doc_hash": "3da09be76d8cb124",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "dab6_0e13_bcab_5e81_bd25_66a4_29e0_0a2e_0ede_d01c_f9c0_f985_e603_c21a_daf4_6a3c",
+   "text_sha256": "0f8b_3b77_d8ae_2424_a8bb_9bd4_bf53_addc_8890_3562_88d7_6c63_e9bf_ae98_fac1_6f78",
+   "features": {
+    "n_lines": 5845,
+    "n_nonempty": 3211,
+    "n_pred": 171,
+    "n_headings": 10,
+    "n_heading_questions": 0,
+    "n_numbered": 94,
+    "n_numbered_questions": 2,
+    "n_question_marks": 274,
+    "n_narrative_hits": 3,
+    "n_answer_marks": 0,
+    "pred_density": 0.0533,
+    "qmark_density": 0.0853
+   },
+   "doc_shape_guess": "编号题库",
+   "doc_shape_confidence": "medium"
+  },
+  "404d2b62441424ee": {
+   "doc_hash": "404d2b62441424ee",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "exam",
+   "category": "真题",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "1860_d27f_c0a4_fc56_7b90_5319_69c6_45dc_98c6_7b48_7200_4b88_ea14_d2bd_8a0f_646d",
+   "text_sha256": "ddcc_62eb_a1a9_e1ae_821a_e729_e58f_282f_408f_e8df_b33f_2ead_e72a_7b25_f364_54ff",
+   "features": {
+    "n_lines": 160,
+    "n_nonempty": 80,
+    "n_pred": 15,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 15,
+    "n_numbered_questions": 12,
+    "n_question_marks": 20,
+    "n_narrative_hits": 6,
+    "n_answer_marks": 0,
+    "pred_density": 0.1875,
+    "qmark_density": 0.25
+   },
+   "doc_shape_guess": "笔试卷",
+   "doc_shape_confidence": "high"
+  },
+  "48cb8c4d2251e3e6": {
+   "doc_hash": "48cb8c4d2251e3e6",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "interview",
+   "category": "面经",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "696d_0da7_ab59_fcdc_64f6_ac1c_5846_3fc7_af8f_77b9_57a8_59d6_26bf_6184_dd2a_5cf8",
+   "text_sha256": "988b_0b7c_30a5_aa27_b1fb_d81a_1c30_dcbb_2331_22b0_c0d3_f964_41c2_742b_595f_1aca",
+   "features": {
+    "n_lines": 290,
+    "n_nonempty": 145,
+    "n_pred": 17,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 24,
+    "n_numbered_questions": 15,
+    "n_question_marks": 15,
+    "n_narrative_hits": 32,
+    "n_answer_marks": 21,
+    "pred_density": 0.1172,
+    "qmark_density": 0.1034
+   },
+   "doc_shape_guess": "面经清单",
+   "doc_shape_confidence": "high"
+  },
+  "496d8f48fc88c61a": {
+   "doc_hash": "496d8f48fc88c61a",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "4fc5_ff84_1d7b_a3b1_6e2b_bf44_1f6d_77c8_5c53_8387_f99c_43fd_ee61_fd41_4dcf_d468",
+   "text_sha256": "da3b_1db1_6270_5ff9_0796_c7c2_39fa_6b73_13a8_1459_fe54_ffa4_1f1a_8a26_65c6_426f",
+   "features": {
+    "n_lines": 37361,
+    "n_nonempty": 18137,
+    "n_pred": 905,
+    "n_headings": 147,
+    "n_heading_questions": 26,
+    "n_numbered": 882,
+    "n_numbered_questions": 18,
+    "n_question_marks": 994,
+    "n_narrative_hits": 300,
+    "n_answer_marks": 0,
+    "pred_density": 0.0499,
+    "qmark_density": 0.0548
+   },
+   "doc_shape_guess": "标题问答",
+   "doc_shape_confidence": "high"
+  },
+  "5a628981c9ea8054": {
+   "doc_hash": "5a628981c9ea8054",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "exam",
+   "category": "真题",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "6ecf_4566_b967_319c_0cd6_5f81_d1e9_a084_b16b_9421_5dc8_e123_0bed_07c2_1e0f_e52f",
+   "text_sha256": "7daa_2e6b_fa82_b126_6ed3_5d04_d98c_4135_6dc1_d3e8_a153_270b_e430_d06f_4c14_d5a7",
+   "features": {
+    "n_lines": 152,
+    "n_nonempty": 76,
+    "n_pred": 2,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 5,
+    "n_numbered_questions": 0,
+    "n_question_marks": 4,
+    "n_narrative_hits": 0,
+    "n_answer_marks": 0,
+    "pred_density": 0.0263,
+    "qmark_density": 0.0526
+   },
+   "doc_shape_guess": "笔试卷",
+   "doc_shape_confidence": "high"
+  },
+  "5f3ac1c3d1c0dcdf": {
+   "doc_hash": "5f3ac1c3d1c0dcdf",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "interview",
+   "category": "专题笔记",
+   "split": "dev",
+   "status": "unresolved",
+   "doc_shape_guess": "未知",
+   "doc_shape_confidence": "low"
+  },
+  "634b0acf83059821": {
+   "doc_hash": "634b0acf83059821",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "f7b1_43f3_af30_7b26_db9a_ab00_bee7_f3be_9c0d_32ab_bfe6_b45b_07a0_5911_a9cf_7533",
+   "text_sha256": "f989_6ebd_a900_d7a2_bc0d_e65f_efc6_d111_4a46_a238_864b_9095_33e7_95f5_5a1d_82e6",
+   "features": {
+    "n_lines": 26258,
+    "n_nonempty": 14679,
+    "n_pred": 103,
+    "n_headings": 800,
+    "n_heading_questions": 1,
+    "n_numbered": 383,
+    "n_numbered_questions": 1,
+    "n_question_marks": 107,
+    "n_narrative_hits": 4,
+    "n_answer_marks": 0,
+    "pred_density": 0.007,
+    "qmark_density": 0.0073
+   },
+   "doc_shape_guess": "教程叙述",
+   "doc_shape_confidence": "medium"
+  },
+  "670d0d3d7e3d4168": {
+   "doc_hash": "670d0d3d7e3d4168",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "exam",
+   "category": "真题",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "c811_b9e6_54d2_611e_9e39_a4b3_14c5_97e1_1ab0_61fb_38e2_db9b_4395_eddc_40b5_9374",
+   "text_sha256": "1f35_ea6a_801b_3511_c0e8_be4b_dc70_f327_ecf3_c89c_42ce_0662_b52c_96c4_31d3_c0c1",
+   "features": {
+    "n_lines": 699,
+    "n_nonempty": 344,
+    "n_pred": 44,
+    "n_headings": 1,
+    "n_heading_questions": 0,
+    "n_numbered": 42,
+    "n_numbered_questions": 5,
+    "n_question_marks": 32,
+    "n_narrative_hits": 2,
+    "n_answer_marks": 0,
+    "pred_density": 0.1279,
+    "qmark_density": 0.093
+   },
+   "doc_shape_guess": "笔试卷",
+   "doc_shape_confidence": "high"
+  },
+  "69c2f4f12dc99293": {
+   "doc_hash": "69c2f4f12dc99293",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "真题",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "3693_0218_0f3a_6d6b_16cf_a1b7_49fb_846c_f618_6b85_7ad1_7e9d_4df2_85d1_1c04_0b23",
+   "text_sha256": "f406_1f03_8360_af11_8bde_4606_443e_97a7_af65_b7df_1aff_61c3_e494_d88c_ba6a_005e",
+   "features": {
+    "n_lines": 45,
+    "n_nonempty": 21,
+    "n_pred": 14,
+    "n_headings": 2,
+    "n_heading_questions": 0,
+    "n_numbered": 12,
+    "n_numbered_questions": 0,
+    "n_question_marks": 0,
+    "n_narrative_hits": 0,
+    "n_answer_marks": 0,
+    "pred_density": 0.6667,
+    "qmark_density": 0.0
+   },
+   "doc_shape_guess": "笔试卷",
+   "doc_shape_confidence": "high"
+  },
+  "715b6ce70403d4c3": {
+   "doc_hash": "715b6ce70403d4c3",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "77d4_1d8c_7141_2bfd_44b7_9a15_675e_897d_8480_dc37_8f38_e086_6ad5_71a5_7d64_27ad",
+   "text_sha256": "b217_116e_d1c3_3fe3_e07e_3216_6862_4917_e7fc_5ca1_8cd7_4bb1_cf59_64ae_f574_dbc5",
+   "features": {
+    "n_lines": 17003,
+    "n_nonempty": 8082,
+    "n_pred": 441,
+    "n_headings": 50,
+    "n_heading_questions": 2,
+    "n_numbered": 333,
+    "n_numbered_questions": 6,
+    "n_question_marks": 524,
+    "n_narrative_hits": 74,
+    "n_answer_marks": 20,
+    "pred_density": 0.0546,
+    "qmark_density": 0.0648
+   },
+   "doc_shape_guess": "编号题库",
+   "doc_shape_confidence": "medium"
+  },
+  "726994adef9870bb": {
+   "doc_hash": "726994adef9870bb",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "question_bank",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "e158_60b8_0d20_ef9c_6781_4446_51bc_7344_aa28_fb92_6878_66ca_fa1e_ae6b_8760_7f46",
+   "text_sha256": "48d4_bcb8_2df0_3eb8_5329_c0d8_8a8b_916e_8c16_3d44_69b6_3443_3ed4_df4c_d994_9382",
+   "features": {
+    "n_lines": 10438,
+    "n_nonempty": 4776,
+    "n_pred": 419,
+    "n_headings": 276,
+    "n_heading_questions": 186,
+    "n_numbered": 526,
+    "n_numbered_questions": 172,
+    "n_question_marks": 556,
+    "n_narrative_hits": 2,
+    "n_answer_marks": 0,
+    "pred_density": 0.0877,
+    "qmark_density": 0.1164
+   },
+   "doc_shape_guess": "标题问答",
+   "doc_shape_confidence": "high"
+  },
+  "74976f50a5f7b858": {
+   "doc_hash": "74976f50a5f7b858",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "01d4_4d24_b9f4_f85d_d417_3949_9c0a_9b81_ce04_e6a8_778b_baaf_0385_d5d6_88e3_58f8",
+   "text_sha256": "7b85_763c_3fa3_b9c7_2f61_345e_5774_7008_766f_1b46_82d8_2928_33bb_f0b8_0d8c_eb87",
+   "features": {
+    "n_lines": 105772,
+    "n_nonempty": 64998,
+    "n_pred": 1095,
+    "n_headings": 584,
+    "n_heading_questions": 124,
+    "n_numbered": 3569,
+    "n_numbered_questions": 78,
+    "n_question_marks": 2141,
+    "n_narrative_hits": 19,
+    "n_answer_marks": 52,
+    "pred_density": 0.0168,
+    "qmark_density": 0.0329
+   },
+   "doc_shape_guess": "教程叙述",
+   "doc_shape_confidence": "medium"
+  },
+  "77f3fc3c243b0c71": {
+   "doc_hash": "77f3fc3c243b0c71",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "真题",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "65de_fb64_f386_02d9_df2c_4a70_1ebd_4866_5c87_1e59_a3a2_3fa2_eacd_564c_07c1_22bd",
+   "text_sha256": "fad4_7117_b5c2_5e65_c9a4_3402_c204_a975_eb65_0594_aedf_3710_606d_c43d_0a09_c77c",
+   "features": {
+    "n_lines": 600,
+    "n_nonempty": 300,
+    "n_pred": 27,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 159,
+    "n_numbered_questions": 1,
+    "n_question_marks": 2,
+    "n_narrative_hits": 0,
+    "n_answer_marks": 0,
+    "pred_density": 0.09,
+    "qmark_density": 0.0067
+   },
+   "doc_shape_guess": "笔试卷",
+   "doc_shape_confidence": "high"
+  },
+  "8062bbf415f2f1ab": {
+   "doc_hash": "8062bbf415f2f1ab",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "question_bank",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "5049_dd2c_643f_e205_1de9_4923_68b0_5e83_c64f_ff4a_c114_ce4a_9ac9_9ed3_c703_ff64",
+   "text_sha256": "afda_a228_2270_3d7f_0467_5b9d_038a_8451_d0ec_b7c4_4bcf_7441_8b85_3771_c45e_ee1d",
+   "features": {
+    "n_lines": 2235,
+    "n_nonempty": 1083,
+    "n_pred": 87,
+    "n_headings": 86,
+    "n_heading_questions": 33,
+    "n_numbered": 26,
+    "n_numbered_questions": 0,
+    "n_question_marks": 49,
+    "n_narrative_hits": 1,
+    "n_answer_marks": 5,
+    "pred_density": 0.0803,
+    "qmark_density": 0.0452
+   },
+   "doc_shape_guess": "标题问答",
+   "doc_shape_confidence": "high"
+  },
+  "86b3c1f5ed09baa5": {
+   "doc_hash": "86b3c1f5ed09baa5",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "question_bank",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "490e_96e5_04ea_a428_bf49_f84d_e03e_a2d3_d669_1c74_0f9a_a941_6b7d_9435_8253_75d8",
+   "text_sha256": "959c_81e4_92c7_77c1_b6b0_0b8b_02f4_c761_d248_cfa5_c348_1854_545a_6c0b_b40f_ac8c",
+   "features": {
+    "n_lines": 6738,
+    "n_nonempty": 3370,
+    "n_pred": 232,
+    "n_headings": 334,
+    "n_heading_questions": 46,
+    "n_numbered": 446,
+    "n_numbered_questions": 163,
+    "n_question_marks": 464,
+    "n_narrative_hits": 57,
+    "n_answer_marks": 1,
+    "pred_density": 0.0688,
+    "qmark_density": 0.1377
+   },
+   "doc_shape_guess": "编号题库",
+   "doc_shape_confidence": "medium"
+  },
+  "87e8e690abd166d4": {
+   "doc_hash": "87e8e690abd166d4",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "483c_7a39_f2d6_6596_bfbb_df91_b36f_7a0e_fdac_6879_e9e1_8f7e_9140_fe12_ae63_9229",
+   "text_sha256": "1300_5707_cbf3_2f79_0b64_89be_541e_b5d8_8be7_2444_cfec_2115_ac73_264e_bcd5_a9a0",
+   "features": {
+    "n_lines": 6847,
+    "n_nonempty": 3721,
+    "n_pred": 151,
+    "n_headings": 16,
+    "n_heading_questions": 2,
+    "n_numbered": 511,
+    "n_numbered_questions": 5,
+    "n_question_marks": 200,
+    "n_narrative_hits": 1,
+    "n_answer_marks": 0,
+    "pred_density": 0.0406,
+    "qmark_density": 0.0537
+   },
+   "doc_shape_guess": "编号题库",
+   "doc_shape_confidence": "medium"
+  },
+  "a15eb076fba1e2b0": {
+   "doc_hash": "a15eb076fba1e2b0",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "interview",
+   "category": "面经",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "20e0_2475_5df0_8042_dfdc_b28c_1d0e_7ddd_c284_0f0a_c744_6ca3_aa07_d325_bdc4_a917",
+   "text_sha256": "7958_540d_7a66_d110_214e_c9d4_6493_e45c_0d89_d429_a2f7_44b3_2acb_7c8c_db63_87ac",
+   "features": {
+    "n_lines": 65,
+    "n_nonempty": 52,
+    "n_pred": 23,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 34,
+    "n_numbered_questions": 1,
+    "n_question_marks": 1,
+    "n_narrative_hits": 10,
+    "n_answer_marks": 0,
+    "pred_density": 0.4423,
+    "qmark_density": 0.0192
+   },
+   "doc_shape_guess": "面经清单",
+   "doc_shape_confidence": "high"
+  },
+  "b647870c29627b29": {
+   "doc_hash": "b647870c29627b29",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "interview",
+   "category": "专题笔记",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "d655_a377_2806_355c_b55b_d828_8590_65aa_0853_9b1e_5f13_3d9e_fb66_d145_5770_d427",
+   "text_sha256": "3c58_a170_11ce_38fd_4fa1_7287_fde7_7a75_0965_46d2_b327_22f6_cdcd_c708_3526_78dd",
+   "features": {
+    "n_lines": 14025,
+    "n_nonempty": 6831,
+    "n_pred": 562,
+    "n_headings": 385,
+    "n_heading_questions": 253,
+    "n_numbered": 411,
+    "n_numbered_questions": 24,
+    "n_question_marks": 512,
+    "n_narrative_hits": 66,
+    "n_answer_marks": 12,
+    "pred_density": 0.0823,
+    "qmark_density": 0.075
+   },
+   "doc_shape_guess": "标题问答",
+   "doc_shape_confidence": "medium"
+  },
+  "ba0bcd6afd3c0b77": {
+   "doc_hash": "ba0bcd6afd3c0b77",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "c123_d962_627f_93e5_7352_cb0c_e2ab_cf8f_dc1d_b639_7d66_2185_0b2e_2256_cd96_1751",
+   "text_sha256": "ed40_eb8e_5d47_13c5_dbdd_e7cc_892a_dd93_a317_9efe_eedf_69b9_bb29_88f1_fc13_71b0",
+   "features": {
+    "n_lines": 7230,
+    "n_nonempty": 3266,
+    "n_pred": 63,
+    "n_headings": 261,
+    "n_heading_questions": 0,
+    "n_numbered": 448,
+    "n_numbered_questions": 0,
+    "n_question_marks": 14,
+    "n_narrative_hits": 0,
+    "n_answer_marks": 0,
+    "pred_density": 0.0193,
+    "qmark_density": 0.0043
+   },
+   "doc_shape_guess": "教程叙述",
+   "doc_shape_confidence": "medium"
+  },
+  "c30ac07a5aab8179": {
+   "doc_hash": "c30ac07a5aab8179",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "question_bank",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "c9c8_1d19_77ab_a036_17fa_2834_4b38_35d9_be02_8ea7_c2de_1c91_d0fa_9652_bec1_c5f7",
+   "text_sha256": "31e0_d776_5311_e07f_0502_1c36_1abc_cf01_767d_d5b2_74da_04ab_f23e_98ec_c3bf_dfdd",
+   "features": {
+    "n_lines": 358,
+    "n_nonempty": 193,
+    "n_pred": 26,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 2,
+    "n_numbered_questions": 0,
+    "n_question_marks": 25,
+    "n_narrative_hits": 0,
+    "n_answer_marks": 0,
+    "pred_density": 0.1347,
+    "qmark_density": 0.1295
+   },
+   "doc_shape_guess": "编号题库",
+   "doc_shape_confidence": "medium"
+  },
+  "c4984e336f48fc86": {
+   "doc_hash": "c4984e336f48fc86",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "interview",
+   "category": "面经",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "f42f_de9e_eb8f_f21b_88ea_445b_d872_64cb_675d_cc81_5d49_b841_8b7a_01f5_fc93_7510",
+   "text_sha256": "1283_5c35_392f_34e6_93fc_eeca_2ad3_b7b6_a8ca_e62c_7e85_981f_d9e9_4eb1_2018_78c7",
+   "features": {
+    "n_lines": 1189,
+    "n_nonempty": 583,
+    "n_pred": 397,
+    "n_headings": 59,
+    "n_heading_questions": 9,
+    "n_numbered": 402,
+    "n_numbered_questions": 243,
+    "n_question_marks": 278,
+    "n_narrative_hits": 12,
+    "n_answer_marks": 0,
+    "pred_density": 0.681,
+    "qmark_density": 0.4768
+   },
+   "doc_shape_guess": "面经清单",
+   "doc_shape_confidence": "high"
+  },
+  "cf59eb41e453f8ed": {
+   "doc_hash": "cf59eb41e453f8ed",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "exam",
+   "category": "真题",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "59e8_9a02_679f_b04b_173e_bf14_8b51_40f3_aa73_618a_e71a_2330_6140_3e3c_88c0_cbe1",
+   "text_sha256": "f323_1492_b81b_37ff_ddc9_ca90_5445_6b8d_5f18_5f29_6ac7_a46e_c0b7_991c_46b6_4325",
+   "features": {
+    "n_lines": 380,
+    "n_nonempty": 190,
+    "n_pred": 14,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 18,
+    "n_numbered_questions": 0,
+    "n_question_marks": 10,
+    "n_narrative_hits": 0,
+    "n_answer_marks": 0,
+    "pred_density": 0.0737,
+    "qmark_density": 0.0526
+   },
+   "doc_shape_guess": "笔试卷",
+   "doc_shape_confidence": "high"
+  },
+  "d4729188a310f72b": {
+   "doc_hash": "d4729188a310f72b",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "question_bank",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "3e45_6559_9e9f_4cd9_cd3d_89f6_646e_6b35_21cb_3306_2278_6dfd_fcdd_7dae_3e1b_3373",
+   "text_sha256": "4738_1498_433b_fc9f_d51c_9484_6dd2_6bec_c8a9_28e1_643d_9d79_f82e_a1c7_524f_520d",
+   "features": {
+    "n_lines": 1100,
+    "n_nonempty": 648,
+    "n_pred": 25,
+    "n_headings": 13,
+    "n_heading_questions": 5,
+    "n_numbered": 60,
+    "n_numbered_questions": 0,
+    "n_question_marks": 14,
+    "n_narrative_hits": 0,
+    "n_answer_marks": 0,
+    "pred_density": 0.0386,
+    "qmark_density": 0.0216
+   },
+   "doc_shape_guess": "编号题库",
+   "doc_shape_confidence": "medium"
+  },
+  "d657be098119d20d": {
+   "doc_hash": "d657be098119d20d",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "question_bank",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "613f_f9d4_bb61_598f_895e_31b6_097e_f555_285f_f7d5_f2ca_f3ba_aece_1d98_0398_f108",
+   "text_sha256": "1a81_dafa_46da_7a95_4c59_0afa_82d5_3d3e_1ab4_c44a_75c4_354a_5d1a_4e89_8d17_7634",
+   "features": {
+    "n_lines": 1220,
+    "n_nonempty": 838,
+    "n_pred": 44,
+    "n_headings": 1,
+    "n_heading_questions": 0,
+    "n_numbered": 45,
+    "n_numbered_questions": 0,
+    "n_question_marks": 59,
+    "n_narrative_hits": 1,
+    "n_answer_marks": 0,
+    "pred_density": 0.0525,
+    "qmark_density": 0.0704
+   },
+   "doc_shape_guess": "编号题库",
+   "doc_shape_confidence": "medium"
+  },
+  "d72e8c6288060f51": {
+   "doc_hash": "d72e8c6288060f51",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "exam",
+   "category": "真题",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "b115_7ff4_6ed1_99e6_907b_243c_c529_5573_00e8_d122_e22a_a1aa_c0fb_7fa0_c57b_fe47",
+   "text_sha256": "a3e2_a3cd_e9b1_f3b7_eeaf_5ed6_fdba_48fe_8d83_7fc3_3392_11e7_15a0_3929_65e1_346c",
+   "features": {
+    "n_lines": 492,
+    "n_nonempty": 233,
+    "n_pred": 36,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 68,
+    "n_numbered_questions": 31,
+    "n_question_marks": 40,
+    "n_narrative_hits": 2,
+    "n_answer_marks": 0,
+    "pred_density": 0.1545,
+    "qmark_density": 0.1717
+   },
+   "doc_shape_guess": "笔试卷",
+   "doc_shape_confidence": "high"
+  },
+  "d78ad551ecb437a0": {
+   "doc_hash": "d78ad551ecb437a0",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "面经",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "2d16_95ae_ecf6_3e4c_4b57_5d19_bad8_867c_ed23_a5d2_0dd1_3940_6316_37a5_2b51_ccab",
+   "text_sha256": "c4df_e200_89fe_b849_d5a9_a20f_da9e_eea9_ca68_2839_6ea9_c88f_dee8_59f7_c4fd_3f66",
+   "features": {
+    "n_lines": 30,
+    "n_nonempty": 14,
+    "n_pred": 9,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 9,
+    "n_numbered_questions": 0,
+    "n_question_marks": 0,
+    "n_narrative_hits": 0,
+    "n_answer_marks": 0,
+    "pred_density": 0.6429,
+    "qmark_density": 0.0
+   },
+   "doc_shape_guess": "面经清单",
+   "doc_shape_confidence": "high"
+  },
+  "d85bda695f8470f7": {
+   "doc_hash": "d85bda695f8470f7",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "c8b5_335f_19fa_233e_f2d4_03f6_4ee1_01fa_f10a_395e_5cf3_5110_86f1_bad2_c200_932b",
+   "text_sha256": "2a02_a883_e231_15a5_3b81_9568_478a_b7c4_bfca_d04c_8ff1_b74f_57ad_f7b4_c1f8_d4d0",
+   "features": {
+    "n_lines": 16534,
+    "n_nonempty": 8385,
+    "n_pred": 819,
+    "n_headings": 592,
+    "n_heading_questions": 456,
+    "n_numbered": 913,
+    "n_numbered_questions": 733,
+    "n_question_marks": 1507,
+    "n_narrative_hits": 12,
+    "n_answer_marks": 3,
+    "pred_density": 0.0977,
+    "qmark_density": 0.1797
+   },
+   "doc_shape_guess": "编号题库",
+   "doc_shape_confidence": "medium"
+  },
+  "dcfb86798191a20c": {
+   "doc_hash": "dcfb86798191a20c",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "exam",
+   "category": "真题",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "7b38_10c4_9ebb_a161_2e1f_7b2f_a901_2b86_e18a_15a0_1a43_f726_d8f6_46ec_e159_d62f",
+   "text_sha256": "cd17_43c0_7f51_dd63_d103_f3d6_656f_1ce0_8cf8_7197_cc8e_4591_139f_7144_ad42_2fe8",
+   "features": {
+    "n_lines": 259,
+    "n_nonempty": 193,
+    "n_pred": 21,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 19,
+    "n_numbered_questions": 5,
+    "n_question_marks": 11,
+    "n_narrative_hits": 10,
+    "n_answer_marks": 0,
+    "pred_density": 0.1088,
+    "qmark_density": 0.057
+   },
+   "doc_shape_guess": "笔试卷",
+   "doc_shape_confidence": "high"
+  },
+  "e5ea99293db0c9ee": {
+   "doc_hash": "e5ea99293db0c9ee",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "interview",
+   "category": "专题笔记",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "ce05_0808_0f70_e8e2_2535_ad70_381e_63c1_fa6f_b8d9_6183_72b4_6c1d_8be8_aa35_c199",
+   "text_sha256": "1131_9569_b248_bc5c_3230_0b50_0968_2fd4_edc3_b084_1624_fe54_23bf_f8a6_8977_d606",
+   "features": {
+    "n_lines": 102,
+    "n_nonempty": 52,
+    "n_pred": 32,
+    "n_headings": 32,
+    "n_heading_questions": 1,
+    "n_numbered": 6,
+    "n_numbered_questions": 0,
+    "n_question_marks": 2,
+    "n_narrative_hits": 8,
+    "n_answer_marks": 0,
+    "pred_density": 0.6154,
+    "qmark_density": 0.0385
+   },
+   "doc_shape_guess": "面经清单",
+   "doc_shape_confidence": "low"
+  },
+  "ea88f8e59c86222e": {
+   "doc_hash": "ea88f8e59c86222e",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "真题",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "8ec9_17b1_2cec_99e1_927f_c1cc_5ce1_80c9_a360_c7d0_efa2_9d78_7255_27bd_151f_383c",
+   "text_sha256": "b0a1_3940_76a8_05cf_7449_0e9a_887e_d0b4_5bc0_daa1_b012_d42e_92da_4c76_7748_a3d8",
+   "features": {
+    "n_lines": 32,
+    "n_nonempty": 16,
+    "n_pred": 14,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 14,
+    "n_numbered_questions": 0,
+    "n_question_marks": 0,
+    "n_narrative_hits": 0,
+    "n_answer_marks": 0,
+    "pred_density": 0.875,
+    "qmark_density": 0.0
+   },
+   "doc_shape_guess": "笔试卷",
+   "doc_shape_confidence": "high"
+  },
+  "eb26b6c7a608c191": {
+   "doc_hash": "eb26b6c7a608c191",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "真题",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "faae_b301_54d1_ccfb_066a_453b_779f_252d_2851_2210_fc5b_6ab4_d8bc_11f5_d4de_dd76",
+   "text_sha256": "e62d_8bf3_18d2_3aec_7de0_51d0_93d6_64a4_59f6_93b5_3660_655e_d421_eee9_35aa_4867",
+   "features": {
+    "n_lines": 28,
+    "n_nonempty": 14,
+    "n_pred": 14,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 14,
+    "n_numbered_questions": 0,
+    "n_question_marks": 0,
+    "n_narrative_hits": 0,
+    "n_answer_marks": 0,
+    "pred_density": 1.0,
+    "qmark_density": 0.0
+   },
+   "doc_shape_guess": "笔试卷",
+   "doc_shape_confidence": "high"
+  },
+  "ef64d57a0500695b": {
+   "doc_hash": "ef64d57a0500695b",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "question_bank",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "90f7_24af_b4fd_7d75_9b6a_ed14_2faa_ca08_8005_2fc3_5efd_d100_6350_589d_36a3_3f78",
+   "text_sha256": "3351_a268_7df3_77e2_2ac8_196c_30f2_a4d3_d602_194c_39da_0193_0a66_91ba_8e51_b655",
+   "features": {
+    "n_lines": 7659,
+    "n_nonempty": 3859,
+    "n_pred": 293,
+    "n_headings": 245,
+    "n_heading_questions": 169,
+    "n_numbered": 508,
+    "n_numbered_questions": 88,
+    "n_question_marks": 490,
+    "n_narrative_hits": 12,
+    "n_answer_marks": 76,
+    "pred_density": 0.0759,
+    "qmark_density": 0.127
+   },
+   "doc_shape_guess": "标题问答",
+   "doc_shape_confidence": "high"
+  },
+  "f2adca2464ed94ff": {
+   "doc_hash": "f2adca2464ed94ff",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "interview",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "c663_5955_847f_5ea2_da02_495f_1490_aa3c_9479_78e2_5aed_7513_75e3_ca0c_5fe9_1fa5",
+   "text_sha256": "4b61_7f48_8b34_8d75_484e_7c52_c920_c7e0_428e_88b7_85c8_18db_fe65_86e5_9dba_6ae9",
+   "features": {
+    "n_lines": 292,
+    "n_nonempty": 147,
+    "n_pred": 9,
+    "n_headings": 7,
+    "n_heading_questions": 0,
+    "n_numbered": 18,
+    "n_numbered_questions": 2,
+    "n_question_marks": 8,
+    "n_narrative_hits": 4,
+    "n_answer_marks": 0,
+    "pred_density": 0.0612,
+    "qmark_density": 0.0544
+   },
+   "doc_shape_guess": "面经清单",
+   "doc_shape_confidence": "low"
+  },
+  "f6c309307dbdd1d0": {
+   "doc_hash": "f6c309307dbdd1d0",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "question_bank",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "1298_3ffd_30cc_d49e_2d93_99c1_b9d4_ca4e_1d9c_2a8c_d101_fe52_7781_07bf_a274_6a6e",
+   "text_sha256": "94cb_5703_1e20_5a32_2c0d_adc2_bb42_be69_996b_43ad_0fa7_c0b2_56c7_df91_d246_5fd0",
+   "features": {
+    "n_lines": 11855,
+    "n_nonempty": 5378,
+    "n_pred": 640,
+    "n_headings": 526,
+    "n_heading_questions": 373,
+    "n_numbered": 279,
+    "n_numbered_questions": 6,
+    "n_question_marks": 590,
+    "n_narrative_hits": 5,
+    "n_answer_marks": 5,
+    "pred_density": 0.119,
+    "qmark_density": 0.1097
+   },
+   "doc_shape_guess": "标题问答",
+   "doc_shape_confidence": "high"
+  },
+  "f890e2713f39895a": {
+   "doc_hash": "f890e2713f39895a",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "7298_c5db_1e53_f87d_9d09_0509_48f1_420f_a5f0_f4cb_aad7_639c_4d02_702a_e045_a9c6",
+   "text_sha256": "b62e_dbd8_c142_b8c0_5d61_6f57_8859_df8f_c041_47ec_7ea6_87ba_e0ea_67b0_7332_a2a4",
+   "features": {
+    "n_lines": 19519,
+    "n_nonempty": 12487,
+    "n_pred": 168,
+    "n_headings": 347,
+    "n_heading_questions": 9,
+    "n_numbered": 288,
+    "n_numbered_questions": 10,
+    "n_question_marks": 418,
+    "n_narrative_hits": 11,
+    "n_answer_marks": 13,
+    "pred_density": 0.0135,
+    "qmark_density": 0.0335
+   },
+   "doc_shape_guess": "教程叙述",
+   "doc_shape_confidence": "medium"
+  },
+  "f8fb45cd09754547": {
+   "doc_hash": "f8fb45cd09754547",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "question_bank",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "d158_caf2_9a96_d8d4_8ff3_06a9_9f96_dca7_6177_a975_35e1_5876_656e_186a_50ae_d218",
+   "text_sha256": "c66c_591a_81e0_b27f_6b89_fd8f_8d71_4069_5c9b_9e67_71e0_493e_f27b_4377_89bd_6e02",
+   "features": {
+    "n_lines": 142,
+    "n_nonempty": 71,
+    "n_pred": 38,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 41,
+    "n_numbered_questions": 19,
+    "n_question_marks": 30,
+    "n_narrative_hits": 5,
+    "n_answer_marks": 0,
+    "pred_density": 0.5352,
+    "qmark_density": 0.4225
+   },
+   "doc_shape_guess": "编号题库",
+   "doc_shape_confidence": "medium"
+  },
+  "fb30f80cb3bc6465": {
+   "doc_hash": "fb30f80cb3bc6465",
+   "seed_sources": [
+    "legacy_gold"
+   ],
+   "legacy_source_kind": "interview",
+   "category": "专题笔记",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "e0f8_bd5c_11e9_34ec_2261_09fd_1053_f7c1_f690_c5a2_ddd4_b26c_3845_08df_512d_5e34",
+   "text_sha256": "1728_7fd0_3a13_c0d9_0601_72f2_9dc1_4ef9_1223_3494_d524_85c5_ef3f_87b0_b506_53fb",
+   "features": {
+    "n_lines": 558,
+    "n_nonempty": 202,
+    "n_pred": 17,
+    "n_headings": 20,
+    "n_heading_questions": 11,
+    "n_numbered": 31,
+    "n_numbered_questions": 0,
+    "n_question_marks": 11,
+    "n_narrative_hits": 0,
+    "n_answer_marks": 0,
+    "pred_density": 0.0842,
+    "qmark_density": 0.0545
+   },
+   "doc_shape_guess": "标题问答",
+   "doc_shape_confidence": "medium"
+  },
+  "fdb97d5363ea5965": {
+   "doc_hash": "fdb97d5363ea5965",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "d6d0_210e_f3e2_30bb_adbe_53bd_c87a_0a15_01ed_9654_0860_9719_43a8_2254_6296_bb72",
+   "text_sha256": "ef0d_3431_20e5_c2b7_33a5_733f_da02_c396_b6d5_2251_3484_0ff5_7474_10f8_a312_093f",
+   "features": {
+    "n_lines": 2536,
+    "n_nonempty": 1788,
+    "n_pred": 98,
+    "n_headings": 0,
+    "n_heading_questions": 0,
+    "n_numbered": 58,
+    "n_numbered_questions": 5,
+    "n_question_marks": 126,
+    "n_narrative_hits": 1,
+    "n_answer_marks": 0,
+    "pred_density": 0.0548,
+    "qmark_density": 0.0705
+   },
+   "doc_shape_guess": "编号题库",
+   "doc_shape_confidence": "medium"
+  },
+  "ffb5d631ecbee8b6": {
+   "doc_hash": "ffb5d631ecbee8b6",
+   "seed_sources": [
+    "chunk_regress"
+   ],
+   "legacy_source_kind": "",
+   "category": "题库",
+   "split": "dev",
+   "status": "ok",
+   "md_sha256": "d212_b932_be34_87d0_4c93_8263_fc6c_321d_6aac_2316_29b4_eedb_a735_8791_40b0_32c9",
+   "text_sha256": "d2c8_47e7_0c5f_4ea7_a7df_76ed_fc77_a04f_36ca_0e70_ca0b_2da1_f65e_e8ae_335f_6bbb",
+   "features": {
+    "n_lines": 54506,
+    "n_nonempty": 25788,
+    "n_pred": 1323,
+    "n_headings": 1259,
+    "n_heading_questions": 256,
+    "n_numbered": 1388,
+    "n_numbered_questions": 65,
+    "n_question_marks": 1151,
+    "n_narrative_hits": 329,
+    "n_answer_marks": 12,
+    "pred_density": 0.0513,
+    "qmark_density": 0.0446
+   },
+   "doc_shape_guess": "标题问答",
+   "doc_shape_confidence": "high"
+  }
+ }
+}

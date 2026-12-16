@@ -1,10 +1,17 @@
 # 工程变更日志（CHANGELOG）
 
-> 状态：现行 · 最后更新：2026-12-16 · 适用版本：v2-R3
+> 状态：现行 · 最后更新：2026-12-17 · 适用版本：v2-R3
 >
 > 只记**工程变更**（代码、门禁、依赖、文档结构），不记数据快照——题数、库大小会随重建漂移，
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
+
+## 2026-12-17（切题评测 dev 种子画像：`kb chunk-seed`）
+
+- **新增 `mianjing_kb/chunk_seed.py`（`kb chunk-seed`）**：把 `eval/chunk_regress/docs.txt` 的 23 篇与旧 `build/_gold_100.json` 的 34 篇（去重后 55 篇）冻成 dev 种子画像。每篇读语料 md → `extract.text_of` 文本，输出 `md_sha256`/`text_sha256`、结构特征（非空行、标题数/标题问句数、非标题编号行/编号问句数、问号数、叙述标记数、答案标记数、`chunk_v2` 预测题数）和启发式形态候选 `doc_shape_guess`/`doc_shape_confidence`；不写库、不含原文或路径，md 不可达记 `unresolved`。
+- **实测**：55 篇（可解析 54 / unresolved 1，`5f3ac1c3d1c0dcdf`）；形态候选 `编号题库 16 / 笔试卷 14 / 标题问答 10 / 面经清单 9 / 教程叙述 5 / 未知 1`，置信度 `high 28 / medium 24 / low 3`。落盘 `eval/chunk_gold/dev_seed.json`。`doc_shape_guess` 仅作人工确认候选，不直接当 gold 标签。
+- **测试与文档**：新增 `tests/test_chunk_seed.py` 3 条（规则、哈希与 unresolved、CLI 输出）；`docs/33` 登记命令/模块/测试地图，`docs/40` §3.3.1 增补 dev 种子画像口径。
+- **注意**：本批只做画像，未生成 holdout、未写穷尽标注集，也未改切题器。
 
 ## 2026-12-16（切题金标 v2：旧标注重锚 + 两口径评分）
 

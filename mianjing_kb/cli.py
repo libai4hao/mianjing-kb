@@ -57,6 +57,7 @@ COMMANDS = {
     "demo": "demo",
     "eval": "eval_retrieval",
     "chunk-gold": "chunk_gold",
+    "chunk-seed": "chunk_seed",
     "pilot": "pilot5000",
     "privacy": "privacy_scan",
     "answer-overlay": "answer_overlay",
