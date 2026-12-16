@@ -223,6 +223,10 @@ def apply(conn, p: dict, out_dir: Path, write_missing: bool = True) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     tables = {r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
+    dep_row = conn.execute(
+        "SELECT type FROM sqlite_master WHERE name='canonical_dependents'").fetchone()
+    dep_is_view = bool(dep_row and dep_row[0] == "view")
+    has_record = "record_status" in {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
     target_keys = [s["old_q_key"] for s in p["split"] if not s["conflict"]]
     target_keys.extend(r["q_key"] for r in p["retire"])
     affected = _canonical_ids_for_keys(conn, tables, target_keys)
@@ -254,7 +258,7 @@ def apply(conn, p: dict, out_dir: Path, write_missing: bool = True) -> dict:
             (ident["q_text"], s["new_a"], ident["q_norm"], ident["q_norm_hash"],
              ident["simhash"], s["new_q_key"], s["qid"]),
         )
-        if "canonical_dependents" in tables:
+        if "canonical_dependents" in tables and not dep_is_view:
             conn.execute(
                 "update canonical_dependents set q_key=? where q_key=?",
                 (s["new_q_key"], s["old_q_key"]),
@@ -310,14 +314,18 @@ def apply(conn, p: dict, out_dir: Path, write_missing: bool = True) -> dict:
             row = conn.execute("SELECT q_norm_hash FROM questions WHERE qid=?",
                                (r["qid"],)).fetchone()
             retire_hash = (row[0] or "") if row else ""
-        if "canonical_dependents" in tables:
+        if "canonical_dependents" in tables and not dep_is_view:
             conn.execute("delete from canonical_dependents where q_key=?", (r["q_key"],))
         if "question_variants" in tables:
             conn.execute("delete from question_variants where q_key=?", (r["q_key"],))
         if "merge_candidates" in tables:
             candidates_removed += conn.execute(
                 "delete from merge_candidates where q_key=?", (r["q_key"],)).rowcount
-        conn.execute("delete from questions where qid=?", (r["qid"],))
+        if has_record:
+            conn.execute("update questions set record_status='retired' where qid=?",
+                         (r["qid"],))
+        else:
+            conn.execute("delete from questions where qid=?", (r["qid"],))
         if has_facts and retire_hash and not conn.execute(
                 "SELECT 1 FROM questions WHERE q_norm_hash=? LIMIT 1",
                 (retire_hash,)).fetchone():

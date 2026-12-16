@@ -339,15 +339,19 @@ def test_023_question_freq_n_docs_equals_distinct_docs(tmp_path):
 
 
 def test_022_cd_qkey_index_exists(tmp_path):
-    """M10：`canonical_dependents` 必须能按 `q_key` 走索引（rag_contexts 的反查路径）。"""
+    """M10 + 2026-12-16 #14：canonical_dependents 改为 question_variants 视图，
+    按 q_key 反查仍走 question_variants.idx_var_qkey 索引。"""
     conn = db.connect(tmp_path / "kb.sqlite")
+    kind = conn.execute(
+        "SELECT type FROM sqlite_master WHERE name='canonical_dependents'").fetchone()[0]
+    assert kind == "view"
     indexes = {r["name"] for r in conn.execute(
-        "PRAGMA index_list(canonical_dependents)").fetchall()}
-    assert "idx_cd_qkey" in indexes
+        "PRAGMA index_list(question_variants)").fetchall()}
+    assert "idx_var_qkey" in indexes
     plan = conn.execute(
         "EXPLAIN QUERY PLAN SELECT q_key, canonical_id FROM canonical_dependents "
         "WHERE q_key IN ('a','b')").fetchall()
-    assert any("idx_cd_qkey" in str(tuple(r)) for r in plan)
+    assert any("idx_var_qkey" in str(tuple(r)) for r in plan)
     conn.close()
 
 

@@ -215,15 +215,11 @@ def test_retire_recomputes_topic_after_member_removed(tmp_path):
     conn.execute(
         "INSERT INTO canonical_questions (canonical_id, title_norm, topic, center_vec, "
         "witness, created_at, updated_at) VALUES ('c1', '持久化', '并发', NULL, 2, 'now', 'now')")
-    conn.executemany(
-        "INSERT INTO canonical_dependents (canonical_id, q_key, doc_hash, collection) "
-        "VALUES (?,?,?,?)",
-        [("c1", "gone:h", "gone", "c1"), ("c1", "keep:h", "keep", "c2")])
-    conn.execute(  # _recompute_topic 以 question_variants 为成员口径，两边都要有变体
+    conn.execute(  # 034 起 canonical_dependents 是 question_variants 的视图，变体即成员口径
         "INSERT INTO question_variants (variant_id, canonical_id, doc_hash, question_no, "
-        "answering_text, collection, created_at) VALUES "
-        "('v-gone', 'c1', 'gone', '1', '答', 'c1', 'now'), "
-        "('v-keep', 'c1', 'keep', '1', '答', 'c2', 'now')")
+        "answering_text, collection, created_at, q_key) VALUES "
+        "('v-gone', 'c1', 'gone', '1', '答', 'c1', 'now', 'gone:h'), "
+        "('v-keep', 'c1', 'keep', '1', '答', 'c2', 'now', 'keep:h')")
     conn.execute(
         "INSERT INTO questions (qid, doc_hash, seq, q_text, a_text, qtype, conf, q_norm, "
         "q_norm_hash, simhash, span_start, span_end, extracted_at) VALUES "

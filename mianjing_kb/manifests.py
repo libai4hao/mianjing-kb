@@ -290,7 +290,10 @@ def rollback(conn, batch_id: str, apply: bool = False,
     for qkey in qkeys:
         cur = conn.execute("DELETE FROM question_variants WHERE q_key=?", (qkey,))
         n_var += cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
-        conn.execute("DELETE FROM canonical_dependents WHERE q_key=?", (qkey,))
+        is_view = conn.execute(
+            "SELECT type FROM sqlite_master WHERE name='canonical_dependents'").fetchone()
+        if not (is_view and is_view[0] == "view"):
+            conn.execute("DELETE FROM canonical_dependents WHERE q_key=?", (qkey,))
     for cid in created:
         left = conn.execute("SELECT COUNT(*) FROM question_variants WHERE canonical_id=?",
                             (cid,)).fetchone()[0]

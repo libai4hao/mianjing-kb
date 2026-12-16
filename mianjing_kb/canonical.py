@@ -93,8 +93,7 @@ def normalize_variant_ids(conn) -> int:
             # 新 ID 已被同一 q_key 的正常行占用：删除旧别名，避免主键冲突。
             conn.execute("DELETE FROM question_variants WHERE variant_id=?", (old,))
             if (hit["canonical_id"], hit["q_key"]) != (cid, qkey):
-                conn.execute("DELETE FROM canonical_dependents WHERE canonical_id=? AND q_key=?",
-                             (cid, qkey))
+                _delete_dependent(conn, cid, qkey)
         else:
             conn.execute("UPDATE question_variants SET variant_id=? WHERE variant_id=?",
                          (new, old))
@@ -107,12 +106,14 @@ def prune_orphan_variants(conn) -> int:
     rows = conn.execute(
         "SELECT variant_id, canonical_id, q_key FROM question_variants "
         "WHERE COALESCE(q_key,'')='' OR q_key NOT IN (SELECT q_key FROM questions)").fetchall()
+    active = _active_qkeys(conn)
+    if active is not None:
+        rows = [r for r in rows if not r["q_key"] or r["q_key"] not in active]
     touched = set()
     for r in rows:
         conn.execute("DELETE FROM question_variants WHERE variant_id=?", (r["variant_id"],))
         if r["q_key"]:
-            conn.execute("DELETE FROM canonical_dependents WHERE canonical_id=? AND q_key=?",
-                         (r["canonical_id"], r["q_key"]))
+            _delete_dependent(conn, r["canonical_id"], r["q_key"])
         touched.add(r["canonical_id"])
     for cid in touched:
         has = conn.execute("SELECT 1 FROM question_variants WHERE canonical_id=? LIMIT 1",
@@ -120,7 +121,7 @@ def prune_orphan_variants(conn) -> int:
         if has:
             _recompute_witness(conn, cid)
         else:
-            conn.execute("DELETE FROM canonical_dependents WHERE canonical_id=?", (cid,))
+            _delete_dependent(conn, cid=cid)
             conn.execute("DELETE FROM canonical_questions WHERE canonical_id=?", (cid,))
     return len(rows)
 
@@ -157,6 +158,50 @@ def doc_meta(conn) -> dict[str, tuple[str, str]]:
 
 def _qkey(q: dict) -> str:
     return q.get("q_key") or f"{q['doc_hash']}:{q['q_norm_hash']}"
+
+
+def _is_view(conn, name: str) -> bool:
+    row = conn.execute("SELECT type FROM sqlite_master WHERE name=?", (name,)).fetchone()
+    return bool(row and row[0] == "view")
+
+
+def _active_qkeys(conn) -> set[str] | None:
+    """record_status 迁移后的有效题 q_key 集合；旧库无该列返回 None（不过滤）。"""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
+    if "record_status" not in cols:
+        return None
+    cond = "COALESCE(record_status,'active')='active'"
+    if "answer_state" in cols:
+        cond += " AND COALESCE(answer_state,'') NOT IN ('rejected','toc_noise')"
+    return {r[0] for r in conn.execute(f"SELECT q_key FROM questions WHERE {cond}")}
+
+
+def _active_questions(conn) -> list[dict]:
+    qs = load_questions(conn)
+    keys = _active_qkeys(conn)
+    if keys is None:
+        return qs
+    return [q for q in qs if _qkey(q) in keys]
+
+
+def _insert_dependent(conn, cid: str, qkey: str, doc_hash: str, collection: str) -> None:
+    if _is_view(conn, "canonical_dependents"):
+        return
+    conn.execute(
+        "INSERT OR IGNORE INTO canonical_dependents(canonical_id,q_key,doc_hash,collection) "
+        "VALUES(?,?,?,?)", (cid, qkey, doc_hash, collection))
+
+
+def _delete_dependent(conn, cid: str | None = None, qkey: str | None = None) -> None:
+    if _is_view(conn, "canonical_dependents"):
+        return
+    if cid is not None and qkey is not None:
+        conn.execute("DELETE FROM canonical_dependents WHERE canonical_id=? AND q_key=?",
+                     (cid, qkey))
+    elif cid is not None:
+        conn.execute("DELETE FROM canonical_dependents WHERE canonical_id=?", (cid,))
+    elif qkey is not None:
+        conn.execute("DELETE FROM canonical_dependents WHERE q_key=?", (qkey,))
 
 
 def _topic_vote(values: list[str]) -> str | None:
@@ -238,7 +283,8 @@ def write_all(conn, rows_c: list[tuple], rows_v: list[tuple],
     """
     conn.execute("DELETE FROM question_variants")
     conn.execute("DELETE FROM canonical_questions")
-    conn.execute("DELETE FROM canonical_dependents")
+    if not _is_view(conn, "canonical_dependents"):
+        conn.execute("DELETE FROM canonical_dependents")
     conn.executemany(
         "INSERT INTO canonical_questions "
         "(canonical_id, title_norm, topic, center_vec, witness, created_at, updated_at) "
@@ -248,10 +294,12 @@ def write_all(conn, rows_c: list[tuple], rows_v: list[tuple],
         "(variant_id, canonical_id, doc_hash, question_no, answering_text, collection, "
         " created_at, q_key) VALUES (?,?,?,?,?,?,?,?)", rows_v)
     # T29：dependent 是全量 rebuild 与增量 attach 共用的见证来源；witness 重算只扫本簇。
-    conn.execute(
-        "INSERT OR IGNORE INTO canonical_dependents(canonical_id,q_key,doc_hash,collection) "
-        "SELECT canonical_id, q_key, doc_hash, COALESCE(collection,'') "
-        "FROM question_variants WHERE COALESCE(q_key,'')!=''")
+    # 034 起 canonical_dependents 已是 question_variants 的视图，无需回填。
+    if not _is_view(conn, "canonical_dependents"):
+        conn.execute(
+            "INSERT OR IGNORE INTO canonical_dependents(canonical_id,q_key,doc_hash,collection) "
+            "SELECT canonical_id, q_key, doc_hash, COALESCE(collection,'') "
+            "FROM question_variants WHERE COALESCE(q_key,'')!=''")
     # 旧簇被合并/拆分时，把候选指向的旧 ID 回写到新簇；目标消失的候选保留原状，由列表暴露。
     new_ids = {r[0] for r in rows_c}
     now = datetime.now().strftime(NOW_FMT)
@@ -423,8 +471,7 @@ def _write_variant(conn, q: dict, cid: str, qkey: str, now: str,
     old_cid, old_qkey = row["canonical_id"], row["q_key"] or ""
     if old_qkey and (old_qkey != qkey or old_cid != cid):
         # q_key 变了或变体改挂别的簇：旧 dependent 必须先撤，否则见证数会双算。
-        conn.execute("DELETE FROM canonical_dependents WHERE canonical_id=? AND q_key=?",
-                     (old_cid, old_qkey))
+        _delete_dependent(conn, old_cid, old_qkey)
     if old_cid != cid or old_qkey != qkey:
         conn.execute(
             "UPDATE question_variants SET canonical_id=?, answering_text=?, collection=?, "
@@ -472,7 +519,7 @@ def attach_incremental(conn, attach_jac: float = ATTACH_JAC,
     candidate_prior: dict[str, dict | None] = {}
     touched: set[str] = set()
 
-    for q in load_questions(conn):
+    for q in _active_questions(conn):
         qkey = _qkey(q)
         if qkey in attached_keys:
             continue
@@ -524,10 +571,8 @@ def attach_incremental(conn, attach_jac: float = ATTACH_JAC,
         # 本题已成为某簇代表成员：把它的全文 hash 记入撞车守卫索引（#4 批内后续题可见）
         if norm and q.get("q_norm_hash"):
             fullhash.setdefault(norm[:TITLE_MAX], set()).add(q["q_norm_hash"])
-        conn.execute(
-            "INSERT OR IGNORE INTO canonical_dependents(canonical_id,q_key,doc_hash,collection) "
-            "VALUES(?,?,?,?)",
-            (cid, qkey, q["doc_hash"], _collection(meta.get(q["doc_hash"], ("", ""))[1])))
+        _insert_dependent(conn, cid, qkey, q["doc_hash"],
+                          _collection(meta.get(q["doc_hash"], ("", ""))[1]))
         if kind == "new":
             if cid in created_set and cid not in seeded:
                 seeded.add(cid)          # 新簇的第一条：计入 created，而不是 attached
@@ -612,7 +657,7 @@ def apply_candidates(conn, meta: dict[str, tuple[str, str]] | None = None) -> di
     normalize_variant_ids(conn)
     prune_orphan_variants(conn)
     meta = meta or doc_meta(conn)
-    by_key = {_qkey(q): q for q in load_questions(conn)}
+    by_key = {_qkey(q): q for q in _active_questions(conn)}
     rows = conn.execute(
         "SELECT q_key, canonical_id FROM merge_candidates WHERE status='approved' "
         "ORDER BY similarity DESC, q_key").fetchall()
@@ -626,10 +671,8 @@ def apply_candidates(conn, meta: dict[str, tuple[str, str]] | None = None) -> di
             skipped.append({"q_key": qkey, "why": "question 或 canonical 已不存在"})
             continue
         kind, old_cid = _write_variant(conn, q, cid, qkey, now, meta)
-        conn.execute(
-            "INSERT OR IGNORE INTO canonical_dependents(canonical_id,q_key,doc_hash,collection) "
-            "VALUES(?,?,?,?)",
-            (cid, qkey, q["doc_hash"], _collection(meta.get(q["doc_hash"], ("", ""))[1])))
+        _insert_dependent(conn, cid, qkey, q["doc_hash"],
+                          _collection(meta.get(q["doc_hash"], ("", ""))[1]))
         conn.execute("UPDATE merge_candidates SET status='merged', updated_at=? WHERE q_key=?",
                      (now, qkey))
         applied.append({"q_key": qkey, "canonical_id": cid, "variant": kind})
@@ -727,7 +770,7 @@ def _run(args) -> int:
         return 0
 
     started = time.perf_counter()
-    qs = load_questions(conn)
+    qs = _active_questions(conn)
     clusters = build_clusters(qs, args.dist, args.jac)
     sticky = {r[0]: r[1] for r in conn.execute(
         "SELECT q_key, canonical_id FROM question_variants WHERE COALESCE(q_key,'')!=''")}

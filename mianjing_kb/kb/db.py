@@ -462,19 +462,23 @@ def _ensure_stable_question_keys(conn: sqlite3.Connection) -> None:
         " AND CAST(q.seq AS TEXT)=question_variants.question_no LIMIT 1"
         ") WHERE COALESCE(q_key,'')=''")
 
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS canonical_dependents (
-          canonical_id TEXT NOT NULL,
-          q_key        TEXT NOT NULL,
-          doc_hash     TEXT NOT NULL,
-          collection   TEXT,
-          PRIMARY KEY (canonical_id, q_key)
+    dep_row = conn.execute(
+        "SELECT type FROM sqlite_master WHERE name='canonical_dependents'").fetchone()
+    dep_is_view = bool(dep_row and dep_row[0] == "view")
+    if not dep_is_view:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS canonical_dependents (
+              canonical_id TEXT NOT NULL,
+              q_key        TEXT NOT NULL,
+              doc_hash     TEXT NOT NULL,
+              collection   TEXT,
+              PRIMARY KEY (canonical_id, q_key)
+            )
+            """
         )
-        """
-    )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_cd_canon ON canonical_dependents(canonical_id)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_cd_doc ON canonical_dependents(doc_hash)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cd_canon ON canonical_dependents(canonical_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cd_doc ON canonical_dependents(doc_hash)")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS merge_candidates (
@@ -489,17 +493,20 @@ def _ensure_stable_question_keys(conn: sqlite3.Connection) -> None:
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_mc_canon ON merge_candidates(canonical_id)")
     # 全量 canonical 已存在时，把现有 variant 回填成 dependent（witness 的增量来源）。
-    conn.execute(
-        "INSERT OR IGNORE INTO canonical_dependents(canonical_id,q_key,doc_hash,collection) "
-        "SELECT v.canonical_id, v.q_key, v.doc_hash, COALESCE(v.collection,'') "
-        "FROM question_variants v WHERE COALESCE(v.q_key,'')!=''")
+    # 034 起 canonical_dependents 可能是视图（由 question_variants 派生），跳过物理回填。
+    if not dep_is_view:
+        conn.execute(
+            "INSERT OR IGNORE INTO canonical_dependents(canonical_id,q_key,doc_hash,collection) "
+            "SELECT v.canonical_id, v.q_key, v.doc_hash, COALESCE(v.collection,'') "
+            "FROM question_variants v WHERE COALESCE(v.q_key,'')!=''")
     # 去重会删掉重复题行；它们的 variant 已成为孤儿，必须一起收口，
     # 否则 variant 仍指向不存在的 q_key，manifest 回滚/witness 会算错。
     conn.execute(
         "DELETE FROM question_variants WHERE COALESCE(q_key,'')='' "
         "OR q_key NOT IN (SELECT q_key FROM questions)")
-    conn.execute(
-        "DELETE FROM canonical_dependents WHERE q_key NOT IN (SELECT q_key FROM questions)")
+    if not dep_is_view:
+        conn.execute(
+            "DELETE FROM canonical_dependents WHERE q_key NOT IN (SELECT q_key FROM questions)")
     conn.execute(
         "DELETE FROM canonical_questions WHERE canonical_id NOT IN "
         "(SELECT DISTINCT canonical_id FROM question_variants)")
@@ -886,6 +893,64 @@ def _ensure_audit_chain(conn: sqlite3.Connection) -> None:
                 conn.execute(f"ALTER TABLE question_noise ADD COLUMN {col} TEXT")
 
 
+def _ensure_record_status_and_dependents_view(conn: sqlite3.Connection) -> None:
+    """034：题记录状态软退役 + canonical_dependents 改视图 + question_freq 排噪。
+
+    - `questions.record_status`：`active`（有效题）/ `excluded`（非题：rejected/toc_noise）/
+      `retired`（软退役：源文档已 superseded/absent/rejected/quarantined）。
+      执行顺序先按 answer_state 标 excluded，再把已退役源文档下的题标 retired（后者优先）。
+      保留 `answer_state` 历史值兼容旧工具，但 canonical/question_freq 以 record_status 为准。
+    - `canonical_dependents` 的列全部包含在 `question_variants` 里，改为视图，消除双写；
+      旧表数据由 question_variants 直接派生。
+    - `question_freq` 视图只统计 record_status='active' 的题，目录噪声/驳回不再算高频题。
+    """
+    if not _column_exists(conn, "questions", "record_status"):
+        conn.execute("ALTER TABLE questions ADD COLUMN record_status TEXT NOT NULL DEFAULT 'active'")
+    conn.execute(
+        "UPDATE questions SET record_status='excluded' "
+        "WHERE COALESCE(record_status,'active')='active' "
+        "AND COALESCE(answer_state,'') IN ('rejected','toc_noise')")
+    conn.execute(
+        "UPDATE questions SET record_status='retired' "
+        "WHERE COALESCE(record_status,'active')<>'retired' "
+        "AND doc_hash IN (SELECT doc_hash FROM source_documents "
+        " WHERE status IN ('superseded','absent','rejected','quarantined'))")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_q_record_status ON questions(record_status)")
+
+    row = conn.execute(
+        "SELECT type FROM sqlite_master WHERE name='canonical_dependents'").fetchone()
+    if row and row[0] == "table":
+        conn.execute("DROP TABLE canonical_dependents")
+    conn.execute("DROP VIEW IF EXISTS canonical_dependents")
+    conn.execute(
+        """
+        CREATE VIEW canonical_dependents AS
+        SELECT canonical_id, q_key, doc_hash, COALESCE(collection,'') AS collection
+        FROM question_variants
+        WHERE COALESCE(q_key,'')!=''
+        """
+    )
+    conn.execute("DROP VIEW IF EXISTS question_freq")
+    conn.execute(
+        """
+        CREATE VIEW question_freq AS
+        SELECT q.q_norm_hash,
+               MIN(q.q_norm) AS sample_q,
+               COUNT(DISTINCT q.doc_hash) AS n_docs,
+               COUNT(DISTINCT q.doc_hash) AS n_distinct_docs,
+               COUNT(DISTINCT COALESCE(NULLIF(TRIM(sd.collection), ''),
+                                       'doc:' || q.doc_hash)) AS n_distinct_collections
+        FROM questions q
+        LEFT JOIN source_documents sd ON sd.doc_hash = q.doc_hash
+        WHERE COALESCE(q.record_status,'active')='active'
+        GROUP BY q.q_norm_hash
+        HAVING COUNT(DISTINCT COALESCE(NULLIF(TRIM(sd.collection), ''),
+                                       'doc:' || q.doc_hash)) >= 2
+        ORDER BY n_distinct_collections DESC
+        """
+    )
+
+
 MIGRATIONS = [
     ("001_init", _init_schema),
     ("002_parent_dir", _ensure_parent_dir),
@@ -920,6 +985,7 @@ MIGRATIONS = [
     ("031_question_source_batch", _ensure_question_source_batch),
     ("032_answer_overlay", _ensure_answer_overlay),
     ("033_audit_chain", _ensure_audit_chain),
+    ("034_record_status_and_dependents_view", _ensure_record_status_and_dependents_view),
 ]
 
 
@@ -1091,7 +1157,7 @@ REQUIRED = {
     "questions": ("qid", "doc_hash", "topic", "difficulty", "tags",
                   "position", "quality", "canonical_q", "q_key",
                   "answer_state", "answer_source", "answer_model", "answered_at",
-                  "source_batch"),
+                  "source_batch", "record_status"),
     "labels_staging": ("q_norm_hash", "prompt_tokens", "completion_tokens",
                        "review_state", "review_model", "review_note",
                        "position", "quality", "canonical_q", "tag_norm_hits"),
@@ -1113,7 +1179,7 @@ def _validate_schema(conn: sqlite3.Connection) -> None:
     """迁移收尾自检：预期表/列缺一就抛错，不让半完成迁移进入正常使用。"""
     for table, cols in REQUIRED.items():
         exists = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+            "SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name=?", (table,)
         ).fetchone()
         if not exists:
             raise RuntimeError(f"迁移后缺表：{table}")

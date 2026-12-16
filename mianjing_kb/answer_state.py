@@ -104,13 +104,24 @@ def backfill(conn, apply_result: dict, dry: bool = False) -> dict:
     """
     if dry:
         return {"written": 0, "dry": True}
+    has_record = "record_status" in {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
     n = 0
     for qid, st in apply_result["state"].items():
-        n += conn.execute(
-            "update questions set answer_state=? where qid=? and coalesce(answer_state,'')<>? "
-            "and coalesce(answer_state,'')<>?",
-            (st, qid, st, REJECTED),
-        ).rowcount
+        if has_record:
+            n += conn.execute(
+                "update questions set answer_state=?, "
+                "record_status=CASE WHEN ?='toc_noise' THEN 'excluded' "
+                "ELSE COALESCE(record_status,'active') END "
+                "where qid=? and coalesce(answer_state,'')<>? "
+                "and coalesce(answer_state,'')<>?",
+                (st, st, qid, st, REJECTED),
+            ).rowcount
+        else:
+            n += conn.execute(
+                "update questions set answer_state=? where qid=? and coalesce(answer_state,'')<>? "
+                "and coalesce(answer_state,'')<>?",
+                (st, qid, st, REJECTED),
+            ).rowcount
     return {"written": n, "dry": False}
 
 

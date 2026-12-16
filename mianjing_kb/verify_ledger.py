@@ -1194,11 +1194,11 @@ _ANSWER_BLANK = ANSWER_BLANK_SQL
 
 def g10_answer_availability(out_conn) -> dict:
     """空答案率门禁：全局与各 qtype 分层都不得超阈值（样本 <50 的 qtype 只受全局约束）。"""
-    # 2026-12-16：人工判定 rejected / 目录噪声 toc_noise 本身就不是可答题，
-    # 不应计作"空答案"；生产库带 answer_state 列时从 G10 分母中排除（旧库无列仍按全量）。
+    # 2026-12-16 复核 #7：G10 分母不得排除 rejected/toc_noise（驳回越多指标会越好看），
+    # 只排除 record_status='retired' 的软退役行（它们已不在发布池）；旧库无该列按全量。
     cols = {r[1] for r in out_conn.execute("PRAGMA table_info(questions)")}
-    w = (" WHERE COALESCE(answer_state,'') NOT IN ('rejected','toc_noise')"
-         if "answer_state" in cols else "")
+    w = (" WHERE COALESCE(record_status,'active')<>'retired'"
+         if "record_status" in cols else "")
     sql = ("SELECT COALESCE(NULLIF(qtype,''),'(空)') AS qt, COUNT(*), "
            f"SUM(CASE WHEN {_ANSWER_BLANK} THEN 1 ELSE 0 END) "
            f"FROM questions{w} GROUP BY 1 ORDER BY 2 DESC")

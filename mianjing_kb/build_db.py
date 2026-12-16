@@ -178,6 +178,9 @@ def build(out_db: Path | None = None) -> dict:
         # T22：difficulty/tags/position/quality 只存在于 kb.sqlite，必须下沉到检索库才能过滤。
         # M12：原来 fetchall 把全量题一次拉进内存；改为游标分块（2000 行）——同一条连接
         # 上边读边写目标库，内存占用与题量脱钩，插入语句与字段口径不变。
+        src_qcols = {r[1] for r in src.execute("PRAGMA table_info(questions)")}
+        q_where = (" WHERE COALESCE(q.record_status,'active')<>'retired'"
+                   if "record_status" in src_qcols else "")
         q_sql = (
             "SELECT q.qid, q.doc_hash, q.seq, q.q_text, q.a_text, q.qtype, q.conf, q.q_norm_hash, "
             "       COALESCE(q.topic, sd.topic, ''), COALESCE(sd.category, ''), "
@@ -186,7 +189,8 @@ def build(out_db: Path | None = None) -> dict:
             # 与源文档答案必须能区分——补答库事实性不做保证（实测有过编造上市日期），
             # 生产库若丢掉这一列，下游就没法对机器答案降权或加标注。
             "       COALESCE(q.answer_source,''), COALESCE(q.answer_state,'') "
-            "FROM questions q LEFT JOIN source_documents sd ON sd.doc_hash=q.doc_hash")
+            "FROM questions q LEFT JOIN source_documents sd ON sd.doc_hash=q.doc_hash"
+            + q_where)
 
         def _flush_q(rows: list) -> None:
             # 2026-12-15：题面/答案写库前做部首归一（康熙部首 → 规范汉字）。索引侧与查询侧

@@ -351,15 +351,16 @@ def test_g10_fails_on_global_rate():
     con.close()
 
 
-def test_g10_excludes_rejected_and_toc_noise_when_state_published():
-    """人工驳回/目录噪声不是可答题，不计入空答案分母（2026-12-16）。"""
+def test_g10_includes_rejected_and_toc_noise_in_denominator():
+    """2026-12-16 复核 #7：G10 分母不得排除 rejected/toc_noise（否则驳回越多指标越好）。"""
     con = sqlite3.connect(":memory:")
     con.row_factory = sqlite3.Row
     con.execute("CREATE TABLE questions(qid INTEGER PRIMARY KEY, qtype TEXT, a_text TEXT, answer_state TEXT DEFAULT '')")
     con.executemany("INSERT INTO questions(qtype,a_text,answer_state) VALUES(?,?,?)",
                     [("八股", None, "rejected")] * 20 + [("八股", "答案", "ok")] * 80)
     g = vl.g10_answer_availability(con)
-    assert g["state"] == "PASS" and g["detail"]["by_qtype"]["八股"]["questions"] == 80
+    assert g["state"] == "FAIL" and g["detail"]["by_qtype"]["八股"]["questions"] == 100
+    assert g["detail"]["by_qtype"]["八股"]["empty"] == 20
     con.close()
 
 

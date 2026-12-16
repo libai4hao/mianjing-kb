@@ -135,8 +135,13 @@ def test_main_isolates_preview_and_apply_artifacts_and_keeps_full_text(tmp_path,
         retired = next(csv.DictReader(f))
     assert retired["q"] == "服务续约 ...... 54"
     conn = sqlite3.connect(path)
-    assert conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 1
-    assert conn.execute("SELECT a_text FROM questions").fetchone()[0] == "索引用于加速查询。"
+    # 034 起有 record_status 时改为软退役：目录行保留但标 retired，活跃题只剩 1 条
+    assert conn.execute(
+        "SELECT COUNT(*) FROM questions WHERE record_status='active'").fetchone()[0] == 1
+    assert conn.execute(
+        "SELECT COUNT(*) FROM questions WHERE record_status='retired'").fetchone()[0] == 1
+    assert conn.execute(
+        "SELECT a_text FROM questions WHERE record_status='active'").fetchone()[0] == "索引用于加速查询。"
     conn.close()
 
     assert qsalvage.main(["--db", str(path)]) == 0

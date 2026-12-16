@@ -139,6 +139,19 @@ def accept(conn, qids: list[int | str], *, confirmer: str = "") -> dict:
             "not_unverified": len(qids) - done}
 
 
+REJECT_MAX_RATIO = 0.01
+REJECT_MAX_MIN = 20
+
+
+def reject_cap(conn) -> int:
+    """单次 --reject 的增量上限：max(20, 活跃题量的 1%)（2026-12-16 复核 #7）。"""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
+    where = (" WHERE COALESCE(record_status,'active')<>'retired'"
+             if "record_status" in cols else "")
+    total = conn.execute(f"SELECT COUNT(*) FROM questions{where}").fetchone()[0] or 0
+    return max(REJECT_MAX_MIN, math.ceil(total * REJECT_MAX_RATIO))
+
+
 def reject(conn, items: dict[int, str], *, source: str = "manual", allow_source_answer: bool = False) -> dict:
     """回滚一条补答并记下"为什么不补"：清正文、标 `rejected`、写 `q_reject_log`。
 
@@ -152,6 +165,8 @@ def reject(conn, items: dict[int, str], *, source: str = "manual", allow_source_
     """
     rolled = 0
     logged = 0
+    has_record = "record_status" in {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
+    rec_sql = ", record_status='excluded'" if has_record else ""
     with conn:
         for qid, reason in items.items():
             qrow = conn.execute(
@@ -161,12 +176,12 @@ def reject(conn, items: dict[int, str], *, source: str = "manual", allow_source_
             if allow_source_answer:
                 rolled += conn.execute(
                     "UPDATE questions SET a_text='', answer_source='', answer_model=NULL, "
-                    "answered_at=NULL, answer_state=? WHERE qid=?",
+                    "answered_at=NULL, answer_state=?" + rec_sql + " WHERE qid=?",
                     (REJECTED_STATE, qid)).rowcount
             else:
                 rolled += conn.execute(
                     "UPDATE questions SET a_text='', answer_source='', answer_model=NULL, "
-                    "answered_at=NULL, answer_state=? WHERE qid=? "
+                    "answered_at=NULL, answer_state=?" + rec_sql + " WHERE qid=? "
                     # 判空必须走 ANSWER_BLANK_SQL：`a_text='\r'` 这类只含空白字符的行
                     # 用 `COALESCE(a_text,'')=''` 会判成"有答案"，于是要点句被守卫挡下、
                     # 状态改不成 rejected（2026-12-15 实测 9 条）。
@@ -525,6 +540,8 @@ def main(argv=None) -> int:
     ap.add_argument("--allow-source-answer", action="store_true",
                     help="配合 --reject：显式允许清理带原文答案的非问题（如答案小标题/答案句/碎片），"
                          "默认守卫绝不碰原文答案；不配 --apply 时只预览")
+    ap.add_argument("--allow-mass-reject", action="store_true",
+                    help="配合 --reject：放行超过单次增量上限（默认 max(20, 活跃题量 1%%)）的批量驳回")
     args = ap.parse_args(argv)
     if args.limit is not None and args.limit < 0:
         # SQL 的 LIMIT -1 等于不限制：--limit -1 会把"预览"变成全量调用（ISSUE-07 同类）
@@ -585,6 +602,15 @@ def main(argv=None) -> int:
                         print(json.dumps(preview_source_answer_reject(conn, items),
                                          ensure_ascii=False))
                         return 0
+                    cap = reject_cap(conn)
+                    if len(items) > cap and not args.allow_mass_reject:
+                        print(json.dumps({
+                            "verdict": "ABORT",
+                            "why": f"单次驳回 {len(items)} 条超过上限 {cap}（max(20, 活跃题量 1%)）；"
+                                   "确认要批量驳回请加 --allow-mass-reject",
+                            "requested": len(items), "cap": cap,
+                        }, ensure_ascii=False))
+                        return 2
                     print(json.dumps(reject(conn, items, source=args.source.strip() or "manual",
                                          allow_source_answer=args.allow_source_answer),
                                      ensure_ascii=False))

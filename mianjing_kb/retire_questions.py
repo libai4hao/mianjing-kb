@@ -135,13 +135,27 @@ def retire(conn: sqlite3.Connection, doc_hashes: list[str], apply: bool = False)
             raise RuntimeError(f"vec_questions 删除失败（sqlite-vec 未加载？）：{ex}") from ex
     for t in ("canonical_dependents", "question_variants"):
         if t in tables:
+            typ = conn.execute("SELECT type FROM sqlite_master WHERE name=?", (t,)).fetchone()
+            if typ and typ[0] == "view":
+                continue
             conn.execute(f"DELETE FROM {t} WHERE doc_hash IN ({_ph(len(hs))})", hs)
     res["merge_candidates_removed"] = 0
     if "merge_candidates" in tables and q_keys:
         cur = conn.execute(
             f"DELETE FROM merge_candidates WHERE q_key IN ({_ph(len(q_keys))})", q_keys)
         res["merge_candidates_removed"] = cur.rowcount
-    conn.execute(f"DELETE FROM questions WHERE doc_hash IN ({_ph(len(hs))})", hs)
+    qcols = {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
+    if "record_status" in qcols:
+        # 2026-12-16 复核 #7：软退役——保留 questions 行供审计，只标 retired，
+        # 不再物理删除；FTS/向量与 canonical 派生表仍清掉，检索与见证立即生效。
+        cur = conn.execute(
+            f"UPDATE questions SET record_status='retired' "
+            f"WHERE doc_hash IN ({_ph(len(hs))}) AND COALESCE(record_status,'active')<>'retired'",
+            hs)
+        res["soft_retired"] = cur.rowcount
+    else:
+        conn.execute(f"DELETE FROM questions WHERE doc_hash IN ({_ph(len(hs))})", hs)
+        res["soft_retired"] = 0
     if "canonical_questions" in tables and affected:
         columns = {r[1] for r in conn.execute("PRAGMA table_info(canonical_questions)")}
         empty_ids = []

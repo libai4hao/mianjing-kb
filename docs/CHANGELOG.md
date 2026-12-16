@@ -6,6 +6,13 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-16（复核 #7/#14：record_status 软退役 + canonical_dependents 改视图）
+
+- **迁移 `034_record_status_and_dependents_view`**：`questions` 加 `record_status`（`active`/`excluded`/`retired`）并按 `answer_state`（rejected/toc_noise→excluded）与 `source_documents.status`（superseded/absent/rejected/quarantined→retired）回填 + 索引；`canonical_dependents` 改 `question_variants` 视图；`question_freq` 只统计 `record_status='active'`。
+- **软退役**：`retire_questions` 在 `questions` 有 `record_status` 时改为标 `retired` 保留行（FTS/向量/变体/候选仍清理）；`canonical` 全量/增量只纳 active 题；`build_db` 排除 retired；G10 分母只排除 retired（rejected/toc_noise 计入，不再因驳回变好看）。
+- **驳回增量上限**：`answer_backfill.reject` 同步 `record_status='excluded'`；单次 `--reject` 超过 `max(20, 活跃题量 1%)` 默认 ABORT，需显式 `--allow-mass-reject`；`answer_state` 写 `toc_noise` 时同步 excluded。
+- **兼容**：`canonical`/`manifests`/`retire` 在 `canonical_dependents` 为旧表夹具时仍走旧写入；迁移 016 重放跳过视图建表/索引。新增 `tests/test_record_status.py`，更新 `test_db_migrations`/`test_retire_questions`/`test_verify_ledger` 对应断言。
+
 ## 2026-12-16（外部复核未收口项：审计链 / 发布缩量保护 / 主键复审 / 同义词 / 词边界 / 文档漂移）
 
 - **迁移 `033_audit_chain`**（`mianjing_kb/kb/db.py`）：`q_reject_log` 加 `q_key`/`q_text` 并按现存 `questions` 回填；`golden_labels_history` 加 `human_confirmed_at`/`human_confirmer`；`question_noise` 存在时补 030/031 的 `answer_confirmed_at`/`answer_confirmer`/`source_batch` 三列。`answer_backfill --reject` 写 `q_key`/`q_text`，`batch_label --golden-load` 覆盖留档写入人工确认两列。
