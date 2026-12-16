@@ -1,0 +1,514 @@
+# -*- coding: utf-8 -*-
+"""切题金标：旧 `_gold_100` 迁移到管线文本行号坐标 + 两个口径的评分（docs/40 v2）。
+
+背景（2026-12-16 复核）：
+- 旧切题标注 `build/_gold_100.json` 绑在 `qid + span_start/end`（2026-11-20 切题输出）上，
+  现库 qid 存活 0/100；但 34 篇文档仍在，91/100 行可按题干回管线文本重锚。
+- 切题器吃的是 `extract.text_of(md)` 的输出，不是原始 md；坐标统一为 `text_of` 输出文本的
+  1-based 行号，并冻结 `md_sha256` + `text_sha256`（文本变了即判 stale，不静默用旧标打分）。
+- 边界统一为「区间内最后一个非空内容行」：预测与金标评分前都剥掉尾部空行/空白行。
+- 旧 100 条是从切题输出抽的样本，抽样外预测无法判 FP、抽样外真问题未知：
+  `legacy` 模式只报「旧金标起点找回率 + 已锚定答案边界一致率」，**不报 P/R**；
+  `gold` 模式（窗口内穷尽标注的文档集）才报起点精确率/召回率、按文档宏平均、按 doc_shape 分组。
+
+用法：
+    kb chunk-gold --migrate                     # 旧 _gold_100 → build/chunk_gold_v2.json
+    kb chunk-gold --score-legacy [--json]       # 对现行切题器跑 legacy 口径
+    kb chunk-gold --score --set <gold.json>     # 对穷尽标注集跑 P/R（gold 口径）
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import sqlite3
+import sys
+from datetime import date
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from mianjing_kb import chunker, chunk_regress, extract  # noqa: E402
+from mianjing_kb.kb import config, db as kbdb  # noqa: E402
+from mianjing_kb.question_freq import normalize  # noqa: E402
+
+SCHEMA_VERSION = 2
+COORDINATE = "text_of"
+BOUNDARY = "last_non_empty_content_line"
+# text_of 实现的语义版本：改 NFKC/标题剥壳/换行处理时递增（text_sha256 仍是最终钉子）。
+EXTRACTOR_VERSION = "text_of-v2"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+# 旧标注与迁移产物都在仓库本地 build/（.gitignore 已忽略，含语料文本不入库）。
+LEGACY_FILE = REPO_ROOT / "build" / "_gold_100.json"
+GOLD_FILE = REPO_ROOT / "build" / "chunk_gold_v2.json"
+MAX_A_LINES = 80  # 锚点兜底时答案最多向后看这么多行，防长文档后文重复句误锚
+
+
+def _digest_text(text: str) -> str:
+    """与 chunk_regress._digest 同格式（4 位一组下划线）的文本指纹，防 11 位数字误触隐私扫描。"""
+    return chunk_regress._digest(text.encode("utf-8"))
+
+
+def line_of(text: str, pos: int) -> int:
+    """字符偏移 → 1-based 行号。"""
+    return text.count("\n", 0, max(0, int(pos))) + 1
+
+
+def item_bounds(text: str, lines: list[str], span) -> tuple[int, int]:
+    """item span（字符偏移，结束不含）→ (起始内容行, 最后非空内容行)，1-based。"""
+    try:
+        s, e = int(span[0]), int(span[1])
+    except (TypeError, ValueError, IndexError):
+        return 1, 1
+    raw_s = line_of(text, s)
+    raw_e = line_of(text, max(s, e - 1))
+    start = raw_s
+    for ln in range(raw_s, min(raw_e, len(lines)) + 1):
+        if lines[ln - 1].strip():
+            start = ln
+            break
+    end = start
+    for ln in range(min(raw_e, len(lines)), start - 1, -1):
+        if lines[ln - 1].strip():
+            end = ln
+            break
+    return start, end
+
+
+def predict_lines(prod_text: str) -> list[dict]:
+    """现行切题器在管线文本上的预测（行号坐标）。"""
+    lines = prod_text.splitlines()
+    items = chunker.chunk_v2(prod_text).get("items") or []
+    out = []
+    for it in items:
+        start, end = item_bounds(prod_text, lines, it.get("span") or (0, 0))
+        out.append({"seq": it.get("seq"), "line_start": start, "line_end": end,
+                    "q": it.get("q") or "", "a_nonempty": bool((it.get("a") or "").strip())})
+    return out
+
+
+def _anchor_in_lines(norm_lines: list[str], norm_q: str, max_anchor: int = 40) -> list[int]:
+    """归一题干前缀在行内的候选行号（优先长锚点，逐级缩短）。"""
+    for n in (max_anchor, 24, 16, 12):
+        anchor = norm_q[:n]
+        if len(anchor) < 6:
+            continue
+        cands = [i + 1 for i, ln in enumerate(norm_lines) if anchor and anchor in ln]
+        if cands:
+            return cands
+    return []
+
+
+def _answer_end_from_text(norm_lines: list[str], qs: int, na: str) -> tuple[int | None, str]:
+    """纯文本兜底找旧答案尾行：要求前缀+尾串都落在 [q 行, 候选行] 片段内且长度不异常。"""
+    tail, pref = na[-12:], na[:12]
+    seg_budget = len(na) + 120
+    for i in range(qs - 1, min(len(norm_lines), qs - 1 + MAX_A_LINES)):
+        if tail not in norm_lines[i]:
+            continue
+        seg = "".join(norm_lines[qs - 1:i + 1])
+        if pref in seg and len(seg) <= seg_budget:
+            return i + 1, "ok"
+        return None, "tail_prefix_mismatch"
+    return None, "tail_missing"
+
+
+def migrate_data(conn: sqlite3.Connection, corpus_root: Path, legacy_rows: list[dict],
+                 doc_hashes: list[str] | None = None) -> dict:
+    """把旧标注行按管线文本重锚成行号金标（只读，不写库）。"""
+    by_doc: dict[str, list[dict]] = collections.defaultdict(list)
+    for row in legacy_rows:
+        by_doc[str(row.get("doc_hash") or "")].append(row)
+    targets = doc_hashes if doc_hashes else sorted(by_doc)
+
+    docs: dict[str, dict] = {}
+    items_out: list[dict] = []
+    for dh in targets:
+        rows = by_doc.get(dh) or []
+        if not rows:
+            continue
+        source_kind = next((r.get("source_kind") for r in rows if r.get("source_kind")), "")
+        md_rel = next((r.get("md_rel") for r in rows if r.get("md_rel")), "")
+        resolved = chunk_regress.resolve_text(conn, corpus_root, dh)
+        prod_text = None
+        path = None
+        if resolved is not None:
+            raw_text, md_hash, path = resolved
+            try:
+                prod_text = extract.text_of(path)
+            except Exception:
+                prod_text = None
+        if resolved is None or prod_text is None:
+            docs[dh] = {"source_kind": source_kind, "md_rel": md_rel, "status": "unresolved",
+                        "n_old_rows": len(rows)}
+            for row in rows:
+                items_out.append(_base_item(row, dh, source_kind, status="retired",
+                                            reason="md 不可达（superseded/改名/读取失败）"))
+            continue
+
+        lines = prod_text.splitlines()
+        norm_lines = [normalize(x) for x in lines]
+        items = chunker.chunk_v2(prod_text).get("items") or []
+        exact_map: dict[str, list[int]] = collections.defaultdict(list)
+        for idx, it in enumerate(items):
+            exact_map[normalize(it.get("q") or "")].append(idx)
+
+        for row in rows:
+            nq = normalize(row.get("q_text") or "")
+            na = normalize(row.get("a_text") or "")
+            rec = _base_item(row, dh, source_kind, status="", q_anchor=nq[:20],
+                             q_anchor_text=(row.get("q_text") or "")[:20],
+                             a_tail_anchor=na[-12:] if na else "")
+            qs = None
+            exact_hits = exact_map.get(nq) or []
+            if len(exact_hits) == 1:
+                qs, _ = item_bounds(prod_text, lines, items[exact_hits[0]].get("span") or (0, 0))
+                rec["status"] = "exact_unique"
+            else:
+                cands = _anchor_in_lines(norm_lines, nq)
+                if len(cands) == 1:
+                    qs = cands[0]
+                    rec["status"] = "anchor_unique"
+                elif len(cands) > 1:
+                    rec["status"] = "ambiguous"
+                    rec["anchor_candidates"] = cands[:10]
+                else:
+                    rec["status"] = "manual"
+                    rec["reason"] = "anchor_not_found"
+            if qs is not None:
+                rec["q_line_start"] = qs
+                a_end, a_status = _resolve_a_end(prod_text, lines, norm_lines, items, exact_hits, qs, na)
+                rec["a_end_line"] = a_end
+                rec["a_status"] = a_status
+            else:
+                rec["a_end_line"] = None
+                rec["a_status"] = None
+            items_out.append(rec)
+
+        docs[dh] = {
+            "source_kind": source_kind, "md_rel": md_rel, "status": "ok",
+            "md_sha256": md_hash, "text_sha256": _digest_text(prod_text),
+            "extractor_version": EXTRACTOR_VERSION, "normalizer_version": config.NORMALIZER_VERSION,
+            "n_old_rows": len(rows), "n_lines": len(lines), "n_pred": len(items),
+        }
+
+    return {"schema": SCHEMA_VERSION, "coordinate": COORDINATE, "boundary": BOUNDARY,
+            "created_at": date.today().isoformat(), "docs": docs, "items": items_out}
+
+
+def _resolve_a_end(prod_text: str, lines: list[str], norm_lines: list[str], items: list[dict],
+                   exact_hits: list[int], qs: int, na: str) -> tuple[int | None, str]:
+    """旧答案尾行重锚：旧 a_text 为空→no_answer；否则要求前缀+尾串在候选片段内吻合。"""
+    if not na:
+        return None, "no_answer"
+    if len(na) < 10:
+        return None, "too_short"
+    tail, pref = na[-12:], na[:12]
+    if len(exact_hits) == 1:
+        _, cand = item_bounds(prod_text, lines, items[exact_hits[0]].get("span") or (0, 0))
+        seg = "".join(norm_lines[qs - 1:cand])
+        if tail in seg and pref in seg:
+            return cand, "ok"
+        return None, "manual_current_differs"
+    cand, status = _answer_end_from_text(norm_lines, qs, na)
+    if cand is not None:
+        return cand, status
+    return None, f"manual_{status}"
+
+
+def _base_item(row: dict, dh: str, source_kind: str, *, status: str, **extra) -> dict:
+    rec = {
+        "sample_id": row.get("sample_id"), "doc_hash": dh, "source_kind": source_kind,
+        "md_rel": row.get("md_rel") or "", "status": status,
+        "q_verdict": row.get("q_verdict"), "a_verdict": row.get("a_verdict"),
+        "quality": row.get("quality"), "decision": row.get("decision"),
+    }
+    rec.update(extra)
+    return rec
+
+
+def load_legacy(path: Path) -> list[dict]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if isinstance(data, dict):
+        data = data.get("items") or data.get("rows") or []
+    if not isinstance(data, list):
+        raise ValueError(f"旧标注格式不对（期望 list）：{path}")
+    return [r for r in data if isinstance(r, dict)]
+
+
+def _ro_conn(db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(kbdb.ro_uri(db_path), uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _base_score_row(dh: str, meta: dict) -> dict:
+    return {"doc_hash": dh, "source_kind": meta.get("source_kind") or "",
+            "doc_shape": meta.get("doc_shape") or meta.get("source_kind") or "",
+            "split": meta.get("split") or ""}
+
+
+def _text_for_doc(conn, corpus_root: Path, dh: str, meta: dict) -> str | None:
+    """读管线文本并校验 text_sha256；变了即 stale（返回 None 并标状态）。"""
+    resolved = chunk_regress.resolve_text(conn, corpus_root, dh)
+    if resolved is None:
+        meta["_stale"] = "md_unresolved"
+        return None
+    _raw, _md_hash, path = resolved
+    try:
+        prod_text = extract.text_of(path)
+    except Exception:
+        prod_text = None
+    if prod_text is None:
+        meta["_stale"] = "text_of_failed"
+        return None
+    want = meta.get("text_sha256")
+    if want and _digest_text(prod_text) != want:
+        meta["_stale"] = "text_sha256_changed"
+        return None
+    return prod_text
+
+
+def score_legacy(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) -> dict:
+    """legacy 口径：只报旧金标起点找回率与已锚定答案边界一致率，不报 P/R。"""
+    docs = annotation.get("docs") or {}
+    items = annotation.get("items") or []
+    gold_by_doc: dict[str, list[dict]] = collections.defaultdict(list)
+    for rec in items:
+        if rec.get("q_line_start") is not None and rec.get("status") in ("exact_unique", "anchor_unique"):
+            gold_by_doc[rec.get("doc_hash")].append(rec)
+
+    per_doc: dict[str, dict] = {}
+    tot = collections.Counter()
+    for dh in sorted(docs):
+        meta = docs[dh]
+        base = _base_score_row(dh, meta)
+        if meta.get("status") != "ok":
+            per_doc[dh] = {**base, "status": meta.get("status") or "unresolved"}
+            continue
+        work = dict(meta)
+        prod_text = _text_for_doc(conn, corpus_root, dh, work)
+        if prod_text is None:
+            per_doc[dh] = {**base, "status": "stale", "reason": work.get("_stale")}
+            tot["docs_stale"] += 1
+            continue
+        preds = predict_lines(prod_text)
+        golds = gold_by_doc.get(dh) or []
+        gstarts = collections.Counter(int(r["q_line_start"]) for r in golds)
+        pstarts = collections.Counter(p["line_start"] for p in preds)
+        matched_starts = gstarts & pstarts
+        matched = sum(matched_starts.values())
+        per_doc[dh] = {**base, "status": "ok", "n_gold": len(golds), "n_pred": len(preds),
+                       "matched": matched,
+                       "gold_found_rate": round(matched / len(golds), 4) if golds else None,
+                       "precision": None, "recall": None,
+                       "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界"}
+        for k in ("n_gold", "n_pred", "matched"):
+            tot[k] += per_doc[dh][k]
+        tot["docs_scored"] += 1
+        # 答案边界：仅统计已自动锚定 a_end 且起点匹配上的题
+        pred_end = {}
+        for p in preds:
+            pred_end.setdefault(p["line_start"], p["line_end"])
+        checked = exact = 0
+        for r in golds:
+            qs = int(r["q_line_start"])
+            if r.get("a_end_line") is None or qs not in pred_end:
+                continue
+            checked += 1
+            if pred_end[qs] == int(r["a_end_line"]):
+                exact += 1
+        per_doc[dh].update({"boundary_checked": checked, "boundary_exact": exact,
+                            "boundary_accuracy": round(exact / checked, 4) if checked else None})
+        tot["boundary_checked"] += checked
+        tot["boundary_exact"] += exact
+
+    return {
+        "schema": SCHEMA_VERSION, "mode": "legacy", "coordinate": COORDINATE, "boundary": BOUNDARY,
+        "summary": {
+            "docs_total": len(docs), "docs_scored": tot["docs_scored"],
+            "docs_stale": tot["docs_stale"], "n_gold": tot["n_gold"], "n_pred": tot["n_pred"],
+            "matched": tot["matched"],
+            "gold_found_rate": round(tot["matched"] / tot["n_gold"], 4) if tot["n_gold"] else None,
+            "boundary_checked": tot["boundary_checked"], "boundary_exact": tot["boundary_exact"],
+            "boundary_accuracy": (round(tot["boundary_exact"] / tot["boundary_checked"], 4)
+                                  if tot["boundary_checked"] else None),
+            "precision": None, "recall": None,
+            "note": "legacy 抽样集只报旧金标起点找回率与边界一致率；P/R 须用穷尽标注集（gold 模式）",
+        },
+        "per_doc": per_doc,
+    }
+
+
+def score_gold(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) -> dict:
+    """gold 口径：窗口内穷尽标注集，报起点 P/R/F1、边界准确率、按文档宏平均与按 doc_shape 分组。"""
+    docs = annotation.get("docs") or {}
+    items = annotation.get("items") or []
+    by_doc: dict[str, list[dict]] = collections.defaultdict(list)
+    for rec in items:
+        if rec.get("doc_hash") is not None and rec.get("q_line_start") is not None:
+            by_doc[rec["doc_hash"]].append(rec)
+
+    per_doc: dict[str, dict] = {}
+    shape_acc: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+    tot = collections.Counter()
+    macro_p: list[float] = []
+    macro_r: list[float] = []
+    for dh in sorted(docs):
+        meta = docs[dh]
+        base = _base_score_row(dh, meta)
+        work = dict(meta)
+        prod_text = _text_for_doc(conn, corpus_root, dh, work)
+        if prod_text is None:
+            per_doc[dh] = {**base, "status": "stale", "reason": work.get("_stale")}
+            tot["docs_stale"] += 1
+            continue
+        lines = prod_text.splitlines()
+        n_lines = len(lines)
+        ws = int(meta.get("window_start_line") or 1)
+        we = int(meta.get("window_end_line") or n_lines)
+        ws, we = max(1, ws), min(n_lines, we)
+        preds_all = predict_lines(prod_text)
+        preds = [p for p in preds_all if ws <= p["line_start"] <= we]
+        golds = [r for r in by_doc.get(dh) or [] if ws <= int(r["q_line_start"]) <= we]
+        qs_counter = collections.Counter(int(r["q_line_start"]) for r in golds)
+        ps_counter = collections.Counter(p["line_start"] for p in preds)
+        matched = sum((qs_counter & ps_counter).values())
+        n_pred, n_gold = len(preds), len(golds)
+        precision = matched / n_pred if n_pred else None
+        recall = matched / n_gold if n_gold else None
+        f1 = (2 * precision * recall / (precision + recall)
+              if precision is not None and recall is not None and (precision + recall) else None)
+        pmap = {}
+        for p in preds:
+            pmap.setdefault(p["line_start"], p["line_end"])
+        checked = exact = 0
+        for r in golds:
+            if r.get("a_end_line") is None:
+                continue
+            qs = int(r["q_line_start"])
+            if qs not in pmap:
+                continue
+            checked += 1
+            if pmap[qs] == int(r["a_end_line"]):
+                exact += 1
+        row = {**base, "status": "ok", "window": [ws, we], "n_gold": n_gold, "n_pred": n_pred,
+               "matched": matched, "precision": round(precision, 4) if precision is not None else None,
+               "recall": round(recall, 4) if recall is not None else None,
+               "f1": round(f1, 4) if f1 is not None else None,
+               "boundary_checked": checked, "boundary_exact": exact,
+               "boundary_accuracy": round(exact / checked, 4) if checked else None}
+        per_doc[dh] = row
+        tot["docs_scored"] += 1
+        for k in ("n_gold", "n_pred", "matched", "boundary_checked", "boundary_exact"):
+            tot[k] += row[k]
+        if precision is not None:
+            macro_p.append(precision)
+        if recall is not None:
+            macro_r.append(recall)
+        sk = row["doc_shape"] or "unknown"
+        shape_acc[sk]["docs"] += 1
+        for k in ("n_gold", "n_pred", "matched", "boundary_checked", "boundary_exact"):
+            shape_acc[sk][k] += row[k]
+
+    def _pr(m: int, p: int, g: int) -> dict:
+        return {"n_gold": g, "n_pred": p, "matched": m,
+                "precision": round(m / p, 4) if p else None,
+                "recall": round(m / g, 4) if g else None}
+
+    by_shape = {}
+    for sk, c in sorted(shape_acc.items()):
+        d = _pr(c["matched"], c["n_pred"], c["n_gold"])
+        d.update({"docs": c["docs"],
+                  "boundary_checked": c["boundary_checked"], "boundary_exact": c["boundary_exact"],
+                  "boundary_accuracy": (round(c["boundary_exact"] / c["boundary_checked"], 4)
+                                        if c["boundary_checked"] else None)})
+        by_shape[sk] = d
+
+    micro = _pr(tot["matched"], tot["n_pred"], tot["n_gold"])
+    return {
+        "schema": SCHEMA_VERSION, "mode": "gold", "coordinate": COORDINATE, "boundary": BOUNDARY,
+        "summary": {
+            "docs_total": len(docs), "docs_scored": tot["docs_scored"],
+            "docs_stale": tot["docs_stale"], **micro,
+            "macro_precision": round(sum(macro_p) / len(macro_p), 4) if macro_p else None,
+            "macro_recall": round(sum(macro_r) / len(macro_r), 4) if macro_r else None,
+            "boundary_checked": tot["boundary_checked"], "boundary_exact": tot["boundary_exact"],
+            "boundary_accuracy": (round(tot["boundary_exact"] / tot["boundary_checked"], 4)
+                                  if tot["boundary_checked"] else None),
+            "by_doc_shape": by_shape,
+        },
+        "per_doc": per_doc,
+    }
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="切题金标：迁移旧标注到管线文本行号 + 评分（docs/40 v2）")
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--migrate", action="store_true", help="迁移旧 _gold_100 到行号坐标")
+    mode.add_argument("--score-legacy", action="store_true", help="legacy 口径：旧金标找回率 + 边界一致率")
+    mode.add_argument("--score", action="store_true", help="gold 口径：穷尽标注集 P/R + 边界")
+    ap.add_argument("--legacy", default=str(LEGACY_FILE), help="旧标注 JSON 路径")
+    ap.add_argument("--out", default=None,
+                    help=f"输出路径（迁移默认 {GOLD_FILE}；评分默认只打印）")
+    ap.add_argument("--set", dest="gold_set", default=str(GOLD_FILE),
+                    help="迁移产物或穷尽标注集 JSON")
+    ap.add_argument("--db", default=str(config.DB_PATH))
+    ap.add_argument("--corpus-root", default=str(config.CORPUS_ROOT))
+    ap.add_argument("--doc-hash", action="append", default=None, help="只处理指定 doc_hash（可重复）")
+    ap.add_argument("--json", action="store_true", help="输出完整 JSON")
+    args = ap.parse_args(argv)
+    corpus_root = Path(args.corpus_root)
+    conn = _ro_conn(Path(args.db))
+    try:
+        if args.migrate:
+            legacy = load_legacy(Path(args.legacy))
+            out = migrate_data(conn, corpus_root, legacy, args.doc_hash)
+            dst = Path(args.out) if args.out else GOLD_FILE
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(json.dumps(out, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+            st = collections.Counter(r["status"] for r in out["items"])
+            ast = collections.Counter(r.get("a_status") for r in out["items"]
+                                      if r.get("q_line_start") is not None)
+            summary = {"out": str(dst), "docs": len(out["docs"]), "items": len(out["items"]),
+                       "status": dict(st), "a_status": dict(ast)}
+            print(json.dumps(summary, ensure_ascii=False) if args.json else
+                  f"[ok] 迁移 {len(out['items'])} 行 / {len(out['docs'])} 篇 → {dst}\n"
+                  f"     status: {dict(st)}\n     a_status: {dict(ast)}")
+            return 0
+        data = json.loads(Path(args.gold_set).read_text(encoding="utf-8"))
+        if args.score_legacy:
+            res = score_legacy(data, conn, corpus_root)
+        else:
+            res = score_gold(data, conn, corpus_root)
+    finally:
+        conn.close()
+    if args.out:
+        dst = Path(args.out)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(json.dumps(res, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+    else:
+        s = res["summary"]
+        print(f"[{res['mode']}] docs {s['docs_scored']}/{s['docs_total']} (stale {s['docs_stale']})")
+        if res["mode"] == "legacy":
+            print(f"  n_gold={s['n_gold']} n_pred={s['n_pred']} matched={s['matched']} "
+                  f"gold_found_rate={s['gold_found_rate']} boundary={s['boundary_exact']}/"
+                  f"{s['boundary_checked']}={s['boundary_accuracy']}")
+        else:
+            print(f"  gold={s['n_gold']} pred={s['n_pred']} matched={s['matched']} "
+                  f"P={s['precision']} R={s['recall']} macroP={s['macro_precision']} "
+                  f"macroR={s['macro_recall']} boundary={s['boundary_exact']}/"
+                  f"{s['boundary_checked']}={s['boundary_accuracy']}")
+            for sk, d in s["by_doc_shape"].items():
+                print(f"  - {sk}: {d}")
+        if args.out:
+            print(f"  → {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    from mianjing_kb.kb.stdio import configure_utf8_stdio
+    configure_utf8_stdio()
+    raise SystemExit(main())

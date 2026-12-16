@@ -6,6 +6,13 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-16（切题金标 v2：旧标注重锚 + 两口径评分）
+
+- **`mianjing_kb/chunk_gold.py`（`kb chunk-gold`）**：新增切题金标工具。`--migrate` 把旧 `build/_gold_100.json` 重锚为 `extract.text_of` 输出文本的 1-based 行号金标（完整归一题干精确唯一 → 题干锚点唯一 → 人工队列；文档侧冻结 `md_sha256`/`text_sha256`/`extractor_version`，答案尾锚点要求前缀+尾串吻合且长度受限，防后文重复句误锚；边界统一为最后非空内容行）。`--score-legacy` 只报旧金标起点找回率与边界一致率、**不报 P/R**（抽样集不可算 P/R）；`--score --set` 对窗口内穷尽标注集报起点 P/R/F1、边界准确率、按文档宏平均与 `doc_shape` 分组，文本哈希变化即判 stale。
+- **首轮实测**：旧 100 行迁移 `exact_unique 77 / anchor_unique 18 / ambiguous 3 / retired 2`，`a_status ok 68 / no_answer 17 / manual 10`；现行切题器 legacy 基线（33 篇可评、95 条旧金标）`gold_found_rate 0.8842`、`boundary 63/64 = 0.9844`，落盘 `eval/chunk_gold/legacy_baseline.json`。
+- **文档**：`docs/40` 升 v2（新增 §3.3.1 行号坐标/窗口字段/迁移状态/两口径评分），`docs/33` 登记 `chunk-gold` 命令与模块，`docs/README` 状态改 v2。
+- **测试**：新增 `tests/test_chunk_gold.py`（8 条：行边界剥空行、迁移状态、锚点歧义、尾锚点拒后文重复、legacy 无 P/R 与 stale、gold 窗口 P/R/边界/分形态、CLI）。
+
 ## 2026-12-16（复核 #7/#14：record_status 软退役 + canonical_dependents 改视图）
 
 - **迁移 `034_record_status_and_dependents_view`**：`questions` 加 `record_status`（`active`/`excluded`/`retired`）并按 `answer_state`（rejected/toc_noise→excluded）与 `source_documents.status`（superseded/absent/rejected/quarantined→retired）回填 + 索引；`canonical_dependents` 改 `question_variants` 视图；`question_freq` 只统计 `record_status='active'`。
