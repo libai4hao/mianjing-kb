@@ -7,13 +7,13 @@
   "docs_total": 34,
   "docs_scored": 33,
   "docs_stale": 0,
-  "n_gold": 95,
+  "n_gold": 98,
   "n_pred": 4623,
-  "matched": 84,
-  "gold_found_rate": 0.8842,
-  "boundary_checked": 64,
-  "boundary_exact": 63,
-  "boundary_accuracy": 0.9844,
+  "matched": 87,
+  "gold_found_rate": 0.8878,
+  "boundary_checked": 66,
+  "boundary_exact": 55,
+  "boundary_accuracy": 0.8333,
   "precision": null,
   "recall": null,
   "note": "legacy 抽样集只报旧金标起点找回率与边界一致率；P/R 须用穷尽标注集（gold 模式）"
@@ -32,9 +32,9 @@
    "precision": null,
    "recall": null,
    "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界",
-   "boundary_checked": 3,
-   "boundary_exact": 3,
-   "boundary_accuracy": 1.0
+   "boundary_checked": 2,
+   "boundary_exact": 1,
+   "boundary_accuracy": 0.5
   },
   "14a9270baef81cc1": {
    "doc_hash": "14a9270baef81cc1",
@@ -49,8 +49,8 @@
    "precision": null,
    "recall": null,
    "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界",
-   "boundary_checked": 2,
-   "boundary_exact": 2,
+   "boundary_checked": 3,
+   "boundary_exact": 3,
    "boundary_accuracy": 1.0
   },
   "1538233dc6083e19": {
@@ -76,16 +76,16 @@
    "doc_shape": "question_bank",
    "split": "",
    "status": "ok",
-   "n_gold": 12,
+   "n_gold": 13,
    "n_pred": 951,
-   "matched": 11,
-   "gold_found_rate": 0.9167,
+   "matched": 12,
+   "gold_found_rate": 0.9231,
    "precision": null,
    "recall": null,
    "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界",
-   "boundary_checked": 10,
-   "boundary_exact": 10,
-   "boundary_accuracy": 1.0
+   "boundary_checked": 7,
+   "boundary_exact": 5,
+   "boundary_accuracy": 0.7143
   },
   "1b69b9a6a1c32253": {
    "doc_hash": "1b69b9a6a1c32253",
@@ -117,9 +117,9 @@
    "precision": null,
    "recall": null,
    "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界",
-   "boundary_checked": 0,
+   "boundary_checked": 1,
    "boundary_exact": 0,
-   "boundary_accuracy": null
+   "boundary_accuracy": 0.0
   },
   "26a37758676a1a4d": {
    "doc_hash": "26a37758676a1a4d",
@@ -135,8 +135,8 @@
    "recall": null,
    "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界",
    "boundary_checked": 5,
-   "boundary_exact": 5,
-   "boundary_accuracy": 1.0
+   "boundary_exact": 3,
+   "boundary_accuracy": 0.6
   },
   "3172966472fd3409": {
    "doc_hash": "3172966472fd3409",
@@ -151,9 +151,9 @@
    "precision": null,
    "recall": null,
    "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界",
-   "boundary_checked": 0,
+   "boundary_checked": 1,
    "boundary_exact": 0,
-   "boundary_accuracy": null
+   "boundary_accuracy": 0.0
   },
   "354bd372a9700f1e": {
    "doc_hash": "354bd372a9700f1e",
@@ -253,9 +253,9 @@
    "precision": null,
    "recall": null,
    "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界",
-   "boundary_checked": 1,
+   "boundary_checked": 0,
    "boundary_exact": 0,
-   "boundary_accuracy": 0.0
+   "boundary_accuracy": null
   },
   "5f3ac1c3d1c0dcdf": {
    "doc_hash": "5f3ac1c3d1c0dcdf",
@@ -328,9 +328,9 @@
    "precision": null,
    "recall": null,
    "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界",
-   "boundary_checked": 3,
+   "boundary_checked": 5,
    "boundary_exact": 3,
-   "boundary_accuracy": 1.0
+   "boundary_accuracy": 0.6
   },
   "a15eb076fba1e2b0": {
    "doc_hash": "a15eb076fba1e2b0",
@@ -363,8 +363,8 @@
    "recall": null,
    "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界",
    "boundary_checked": 9,
-   "boundary_exact": 9,
-   "boundary_accuracy": 1.0
+   "boundary_exact": 8,
+   "boundary_accuracy": 0.8889
   },
   "c30ac07a5aab8179": {
    "doc_hash": "c30ac07a5aab8179",
@@ -423,15 +423,15 @@
    "doc_shape": "question_bank",
    "split": "",
    "status": "ok",
-   "n_gold": 1,
+   "n_gold": 2,
    "n_pred": 25,
-   "matched": 1,
+   "matched": 2,
    "gold_found_rate": 1.0,
    "precision": null,
    "recall": null,
    "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界",
-   "boundary_checked": 1,
-   "boundary_exact": 1,
+   "boundary_checked": 2,
+   "boundary_exact": 2,
    "boundary_accuracy": 1.0
   },
   "d657be098119d20d": {
@@ -508,16 +508,16 @@
    "doc_shape": "question_bank",
    "split": "",
    "status": "ok",
-   "n_gold": 2,
+   "n_gold": 3,
    "n_pred": 293,
-   "matched": 2,
+   "matched": 3,
    "gold_found_rate": 1.0,
    "precision": null,
    "recall": null,
    "note": "legacy 抽样集不能算 P/R；只报有偏的旧金标找回率与边界",
-   "boundary_checked": 2,
+   "boundary_checked": 3,
    "boundary_exact": 2,
-   "boundary_accuracy": 1.0
+   "boundary_accuracy": 0.6667
   },
   "f2adca2464ed94ff": {
    "doc_hash": "f2adca2464ed94ff",

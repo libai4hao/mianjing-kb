@@ -56,6 +56,13 @@ def test_item_bounds_strips_trailing_blank_lines():
     assert (start, end) == (1, 2)
 
 
+def test_item_bounds_skips_trailing_separator_and_page_footer():
+    text = "q1\nanswer here\n\n第12 页共485 页\n\n-----\n\nq2\n"
+    lines = text.splitlines()
+    start, end = cg.item_bounds(text, lines, (0, text.index("q2")))
+    assert (start, end) == (1, 2)
+
+
 def test_line_of_and_digest_format():
     assert cg.line_of("a\nb\nc", 0) == 1
     assert cg.line_of("a\nb\nc", 4) == 3
@@ -100,19 +107,20 @@ def test_anchor_in_lines_ambiguous_and_unique():
     assert cg._anchor_in_lines(norm, "完全不存在") == []
 
 
-def test_answer_end_rejects_late_repeat(tmp_path):
-    """尾串在后文重复出现时，靠长度预算/前缀约束不应误锚到后文。"""
-    conn, _root, _p, _prod, items = _setup(tmp_path)
-    try:
-        pref = "前缀内容" * 3          # 12 字前缀锚点
-        tail = "TAILANCHOR12"          # 12 字尾锚点
-        old_a = pref + tail
-        norm_lines = [pref, "x" * 200, tail]
-        # 尾串在最后一行，但片段长度远超旧答案预算 → 拒绝，不误锚到后文
-        got, status = cg._answer_end_from_text(norm_lines, 1, old_a)
-        assert got is None and status == "tail_prefix_mismatch"
-    finally:
-        conn.close()
+def test_find_answer_end_requires_text_adjacent_to_question():
+    """整段连续匹配：起点必须贴近 q 行，后文重复句不能误锚；页码差异时前缀+尾串兜底。"""
+    na = "前缀内容尾部唯一字符串"
+    norm_lines = ["问题行", "答案开始", "前缀内容尾部唯一字符串"]
+    assert cg._find_answer_end(norm_lines, 1, na) == (3, 3, "ok")
+    late = ["问题行"] + [f"无关{i}" for i in range(1, 16)] + ["前缀内容尾部唯一字符串"]
+    end, start, why = cg._find_answer_end(late, 1, na)
+    assert end is None and start == 17 and why == "late_match"
+    assert cg._find_answer_end(norm_lines, 1, "完全不存在") == (None, None, "not_found")
+    loose = cg._find_answer_end(["问题", "前缀内容", "第1页", "尾部唯一字符串"], 1,
+                                "前缀内容尾部唯一字符串")
+    assert loose[0] == 4 and loose[1] == 2 and loose[2] == "ok_loose"
+    assert cg._find_answer_end(["问题", "前缀内容", "缺尾部"], 1,
+                               "前缀内容尾部唯一字符串") == (None, 2, "tail_not_found")
 
 
 def test_score_legacy_no_pr_and_stale_detection(tmp_path):

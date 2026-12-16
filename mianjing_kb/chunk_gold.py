@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import collections
 import json
+import re
 import sqlite3
 import sys
 from datetime import date
@@ -41,7 +42,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # 旧标注与迁移产物都在仓库本地 build/（.gitignore 已忽略，含语料文本不入库）。
 LEGACY_FILE = REPO_ROOT / "build" / "_gold_100.json"
 GOLD_FILE = REPO_ROOT / "build" / "chunk_gold_v2.json"
-MAX_A_LINES = 80  # 锚点兜底时答案最多向后看这么多行，防长文档后文重复句误锚
+MAX_A_LINES = 400  # 旧答案连续匹配的最大向后行数，防长文档后文重复内容误锚
 
 
 def _digest_text(text: str) -> str:
@@ -54,8 +55,22 @@ def line_of(text: str, pos: int) -> int:
     return text.count("\n", 0, max(0, int(pos))) + 1
 
 
+RE_HRULE = re.compile(r"^[\-–—_=*·\s]{3,}$")
+
+
+def _is_noise_line(line: str) -> bool:
+    """行边界噪声：页脚页码、水平分割线（不是答案内容）。"""
+    s = line.strip()
+    if not s:
+        return True
+    return bool(chunker.RE_PAGE.match(s) or RE_HRULE.match(s))
+
+
 def item_bounds(text: str, lines: list[str], span) -> tuple[int, int]:
-    """item span（字符偏移，结束不含）→ (起始内容行, 最后非空内容行)，1-based。"""
+    """item span（字符偏移，结束不含）→ (起始内容行, 最后非空内容行)，1-based。
+
+    尾部页码/水平分割线不计入答案边界（chunk 的 span 有时带到分隔线，但 a 文本已清洗掉）。
+    """
     try:
         s, e = int(span[0]), int(span[1])
     except (TypeError, ValueError, IndexError):
@@ -69,7 +84,7 @@ def item_bounds(text: str, lines: list[str], span) -> tuple[int, int]:
             break
     end = start
     for ln in range(min(raw_e, len(lines)), start - 1, -1):
-        if lines[ln - 1].strip():
+        if not _is_noise_line(lines[ln - 1]):
             end = ln
             break
     return start, end
@@ -99,18 +114,54 @@ def _anchor_in_lines(norm_lines: list[str], norm_q: str, max_anchor: int = 40) -
     return []
 
 
-def _answer_end_from_text(norm_lines: list[str], qs: int, na: str) -> tuple[int | None, str]:
-    """纯文本兜底找旧答案尾行：要求前缀+尾串都落在 [q 行, 候选行] 片段内且长度不异常。"""
-    tail, pref = na[-12:], na[:12]
-    seg_budget = len(na) + 120
-    for i in range(qs - 1, min(len(norm_lines), qs - 1 + MAX_A_LINES)):
-        if tail not in norm_lines[i]:
+ADJACENT_LINES = 12  # 旧答案必须紧邻题行开头（容忍页码/分割线/空行），防同文后文重复命中
+
+
+def _find_answer_end(norm_lines: list[str], qs: int, na: str,
+                     max_lines: int = MAX_A_LINES) -> tuple[int | None, int | None, str]:
+    """在 [qs 行起] 的归一拼接文本中定位旧 a_text，返回 (end_line, start_line, reason)。
+
+    优先整段连续匹配；旧 a_text 与现行文本有页码/OCR 小差异时退回「前缀锚点 + 尾串」：
+    - 起点必须距 q 行 ≤ ADJACENT_LINES 行，防同文后文重复句/重复段落误锚；
+    - 尾串必须从起点之后开始，结束行即旧答案结束行；
+    - 超过 max_lines 未命中或起始过晚 → 人工队列。
+    """
+    window = min(len(norm_lines), qs - 1 + max_lines) - (qs - 1)
+    if window <= 0:
+        return None, None, "not_found"
+    seg = "".join(norm_lines[qs - 1:qs - 1 + window])
+    bounds = []
+    acc = 0
+    for s in norm_lines[qs - 1:qs - 1 + window]:
+        acc += len(s)
+        bounds.append(acc)
+
+    def line_at(pos: int) -> int:
+        return qs + next(j for j, b in enumerate(bounds) if b > pos)
+
+    p = seg.find(na)
+    if p >= 0 and line_at(p) <= qs + ADJACENT_LINES:
+        return line_at(p + len(na) - 1), line_at(p), "ok"
+    tail_len = min(20, max(4, len(na) // 2))
+    prefix_max = max(4, len(na) - tail_len)
+    first_late = None
+    for n in (20, 16, 12, 8, 6, 4):
+        if n > prefix_max:
             continue
-        seg = "".join(norm_lines[qs - 1:i + 1])
-        if pref in seg and len(seg) <= seg_budget:
-            return i + 1, "ok"
-        return None, "tail_prefix_mismatch"
-    return None, "tail_missing"
+        p2 = seg.find(na[:n])
+        if p2 < 0:
+            continue
+        start_line = line_at(p2)
+        if start_line > qs + ADJACENT_LINES:
+            first_late = first_late or start_line
+            continue
+        t = seg.find(na[-tail_len:], p2 + n)
+        if t >= 0:
+            return line_at(t + tail_len - 1), start_line, "ok_loose"
+        return None, start_line, "tail_not_found"
+    if first_late is not None:
+        return None, first_late, "late_match"
+    return None, (line_at(p) if p >= 0 else None), ("late_match" if p >= 0 else "not_found")
 
 
 def migrate_data(conn: sqlite3.Connection, corpus_root: Path, legacy_rows: list[dict],
@@ -170,14 +221,35 @@ def migrate_data(conn: sqlite3.Connection, corpus_root: Path, legacy_rows: list[
                     qs = cands[0]
                     rec["status"] = "anchor_unique"
                 elif len(cands) > 1:
-                    rec["status"] = "ambiguous"
-                    rec["anchor_candidates"] = cands[:10]
+                    # 旧答案整段连续匹配只在唯一候选后紧邻出现 → 消歧；否则进人工队列。
+                    # 优先“整段连续命中”(why=ok)，避免重复附录里的近似正文(ok_loose)抢占。
+                    picked, exact_picked = [], []
+                    if na:
+                        for c in cands:
+                            end, _st, why = _find_answer_end(norm_lines, c, na)
+                            if end is not None:
+                                picked.append((c, end))
+                                if why == "ok":
+                                    exact_picked.append((c, end))
+                    chosen = exact_picked if len(exact_picked) == 1 else (
+                        picked if len(picked) == 1 else [])
+                    if len(chosen) == 1:
+                        qs, resolved_a_end = chosen[0]
+                        rec["status"] = "anchor_unique"
+                        rec["disambiguated_by"] = "answer_contiguous"
+                        rec["_resolved_a_end"] = resolved_a_end
+                    else:
+                        rec["status"] = "ambiguous"
+                        rec["anchor_candidates"] = cands[:10]
                 else:
                     rec["status"] = "manual"
                     rec["reason"] = "anchor_not_found"
             if qs is not None:
                 rec["q_line_start"] = qs
-                a_end, a_status = _resolve_a_end(prod_text, lines, norm_lines, items, exact_hits, qs, na)
+                if "_resolved_a_end" in rec:
+                    a_end, a_status = rec.pop("_resolved_a_end"), "ok"
+                else:
+                    a_end, a_status = _resolve_a_end(norm_lines, qs, na)
                 rec["a_end_line"] = a_end
                 rec["a_status"] = a_status
             else:
@@ -196,24 +268,16 @@ def migrate_data(conn: sqlite3.Connection, corpus_root: Path, legacy_rows: list[
             "created_at": date.today().isoformat(), "docs": docs, "items": items_out}
 
 
-def _resolve_a_end(prod_text: str, lines: list[str], norm_lines: list[str], items: list[dict],
-                   exact_hits: list[int], qs: int, na: str) -> tuple[int | None, str]:
-    """旧答案尾行重锚：旧 a_text 为空→no_answer；否则要求前缀+尾串在候选片段内吻合。"""
+def _resolve_a_end(norm_lines: list[str], qs: int, na: str) -> tuple[int | None, str]:
+    """旧答案尾行重锚：旧 a_text 为空→no_answer；否则按整段连续匹配定位（起点须贴近 q 行）。"""
     if not na:
         return None, "no_answer"
     if len(na) < 10:
         return None, "too_short"
-    tail, pref = na[-12:], na[:12]
-    if len(exact_hits) == 1:
-        _, cand = item_bounds(prod_text, lines, items[exact_hits[0]].get("span") or (0, 0))
-        seg = "".join(norm_lines[qs - 1:cand])
-        if tail in seg and pref in seg:
-            return cand, "ok"
-        return None, "manual_current_differs"
-    cand, status = _answer_end_from_text(norm_lines, qs, na)
-    if cand is not None:
-        return cand, status
-    return None, f"manual_{status}"
+    end, _start, why = _find_answer_end(norm_lines, qs, na)
+    if end is not None:
+        return end, "ok"
+    return None, f"manual_{why}"
 
 
 def _base_item(row: dict, dh: str, source_kind: str, *, status: str, **extra) -> dict:
