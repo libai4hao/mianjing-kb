@@ -16,6 +16,7 @@ def benv(tmp_path, monkeypatch):
     md = tmp_path / "md"
     build.mkdir()
     md.mkdir()
+    monkeypatch.setattr(bc, "BUILD", build)
     monkeypatch.setattr(bc, "MD_ROOT", md)
     monkeypatch.setattr(bc, "PLAN_FILE", build / "backfill_a.json")
     monkeypatch.setattr(bc, "CONVERT_LOG", build / "backfill_convert_log.json")
@@ -33,20 +34,44 @@ def _fail_one(entry, extractor="pymupdf4llm"):
 
 def test_convert_never_unlinks_previous_pre_backup(benv, monkeypatch, capsys):
     """R6-23：上次在"旧 md 改名收走"后、写出新 md 前崩溃——bak 是原件唯一备份。
-    旧实现续跑遇同名 bak 直接 unlink，原件彻底丢失。修复：找不冲突落点，禁删旧备份。"""
-    md, entry = benv["md"], benv["entry"]
+    旧实现续跑遇同名 bak 直接 unlink，原件彻底丢失。修复：找不冲突落点，禁删旧备份。
+    2026-12-16：备份必须落在 MD_ROOT 之外的 backfill_md_backup，不能污染 20-题库MD。"""
+    md, entry, build = benv["md"], benv["entry"], benv["build"]
     monkeypatch.setattr(bc, "_run_one", _fail_one)
     tgt = bc._target_md(entry)
     tgt.parent.mkdir(parents=True, exist_ok=True)
-    assert tgt.parent.parent == md or tgt.is_relative_to(md)   # 落点必须仍在 md 根内
+    assert not tgt.is_relative_to(build / "backfill_md_backup")
     tgt.write_text("本次待收走的旧产物", encoding="utf-8")
-    bak = tgt.with_name(f"{tgt.stem}__pre{tgt.suffix}")
-    bak.write_text("上次崩溃留下的唯一原件备份", encoding="utf-8")
+    old_bak = build / "backfill_md_backup" / tgt.relative_to(md)
+    new_bak = old_bak.with_name(f"{old_bak.stem}__pre1{old_bak.suffix}")
+    old_bak = old_bak.with_name(f"{old_bak.stem}__pre{old_bak.suffix}")
+    old_bak.parent.mkdir(parents=True, exist_ok=True)
+    old_bak.write_text("上次崩溃留下的唯一原件备份", encoding="utf-8")
     bc.convert(limit=1)                                  # 跑完不抛
     capsys.readouterr()
-    assert bak.read_text(encoding="utf-8") == "上次崩溃留下的唯一原件备份"
-    moved = [p for p in tgt.parent.glob("*__pre*") if p != bak]
-    assert any(p.read_text(encoding="utf-8") == "本次待收走的旧产物" for p in moved)
+    assert old_bak.read_text(encoding="utf-8") == "上次崩溃留下的唯一原件备份"
+    moved = [p for p in tgt.parent.glob("*__pre*")]
+    assert moved == []                                   # 不再把备份留在 20-题库MD
+    assert new_bak.read_text(encoding="utf-8") == "本次待收走的旧产物"
+
+
+def test_convert_skips_when_backup_fails(benv, monkeypatch, capsys):
+    """旧 MD 备份失败时必须跳过该件，不能让转换器覆盖唯一旧产物。"""
+    entry = benv["entry"]
+    tgt = bc._target_md(entry)
+    tgt.parent.mkdir(parents=True, exist_ok=True)
+    tgt.write_text("唯一旧产物", encoding="utf-8")
+    monkeypatch.setattr(bc, "_backup_old_md", lambda _t: None)
+
+    def boom(_e, extractor="pymupdf4llm"):
+        raise AssertionError("备份失败后不应再调用转换器")
+
+    monkeypatch.setattr(bc, "_run_one", boom)
+    bc.convert(limit=1)
+    capsys.readouterr()
+    assert tgt.read_text(encoding="utf-8") == "唯一旧产物"
+    log = json.loads((benv["build"] / "backfill_convert_log.json").read_text(encoding="utf-8"))
+    assert log and log[0]["ok"] is False and "备份失败" in log[0]["err"]
 
 
 def test_convert_log_written_atomically(benv, monkeypatch, capsys):

@@ -30,6 +30,8 @@ from pathlib import Path
 from mianjing_kb.kb import status
 
 HASH_SUFFIX = re.compile(r"(?:__|_)([0-9a-f]{8})$")
+# backfill_convert 历史备份：<stem>__pre.md / __pre1.md；只能留档，不能当孤儿 MD 进题池
+PRE_BACKUP_RE = re.compile(r"__pre\d*$", re.IGNORECASE)
 MD_EXTS = (".md", ".txt")
 
 
@@ -97,6 +99,7 @@ def build(conn, md_root: Path) -> Mapping:
     root_r = root.resolve()
     paths: list[Path] = []
     outside_root = 0
+    skipped_backups = 0
     if root.exists():
         for p in sorted(root.rglob("*.md")):
             # md 是产物目录：软链/junction 指向语料外时，正文与身份都不该进库（越界读取）
@@ -107,13 +110,16 @@ def build(conn, md_root: Path) -> Mapping:
             except OSError:
                 outside_root += 1
                 continue
+            if PRE_BACKUP_RE.search(p.stem):
+                skipped_backups += 1
+                continue
             paths.append(p)
     hashed_sibling: dict[tuple[Path, str], Path] = {}
     for p in paths:
         if HASH_SUFFIX.search(p.stem):
             hashed_sibling[(p.parent, _norm(base_stem(p.stem)))] = p
     stats = {"md_files": len(paths), "by_hash8": 0, "by_stem": 0, "ambiguous": 0, "orphans": 0,
-             "outside_root": outside_root}
+             "outside_root": outside_root, "skipped_backups": skipped_backups}
     conflicts, orphans_list, old_siblings = [], [], []
     for p in paths:
         rel = p.relative_to(md_root).as_posix()

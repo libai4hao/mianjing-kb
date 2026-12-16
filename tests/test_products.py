@@ -97,3 +97,21 @@ def test_sync_mapping_records_md_and_orphan(tmp_path):
     assert n2 >= 2
     assert products.get(conn, mdmap.mirror_hash("题库/孤儿.md"))["text_source"] == "orphan"
     conn.close()
+
+
+def test_mdmap_skips_pre_backup_pollution(tmp_path):
+    """历史 __pre 备份是原件留档，不是孤儿 MD；mdmap 必须跳过，避免再次抽成题。"""
+    conn = kbdb.connect(tmp_path / "kb.sqlite")
+    md_root = tmp_path / "md"
+    (md_root / "题库").mkdir(parents=True)
+    (md_root / "题库" / "正常.md").write_text("1. 正常题？\n\n答。", encoding="utf-8")
+    (md_root / "题库" / "甲__pre.md").write_text("1. 备份题？\n\n答。", encoding="utf-8")
+    (md_root / "题库" / "甲__pre1.md").write_text("1. 又是备份？\n\n答。", encoding="utf-8")
+    m = mdmap.build(conn, md_root)
+    assert m.report["md_files"] == 1
+    assert m.report["skipped_backups"] == 2
+    assert m.report["orphans"] == 1                     # 仅 正常.md 无源，属孤儿
+    assert [rel for rel, _p in m.orphans.values()] == ["题库/正常.md"]
+    assert list(m.by_doc) == []
+    assert [p["rel"] for p in m.products] == ["题库/正常.md"]
+    conn.close()

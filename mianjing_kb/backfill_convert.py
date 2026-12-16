@@ -36,7 +36,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "mianjing_kb"))
 from mianjing_kb.kb import (  # noqa: E402
-    config, db as kbdb, hashing, paths, status, textmetrics, wlock)
+    config, db as kbdb, hashing, mdmap, paths, status, textmetrics, wlock)
 
 BUILD = Path(config.BUILD_DIR)
 LEDGER = Path(config.DB_PATH)
@@ -52,6 +52,8 @@ CONVERTER = _REPO_CONVERTER if _REPO_CONVERTER.is_file() else _CORPUS_CONVERTER
 PLAN_FILE = BUILD / "backfill_a.json"
 CONVERT_LOG = BUILD / "backfill_convert_log.json"
 OCR_LIST_FILE = BUILD / "ocr_needed_backfill.json"
+# 旧 MD 备份必须放在派生目录之外；写进 20-题库MD 会被 mdmap 当孤儿 MD 再抽取
+MD_BACKUP_DIRNAME = "backfill_md_backup"
 
 CAT_MAP = {"题库": "题库", "真题": "真题", "面经": "面经", "个人面经": "个人面经", "专题笔记": "专题笔记"}
 NOW = lambda: datetime.now().strftime("%Y-%m-%dT%H:%M:%S")  # noqa: E731
@@ -90,6 +92,8 @@ def build_plan() -> list[dict]:
     md_by_stem: dict[str, list[str]] = {}
     if MD_ROOT.exists():
         for p in MD_ROOT.rglob("*.md"):
+            if mdmap.PRE_BACKUP_RE.search(p.stem):
+                continue
             rel = p.relative_to(MD_ROOT).as_posix()
             md_by_stem.setdefault(_stem(p.name), []).append(rel)
     qs = _search_hashes()
@@ -207,6 +211,39 @@ def _rename_to_hashed(entry: dict) -> Path | None:
         return t
 
 
+def _backup_old_md(tgt: Path) -> Path | None:
+    """把将被重转覆盖的旧 MD 收进 build/backfill_md_backup，保留相对层级。
+
+    绝不能落在 MD_ROOT 里：`__pre` 文件会被 mdmap 当孤儿 MD 再次抽取，污染题池。
+    已有同名备份时顺延 `__pre1`…（R6-23：不覆盖/删除历史唯一原件备份）。
+    """
+    try:
+        rel = tgt.relative_to(MD_ROOT)
+    except ValueError:
+        return None
+    root = Path(BUILD) / MD_BACKUP_DIRNAME
+    dst = root / rel
+    n = 0
+    while True:
+        bak = dst.with_name(f"{dst.stem}__pre{n}{dst.suffix}" if n
+                            else f"{dst.stem}__pre{dst.suffix}")
+        if not bak.exists():
+            break
+        n += 1
+    try:
+        bak.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            tgt.rename(bak)
+        except OSError:
+            # BUILD 与 MD_ROOT 跨盘时 rename 会失败；shutil.move 先复制再删源。
+            shutil.move(str(tgt), str(bak))
+        return bak
+    except OSError as ex:
+        print(f"[warn] 旧 MD 备份失败（保留原文件，不覆盖）：{tgt} -> {bak}: {ex}",
+              file=sys.stderr)
+        return None
+
+
 def rehash_existing() -> None:
     """给已转好但还没带 hash 后缀的 md 补改名（断点续跑前的一次性修正）。"""
     log = json.loads(CONVERT_LOG.read_text(encoding="utf-8")) if CONVERT_LOG.exists() else []
@@ -245,17 +282,18 @@ def convert(limit: int = 0, only_pdf: bool = False) -> None:
         if tgt.exists():
             # R6-23（2026-11-30 审核）：旧实现 bak.unlink() 会把上次崩溃留下的
             # **唯一原件备份**删掉。已存在就顺延找不冲突落点，禁删旧备份。
-            n = 0
-            while True:
-                bak = tgt.with_name(f"{tgt.stem}__pre{n}{tgt.suffix}" if n
-                                    else f"{tgt.stem}__pre{tgt.suffix}")
-                if not bak.exists():
-                    break
-                n += 1
-            try:
-                tgt.rename(bak)
-            except OSError:
-                pass
+            # 2026-12-16：备份移出 MD_ROOT，避免 __pre 被 mdmap 当孤儿 MD 再抽取。
+            if _backup_old_md(tgt) is None:
+                # 备份失败时不能继续转换：目标仍存在，写新 MD 会覆盖唯一旧产物。
+                fail += 1
+                rec = {"rel": e["rel"], "doc_hash": e["doc_hash"], "at": NOW(),
+                       "md": None, "ok": False, "err": "旧 MD 备份失败，拒绝覆盖"}
+                log = [l for l in log if l["rel"] != e["rel"]] + [rec]
+                ocr.append({"rel": e["rel"], "file_name": e["title"], "why": rec["err"]})
+                atomic_write_text(CONVERT_LOG, json.dumps(log, ensure_ascii=False, indent=1),
+                                  encoding="utf-8")
+                print(f"[{i+1}/{len(todo)}] FAIL {e['rel']} {rec['err']}", flush=True)
+                continue
         r = _run_one(e)
         if r is None or not r.get("ok") and r.get("extractor") == "pymupdf4llm":
             r2 = _run_one(e, "pypdf")
