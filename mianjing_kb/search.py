@@ -58,6 +58,27 @@ RAG_FUSED_MAX = 48        # 去重前融合候选上限（原为 24）
 # 权重再低（≤0.55）反向下降。只作用于 hybrid_search 主路径，rrf_fuse 默认仍等权。
 HYBRID_KW_WEIGHT = 0.85
 
+# S3b-deep（2026-12-18）：三条深漏召回（golden#36 GET POST / golden#39 索引 / var09）
+# 的窄修复。calibration only 离线实测（不改 holdout）：
+# 1) 口语归一仅做窄词表（只把"咋办/咋整/咋弄"→"怎么办"），不要泛化"啥→什么"——
+#    var03 "redis有啥优点缺点" 泛化后从 top20 内跌出（回归）。
+# 2) 关键词阶梯：前面几级只用 1~4 条命中时（golden#36 的整句短语层仅 3 条无关行）
+#    会阻断 n-gram 兜底层；不足 KEYWORD_FALLBACK_MIN_ROWS 时改用 n-gram 结果。
+# 3) 向量 OOV 碰撞：bge-small-zh 把词表外拉丁词映射成同一个 [UNK] 向量，
+#    "GET POST" 的前两条近邻 distance 都是 0.0（Two Sum / Bloom Filter）。两条近零距离
+#    且关键词精确层很薄时降级纯关键词（→ insufficient=None 未判过，不误报"资料充分"）。
+QUERY_COLLOQUIAL_MAP = (("咋办", "怎么办"), ("咋整", "怎么办"), ("咋弄", "怎么办"))
+KEYWORD_FALLBACK_MIN_ROWS = 5
+VEC_OOV_COLLISION_EPS = 0.005
+
+
+def normalize_query_text(query: str) -> str:
+    """查询侧归一：在索引同口径 normalize_search_text 之上做窄口语词替换。"""
+    out = normalize_search_text(query or "")
+    for src, dst in QUERY_COLLOQUIAL_MAP:
+        out = out.replace(src, dst)
+    return out
+
 
 class FilterUnavailable(RuntimeError):
     """过滤字段在当前库里几乎没有数据，继续过滤只会得到误导性的空结果。"""
@@ -257,7 +278,7 @@ def keyword_search(con, query: str, limit: int = 10, topic: str | None = None,
                    tags=None, allow_entity_route: bool = True,
                    allow_ngram_fallback: bool = True) -> list[dict]:
     # 查询侧与索引侧必须同口径归一（build_db 写库时已做部首归一）
-    query = normalize_search_text(query)
+    query = normalize_query_text(query)
     _guard_quality_filter(con, quality)
     filt, params = _sql_filters(topic, qtype, difficulty, position, quality, tags)
     filt = _visibility_filter(con) + filt
@@ -306,12 +327,18 @@ def keyword_search(con, query: str, limit: int = 10, topic: str | None = None,
         rows = run_like([query])
     if not rows and route:
         rows = run_like(route)
-    if not rows and allow_ngram_fallback:
-        # P0-2：前四级都空（自然语言问句的常态）→ 拉丁词项 + 中文 3-gram 的 OR 检索，
-        # 按 bm25 排序取前 N。放在最后是为了不改动已有查询的命中口径。
+    if (allow_ngram_fallback and len(rows) < KEYWORD_FALLBACK_MIN_ROWS
+            and not (route and rows)
+            and not any(query.lower() in (r["q_text"] or "").lower() for r in rows)):
+        # P0-2：前面几级没有命中或只命中极少（<KEYWORD_FALLBACK_MIN_ROWS）时→ 拉丁词项 +
+        # 中文 3-gram 的 OR 检索，按 bm25 排序取前 N。小命中时精确层往往是无关噪声行，
+        # 会阻断 ngram 兜底；只有 ngram 返回更多行时才替换，避免丢掉精确命中的金标。
+        # 实体词路由已精确命中、或精确层题面本身包含整句查询时不替换（既有口径）。
         terms = ngram_terms(query)
         if len(terms) >= 2:
-            rows = run_fts(_or_fts_query(terms))
+            ng = run_fts(_or_fts_query(terms))
+            if len(ng) > len(rows):
+                rows = ng
     return [dict(r) for r in rows]
 
 
@@ -339,7 +366,7 @@ def vector_search(con, query: str, limit: int = 10, topic: str | None = None,
     from mianjing_kb.embed_questions import embed_texts, vec_metadata_ready  # 惰性加载模型
     try:
         # 与索引侧同口径归一：库里 11.21% 的题面含康熙部首，不归一会让向量通道也失明
-        vec = embed_texts([normalize_search_text(query)])[0]
+        vec = embed_texts([normalize_query_text(query)])[0]
     except Exception as ex:  # noqa: BLE001 —— 模型下载/ONNX/推理失败统一视为可降级
         raise VectorUnavailable(f"向量模型不可用：{type(ex).__name__}: {ex}") from ex
     # 评审 T71：扩展可 import 但 `load()` 失败时（`_con()` 已降级），vec0 虚表不可用，
@@ -520,6 +547,24 @@ def hybrid_search(con, query: str, limit: int = 10, topic: str | None = None,
         return kw_fallback()
     if diagnostics is not None:
         diagnostics["vector"] = "ok"
+    # S3b-deep：向量 OOV 碰撞降级。前两条近邻距离都 ≈0（余弦 1.0）且关键词精确层
+    # （关掉 ngram 兜底）不足 KEYWORD_FALLBACK_MIN_ROWS 时，向量路是词表外拉丁词的
+    # 同向量垃圾（"GET POST"→Two Sum/Bloom Filter）；此时丢弃向量路做纯 kw（ngram 兜底），
+    # 且 relevance_checked=False（没判过，不要误报"资料充分"）。精确层充足时不降级
+    # （"Spring Boot" 虽也碰撞，但需要向量路补召回，金标才能进 top20）。
+    collision = (len(vs) >= 2
+                 and vs[0].get("distance") is not None and vs[1].get("distance") is not None
+                 and vs[0]["distance"] <= VEC_OOV_COLLISION_EPS
+                 and vs[1]["distance"] <= VEC_OOV_COLLISION_EPS)
+    if collision:
+        precise = keyword_search(con, query, pool, topic, qtype, difficulty, position,
+                                 quality, tags, allow_entity_route=False,
+                                 allow_ngram_fallback=False)
+        if len(precise) < KEYWORD_FALLBACK_MIN_ROWS:
+            vs = []
+            if diagnostics is not None:
+                diagnostics["vector"] = "oov_collision_kw_only"
+                diagnostics["relevance_checked"] = False
     # P0-3：弃答判定用**向量通道**的最近距离（融合前、实体聚焦前），
     # 不能用融合后的 top-N——RRF 会把最相近的向量行挤到 kw 行后面，误判成"没有相近题"。
     best_distance = min((r.get("distance") for r in vs if r.get("distance") is not None),
