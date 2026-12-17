@@ -1122,7 +1122,7 @@ def _qnorm_len(s: str) -> int:
 
 def _is_promo(s: str) -> bool:
     """致谢/招聘/推广短行判定：强特征直接命中；弱词只在不像题目时命中。"""
-    if RE_PROMO_SIGNATURE.search(s):
+    if RE_PROMO_SIGNATURE.search(s) and not _looks_questionish(s):
         return True
     if len(s) > 40:
         return False

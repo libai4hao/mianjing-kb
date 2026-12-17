@@ -95,6 +95,20 @@ UDP 无连接。
     assert "面向连接的协议" in v2["items"][0]["a"]
 
 
+def test_v2_author_footer_signature_does_not_drop_questionish_line():
+    """含页脚关键词的真问句不能被作者签名规则误删。"""
+    md = """1. 如何让面试不再难？
+
+准备项目复盘和表达训练。
+
+2. 什么是TCP？
+
+TCP 是面向连接的协议。
+"""
+    v2 = chunker.chunk_v2(md)
+    assert [it["q"] for it in v2["items"]] == ["如何让面试不再难？", "什么是TCP？"]
+
+
 def test_v2_heading_and_promo_question_kept():
     """`## 2.` 保持标题边界；含「广告/招聘」的真题目不被当推广行删掉。"""
     md = """1. 什么是TCP？
