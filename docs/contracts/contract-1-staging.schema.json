@@ -3,17 +3,68 @@
   "$id": "https://mianjing-kb.local/contracts/contract-1-staging.schema.json",
   "title": "面经 RAG 契约 1：语料投递台账行（31-收件箱/.kb-staging/manifest.jsonl，每行一个 JSON）",
   "type": "object",
-  "required": ["schema_version", "source_path", "staged_path", "kind", "sha256", "action", "staged_at"],
+  "required": [
+    "schema_version",
+    "source_path",
+    "staged_path",
+    "kind",
+    "sha256",
+    "action",
+    "staged_at"
+  ],
   "properties": {
-    "schema_version": {"const": "1"},
-    "source_path": {"type": "string", "minLength": 1},
-    "staged_path": {"type": "string", "minLength": 1},
-    "renamed_from": {"type": ["string", "null"]},
-    "kind": {"type": "string", "enum": ["md", "html", "pdf", "docx", "doc", "rtf", "ppt", "pptx"]},
-    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-    "action": {"type": "string", "enum": ["staged", "renamed", "skipped_duplicate"]},
-    "assets_dir": {"type": ["string", "null"]},
-    "staged_at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"}
+    "schema_version": {
+      "const": "1"
+    },
+    "source_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "staged_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "renamed_from": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "md",
+        "html",
+        "pdf",
+        "docx",
+        "doc",
+        "rtf",
+        "ppt",
+        "pptx"
+      ]
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "staged",
+        "renamed",
+        "skipped_duplicate"
+      ]
+    },
+    "assets_dir": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "staged_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+    }
   },
-  "additionalProperties": true
+  "additionalProperties": false
 }

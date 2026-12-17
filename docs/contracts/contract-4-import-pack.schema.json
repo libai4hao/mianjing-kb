@@ -3,21 +3,52 @@
   "$id": "https://mianjing-kb.local/contracts/contract-4-import-pack.schema.json",
   "title": "面经 RAG 契约 4：mj-chunk-repair 产出的 import_pack/pack.json（mianjing-kb kb import-pack 消费）",
   "type": "object",
-  "required": ["schema_version", "pack_id", "producer", "producer_version", "created_at", "kb_revision", "ops"],
+  "required": [
+    "schema_version",
+    "pack_id",
+    "producer",
+    "producer_version",
+    "created_at",
+    "kb_revision",
+    "ops"
+  ],
   "properties": {
-    "schema_version": {"const": "1"},
-    "pack_id": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
-    "producer": {"type": "string", "minLength": 1},
-    "producer_version": {"type": "string", "minLength": 1},
-    "created_at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"},
+    "schema_version": {
+      "const": "1"
+    },
+    "pack_id": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "producer": {
+      "type": "string",
+      "minLength": 1
+    },
+    "producer_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "created_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+    },
     "kb_revision": {
       "type": "object",
-      "required": ["commit", "identity_fingerprint"],
+      "required": [
+        "commit",
+        "identity_fingerprint"
+      ],
       "properties": {
-        "commit": {"type": "string", "minLength": 1},
-        "identity_fingerprint": {"type": "string", "minLength": 1}
+        "commit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "identity_fingerprint": {
+          "type": "string",
+          "minLength": 1
+        }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     },
     "ops": {
       "type": "array",
@@ -26,86 +57,243 @@
         "oneOf": [
           {
             "type": "object",
-            "required": ["op_id", "op", "doc_hash", "source_batch", "question", "answer"],
+            "required": [
+              "op_id",
+              "op",
+              "doc_hash",
+              "source_batch",
+              "question",
+              "answer"
+            ],
             "properties": {
-              "op_id": {"type": "string", "minLength": 1},
-              "op": {"const": "insert"},
-              "doc_hash": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
-              "source_batch": {"type": "string", "enum": ["mjrepair-fill", "mjrepair-repair"]},
-              "question": {"type": "string", "minLength": 1},
-              "answer": {"type": "string", "minLength": 1},
-              "seq_hint": {"type": "integer", "minimum": 0},
-              "span_start": {"type": "integer", "minimum": 0},
-              "span_end": {"type": "integer", "minimum": 0},
-              "qtype": {"type": ["string", "null"]},
-              "conf": {"type": ["number", "null"]},
-              "origin": {"type": ["string", "null"]},
-              "evidence": {"type": ["string", "null"]}
+              "op_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "const": "insert"
+              },
+              "doc_hash": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{16}$"
+              },
+              "source_batch": {
+                "type": "string",
+                "enum": [
+                  "mjrepair-fill",
+                  "mjrepair-repair"
+                ]
+              },
+              "question": {
+                "type": "string",
+                "minLength": 1
+              },
+              "answer": {
+                "type": "string",
+                "minLength": 1
+              },
+              "seq_hint": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "span_start": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "span_end": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "qtype": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "conf": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "origin": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "evidence": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
             },
-            "additionalProperties": true
+            "additionalProperties": false
           },
           {
             "type": "object",
-            "required": ["op_id", "op", "old_q_key", "source_batch", "answer"],
+            "required": [
+              "op_id",
+              "op",
+              "old_q_key",
+              "source_batch",
+              "answer"
+            ],
             "properties": {
-              "op_id": {"type": "string", "minLength": 1},
-              "op": {"const": "update"},
-              "old_q_key": {"type": "string", "pattern": "^[0-9a-f]{16}:[0-9a-f]{16}$"},
-              "source_batch": {"type": "string", "enum": ["mjrepair-fill", "mjrepair-repair"]},
-              "answer": {"type": "string", "minLength": 1},
-              "note": {"type": "string"},
-              "carry_overlay_to": {"type": "string", "pattern": "^[0-9a-f]{16}:[0-9a-f]{16}$"}
+              "op_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "const": "update"
+              },
+              "old_q_key": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{16}:[0-9a-f]{16}$"
+              },
+              "source_batch": {
+                "type": "string",
+                "enum": [
+                  "mjrepair-fill",
+                  "mjrepair-repair"
+                ]
+              },
+              "answer": {
+                "type": "string",
+                "minLength": 1
+              },
+              "note": {
+                "type": "string"
+              },
+              "carry_overlay_to": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{16}:[0-9a-f]{16}$"
+              }
             },
-            "additionalProperties": true
+            "additionalProperties": false
           },
           {
             "type": "object",
-            "required": ["op_id", "op", "old_q_key", "source_batch", "new_questions"],
+            "required": [
+              "op_id",
+              "op",
+              "old_q_key",
+              "source_batch",
+              "new_questions"
+            ],
             "properties": {
-              "op_id": {"type": "string", "minLength": 1},
-              "op": {"const": "replace"},
-              "old_q_key": {"type": "string", "pattern": "^[0-9a-f]{16}:[0-9a-f]{16}$"},
-              "source_batch": {"type": "string", "enum": ["mjrepair-fill", "mjrepair-repair"]},
+              "op_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "const": "replace"
+              },
+              "old_q_key": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{16}:[0-9a-f]{16}$"
+              },
+              "source_batch": {
+                "type": "string",
+                "enum": [
+                  "mjrepair-fill",
+                  "mjrepair-repair"
+                ]
+              },
               "new_questions": {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": 1,
-                "items": {"$ref": "#/$defs/new_question"}
+                "items": {
+                  "$ref": "#/$defs/new_question"
+                }
               },
-              "note": {"type": "string"},
-              "carry_overlay_to": {"type": "string", "pattern": "^[0-9a-f]{16}:[0-9a-f]{16}$"}
+              "note": {
+                "type": "string"
+              },
+              "carry_overlay_to": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{16}:[0-9a-f]{16}$"
+              }
             },
-            "additionalProperties": true
+            "additionalProperties": false
           },
           {
             "type": "object",
-            "required": ["op_id", "op", "old_q_key", "source_batch", "new_questions"],
+            "required": [
+              "op_id",
+              "op",
+              "old_q_key",
+              "source_batch",
+              "new_questions"
+            ],
             "properties": {
-              "op_id": {"type": "string", "minLength": 1},
-              "op": {"const": "split"},
-              "old_q_key": {"type": "string", "pattern": "^[0-9a-f]{16}:[0-9a-f]{16}$"},
-              "source_batch": {"type": "string", "enum": ["mjrepair-fill", "mjrepair-repair"]},
+              "op_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "const": "split"
+              },
+              "old_q_key": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{16}:[0-9a-f]{16}$"
+              },
+              "source_batch": {
+                "type": "string",
+                "enum": [
+                  "mjrepair-fill",
+                  "mjrepair-repair"
+                ]
+              },
               "new_questions": {
                 "type": "array",
                 "minItems": 2,
-                "items": {"$ref": "#/$defs/new_question"}
+                "items": {
+                  "$ref": "#/$defs/new_question"
+                }
               },
-              "note": {"type": "string"},
-              "carry_overlay_to": {"type": "string", "pattern": "^[0-9a-f]{16}:[0-9a-f]{16}$"}
+              "note": {
+                "type": "string"
+              },
+              "carry_overlay_to": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{16}:[0-9a-f]{16}$"
+              }
             },
-            "additionalProperties": true
+            "additionalProperties": false
           },
           {
             "type": "object",
-            "required": ["op_id", "op", "old_q_key", "note"],
+            "required": [
+              "op_id",
+              "op",
+              "old_q_key",
+              "note"
+            ],
             "properties": {
-              "op_id": {"type": "string", "minLength": 1},
-              "op": {"const": "retire"},
-              "old_q_key": {"type": "string", "pattern": "^[0-9a-f]{16}:[0-9a-f]{16}$"},
-              "note": {"type": "string", "minLength": 1},
-              "carry_overlay_to": {"type": "string", "pattern": "^[0-9a-f]{16}:[0-9a-f]{16}$"}
+              "op_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "const": "retire"
+              },
+              "old_q_key": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{16}:[0-9a-f]{16}$"
+              },
+              "note": {
+                "type": "string",
+                "minLength": 1
+              },
+              "carry_overlay_to": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{16}:[0-9a-f]{16}$"
+              }
             },
-            "additionalProperties": true
+            "additionalProperties": false
           }
         ]
       }
@@ -114,15 +302,30 @@
   "$defs": {
     "new_question": {
       "type": "object",
-      "required": ["question", "answer"],
+      "required": [
+        "question",
+        "answer"
+      ],
       "properties": {
-        "question": {"type": "string", "minLength": 1},
-        "answer": {"type": "string", "minLength": 1},
-        "seq_hint": {"type": "integer", "minimum": 0},
-        "q_key": {"type": "string", "pattern": "^[0-9a-f]{16}:[0-9a-f]{16}$"}
+        "question": {
+          "type": "string",
+          "minLength": 1
+        },
+        "answer": {
+          "type": "string",
+          "minLength": 1
+        },
+        "seq_hint": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "q_key": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}:[0-9a-f]{16}$"
+        }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
-  "additionalProperties": true
+  "additionalProperties": false
 }

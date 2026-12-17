@@ -3,113 +3,345 @@
   "$id": "https://mianjing-kb.local/contracts/contract-3-answer.schema.json",
   "title": "面经 RAG 契约 3：localrag 带引用作答响应（S3a 脚本与 S3b POST /answer 同构）",
   "type": "object",
-  "required": ["schema_version", "request_id", "answer", "refused", "refuse_reason", "relevance_checked", "answer_basis", "citations", "grounding", "diagnostics", "usage"],
+  "required": [
+    "schema_version",
+    "request_id",
+    "answer",
+    "refused",
+    "refuse_reason",
+    "relevance_checked",
+    "answer_basis",
+    "citations",
+    "grounding",
+    "diagnostics",
+    "usage"
+  ],
   "properties": {
-    "schema_version": {"const": "1"},
-    "request_id": {"type": "string", "minLength": 1},
-    "answer": {"type": "string"},
-    "refused": {"type": "boolean"},
-    "refuse_reason": {"type": ["string", "null"], "enum": ["insufficient", "rerank_low", "grounding_fail", null]},
-    "relevance_checked": {"type": "boolean"},
-    "answer_basis": {"type": ["string", "null"], "enum": ["source", "mixed", "llm_only", null]},
+    "schema_version": {
+      "const": "1"
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "answer": {
+      "type": "string"
+    },
+    "refused": {
+      "type": "boolean"
+    },
+    "refuse_reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "insufficient",
+        "rerank_low",
+        "grounding_fail",
+        null
+      ]
+    },
+    "relevance_checked": {
+      "type": "boolean"
+    },
+    "answer_basis": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "source",
+        "mixed",
+        "llm_only",
+        null
+      ]
+    },
     "citations": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["n", "qid", "q_key", "question", "source", "source_path", "answer_source", "retrieval_rank", "rerank_score"],
+        "required": [
+          "n",
+          "qid",
+          "q_key",
+          "question",
+          "source",
+          "source_path",
+          "answer_source",
+          "retrieval_rank",
+          "rerank_score"
+        ],
         "properties": {
-          "n": {"type": "integer", "minimum": 1},
-          "qid": {"type": "integer", "minimum": 1},
-          "q_key": {"type": "string", "minLength": 1},
-          "question": {"type": "string"},
-          "source": {"type": ["string", "null"]},
-          "source_path": {"type": ["string", "null"]},
-          "answer_source": {"type": "string", "enum": ["", "llm", "llm_refused"]},
-          "retrieval_rank": {"type": "integer", "minimum": 1},
-          "rerank_score": {"type": ["number", "null"]}
+          "n": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "qid": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "q_key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "question": {
+            "type": "string"
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "answer_source": {
+            "type": "string",
+            "enum": [
+              "",
+              "llm",
+              "llm_refused"
+            ]
+          },
+          "retrieval_rank": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "rerank_score": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
         },
-        "additionalProperties": true
+        "additionalProperties": false
       }
     },
     "grounding": {
       "type": "object",
-      "required": ["ok", "reasons", "unknown_refs", "uncited_numbers", "echoed_instruction"],
+      "required": [
+        "ok",
+        "reasons",
+        "unknown_refs",
+        "uncited_numbers",
+        "echoed_instruction"
+      ],
       "properties": {
-        "ok": {"type": "boolean"},
+        "ok": {
+          "type": "boolean"
+        },
         "reasons": {
           "type": "array",
-          "items": {"type": "string", "enum": ["no_citation", "unknown_ref", "number_not_in_context", "echoed_instruction"]}
+          "items": {
+            "type": "string",
+            "enum": [
+              "no_citation",
+              "unknown_ref",
+              "number_not_in_context",
+              "echoed_instruction"
+            ]
+          }
         },
-        "unknown_refs": {"type": "array", "items": {"type": "integer"}},
-        "uncited_numbers": {"type": "array", "items": {"type": "string"}},
-        "echoed_instruction": {"type": ["string", "null"]}
+        "unknown_refs": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "uncited_numbers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "echoed_instruction": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     },
     "diagnostics": {
       "type": "object",
-      "required": ["retrieval", "rerank", "budget", "grounding"],
+      "required": [
+        "retrieval",
+        "rerank",
+        "budget",
+        "grounding"
+      ],
       "properties": {
         "retrieval": {
           "type": "object",
-          "required": ["candidates", "context_chars", "insufficient", "relevance_checked"],
+          "required": [
+            "candidates",
+            "context_chars",
+            "insufficient",
+            "relevance_checked"
+          ],
           "properties": {
-            "candidates": {"type": "integer", "minimum": 0},
-            "context_chars": {"type": "integer", "minimum": 0},
-            "insufficient": {"type": ["boolean", "null"]},
-            "relevance_checked": {"type": "boolean"}
+            "candidates": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "context_chars": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "insufficient": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "relevance_checked": {
+              "type": "boolean"
+            }
           },
-          "additionalProperties": true
+          "additionalProperties": false
         },
         "rerank": {
           "type": "object",
-          "required": ["enabled", "degraded", "min_score", "threshold_used", "top_score"],
+          "required": [
+            "enabled",
+            "degraded",
+            "min_score",
+            "threshold_used",
+            "top_score"
+          ],
           "properties": {
-            "enabled": {"type": "boolean"},
-            "degraded": {"type": "boolean"},
-            "min_score": {"type": ["number", "null"]},
-            "threshold_used": {"type": ["number", "null"]},
-            "top_score": {"type": ["number", "null"]}
+            "enabled": {
+              "type": "boolean"
+            },
+            "degraded": {
+              "type": "boolean"
+            },
+            "min_score": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "threshold_used": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "top_score": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
           },
-          "additionalProperties": true
+          "additionalProperties": false
         },
         "budget": {
           "type": "object",
-          "required": ["max_context_tokens", "estimate_used", "kept", "dropped", "num_ctx"],
+          "required": [
+            "max_context_tokens",
+            "estimate_used",
+            "kept",
+            "dropped",
+            "num_ctx"
+          ],
           "properties": {
-            "max_context_tokens": {"type": "integer", "minimum": 0},
-            "estimate_used": {"type": "integer", "minimum": 0},
-            "kept": {"type": "integer", "minimum": 0},
-            "dropped": {"type": "integer", "minimum": 0},
-            "num_ctx": {"type": "integer", "minimum": 1}
+            "max_context_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "estimate_used": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "kept": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "dropped": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "num_ctx": {
+              "type": "integer",
+              "minimum": 1
+            }
           },
-          "additionalProperties": true
+          "additionalProperties": false
         },
         "grounding": {
           "type": "object",
-          "required": ["strict", "reasons"],
+          "required": [
+            "strict",
+            "reasons"
+          ],
           "properties": {
-            "strict": {"type": "boolean"},
-            "reasons": {"type": "array", "items": {"type": "string"}}
+            "strict": {
+              "type": "boolean"
+            },
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
           },
-          "additionalProperties": true
+          "additionalProperties": false
         }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     },
     "usage": {
       "type": "object",
-      "required": ["retriever_ms", "rerank_ms", "generate_ms", "total_ms", "profile", "model"],
+      "required": [
+        "retriever_ms",
+        "rerank_ms",
+        "generate_ms",
+        "total_ms",
+        "profile",
+        "model"
+      ],
       "properties": {
-        "retriever_ms": {"type": ["number", "null"]},
-        "rerank_ms": {"type": ["number", "null"]},
-        "generate_ms": {"type": ["number", "null"]},
-        "total_ms": {"type": ["number", "null"]},
-        "profile": {"type": "string"},
-        "model": {"type": "string"}
+        "retriever_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "rerank_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "generate_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "total_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "profile": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
-  "additionalProperties": true
+  "additionalProperties": false
 }

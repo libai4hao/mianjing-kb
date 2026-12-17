@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -35,6 +36,7 @@ EXAMPLE_FILES = {
     "3": EXAMPLES / "contract3_answer.json",
     "4": EXAMPLES / "contract4_pack.json",
 }
+REFUSED_EXAMPLE = EXAMPLES / "contract3_answer_refused.json"
 
 
 # ---------- 无依赖的最小 JSON Schema 校验器（覆盖本目录 schema 用到的关键字） ----------
@@ -212,10 +214,93 @@ def test_contract4_example_valid_and_semantics():
             assert op.get("source_batch") in {"mjrepair-fill", "mjrepair-repair"}
 
 
+def test_refused_answer_fixture_has_null_answer_basis_and_validates():
+    doc = _load_json(REFUSED_EXAMPLE)
+    assert validate(doc, _load_schema("3")) == []
+    assert doc["schema_version"] == EXPECTED_VERSION
+    assert doc["refused"] is True and doc["refuse_reason"] == "insufficient"
+    assert doc["answer_basis"] is None and doc["citations"] == []
+    assert doc["diagnostics"]["retrieval"]["insufficient"] is True
+    assert doc["diagnostics"]["budget"]["kept"] == 0
+    if LOCALRAG_REFUSED_FIXTURE.exists():
+        other = _load_json(LOCALRAG_REFUSED_FIXTURE)
+        assert validate(other, _load_schema("3")) == []
+        assert other == doc, "四仓例子必须与正本示例同构"
+
+
+# ---------- 反向测试：缺字段 / 非法 schema_version / 非法枚举 / 多余字段 ----------
+
+def _valid_top_docs() -> dict[str, object]:
+    return {
+        "1": _load_jsonl(EXAMPLE_FILES["1"])[0],
+        "2": _load_json(EXAMPLE_FILES["2"]),
+        "3": _load_json(EXAMPLE_FILES["3"]),
+        "4": _load_json(EXAMPLE_FILES["4"]),
+    }
+
+
+def test_reverse_missing_required_field_fails():
+    docs = _valid_top_docs()
+    for n, schema in ((n, _load_schema(n)) for n in SCHEMA_FILES):
+        field = next(f for f in schema["required"] if f != "schema_version")
+        broken = copy.deepcopy(docs[n])
+        broken.pop(field)
+        errors = validate(broken, schema)
+        assert errors and any(field in e for e in errors), (n, field, errors)
+
+
+def test_reverse_unknown_schema_version_fails_closed():
+    docs = _valid_top_docs()
+    for n, schema in ((n, _load_schema(n)) for n in SCHEMA_FILES):
+        for bad_version in ("2", "0", "1.0", None):
+            broken = copy.deepcopy(docs[n])
+            broken["schema_version"] = bad_version
+            errors = validate(broken, schema)
+            assert errors and any("schema_version" in e for e in errors), (n, bad_version, errors)
+
+
+def test_reverse_invalid_enum_and_extra_field_fail():
+    cases = []
+    c1 = _load_jsonl(EXAMPLE_FILES["1"])[0]
+    bad = copy.deepcopy(c1); bad["action"] = "moved"
+    cases.append(("1-enum", "1", bad))
+    bad = copy.deepcopy(c1); bad["unexpected_field"] = 1
+    cases.append(("1-extra", "1", bad))
+
+    c2 = _load_json(EXAMPLE_FILES["2"])
+    bad = copy.deepcopy(c2); bad["contexts"][0]["answer_source"] = "unknown"
+    cases.append(("2-enum", "2", bad))
+    bad = copy.deepcopy(c2); bad["unexpected_field"] = 1
+    cases.append(("2-extra-top", "2", bad))
+    bad = copy.deepcopy(c2); bad["contexts"][0]["unexpected_field"] = 1
+    cases.append(("2-extra-nested", "2", bad))
+
+    c3 = _load_json(EXAMPLE_FILES["3"])
+    bad = copy.deepcopy(c3); bad["refuse_reason"] = "other"
+    cases.append(("3-enum", "3", bad))
+    bad = copy.deepcopy(c3); bad["grounding"]["reasons"] = ["bogus"]
+    cases.append(("3-grounding-enum", "3", bad))
+    bad = copy.deepcopy(c3); bad["unexpected_field"] = 1
+    cases.append(("3-extra-top", "3", bad))
+
+    c4 = _load_json(EXAMPLE_FILES["4"])
+    bad = copy.deepcopy(c4); bad["ops"][0]["op"] = "delete"
+    cases.append(("4-enum", "4", bad))
+    bad = copy.deepcopy(c4); bad["unexpected_field"] = 1
+    cases.append(("4-extra-top", "4", bad))
+    bad = copy.deepcopy(c4); bad["ops"][0]["unexpected_field"] = 1
+    cases.append(("4-extra-op", "4", bad))
+
+    for name, n, doc in cases:
+        errors = validate(doc, _load_schema(n))
+        assert errors, f"reverse case should fail: {name}"
+
+
 # ---------- 四仓 fixture 互解析 ----------
 
 KB_TOOLS_FIXTURE = REPOS_ROOT / "kb-tools" / "tests" / "fixtures" / "contract1_staging_manifest.jsonl"
 LOCALRAG_FIXTURES = REPOS_ROOT / "Infra-work" / "tests" / "fixtures" / "contracts"
+LOCALRAG_REFUSED_FIXTURE = LOCALRAG_FIXTURES / "contract3_answer_refused.json"
 MJ_FIXTURE = REPOS_ROOT / "mj-chunk-repair" / "tests" / "fixtures" / "contract4_pack.json"
 
 
@@ -238,6 +323,10 @@ def test_cross_repo_fixtures_are_version_1_and_valid():
     doc3 = _load_json(LOCALRAG_FIXTURES / "contract3_answer.json")
     assert doc3["schema_version"] == EXPECTED_VERSION
     assert validate(doc3, c3) == []
+    refused3 = _load_json(LOCALRAG_REFUSED_FIXTURE)
+    assert refused3["schema_version"] == EXPECTED_VERSION
+    assert validate(refused3, c3) == []
+    assert refused3["answer_basis"] is None and refused3["refused"] is True
 
     c4 = _load_schema("4")
     doc4 = _load_json(MJ_FIXTURE)

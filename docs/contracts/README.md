@@ -18,7 +18,7 @@
    - `Infra-work/tests/fixtures/contracts/contract2_retrieval.json`、`contract3_answer.json` + `Infra-work/tests/test_contracts.py`
    - `mj-chunk-repair/tests/fixtures/contract4_pack.json` + `mj-chunk-repair/tests/test_contracts.py`
    - `mianjing-kb/docs/contracts/examples/` + `mianjing-kb/tests/test_contracts.py`（校验本仓示例 + 通过 `CONTRACT_REPOS_ROOT` 定位兄弟仓 fixture 互解析；兄弟仓不在时该项 skip）
-4. 兼容扩展：契约 1–3 顶层允许新增字段（`additionalProperties: true`），消费方必须忽略未知字段；契约 4 的 op 也允许新增可选字段。
+4. 严格校验（S1 修订）：所有对象均 `additionalProperties: false`，**多余字段、非法枚举、缺失必填字段都必须失败**。v1 内不保留“忽略未知字段”的宽松兼容；新增字段 = 升 `schema_version` 并同步四仓 fixture。
 
 ## 契约 1 语义补充
 

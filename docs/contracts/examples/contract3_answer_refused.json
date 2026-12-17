@@ -1,0 +1,24 @@
+{
+  "schema_version": "1",
+  "request_id": "req-fixture-refused-0001",
+  "answer": "知识库中未找到相关依据。",
+  "refused": true,
+  "refuse_reason": "insufficient",
+  "relevance_checked": true,
+  "answer_basis": null,
+  "citations": [],
+  "grounding": {
+    "ok": true,
+    "reasons": [],
+    "unknown_refs": [],
+    "uncited_numbers": [],
+    "echoed_instruction": null
+  },
+  "diagnostics": {
+    "retrieval": {"candidates": 0, "context_chars": 0, "insufficient": true, "relevance_checked": true},
+    "rerank": {"enabled": false, "degraded": false, "min_score": 0.30, "threshold_used": null, "top_score": null},
+    "budget": {"max_context_tokens": 3200, "estimate_used": 0, "kept": 0, "dropped": 0, "num_ctx": 4096},
+    "grounding": {"strict": true, "reasons": []}
+  },
+  "usage": {"retriever_ms": 1200, "rerank_ms": null, "generate_ms": null, "total_ms": 1200, "profile": "fast", "model": "qwen3.5:4b"}
+}
