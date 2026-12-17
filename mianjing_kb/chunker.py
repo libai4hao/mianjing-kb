@@ -142,6 +142,10 @@ RE_KPOINT = re.compile(r'^\s*(?:#{1,6}\s*)?(?:知识点|考点|面试点)[:：]\
 # 推广行：强特征（链接/二维码/领取方式）直接剔除；弱词（招聘/广告/公众号…）只在不
 # 像题目时才剔除，避免把「如何设计广告投放系统」「招聘系统怎么设计？」当广告。
 RE_PROMO_STRONG = re.compile(r'https?://|www\.|二维码|加微信|扫码(?:关注|领取|进群|加)|免费领取|资料领取')
+# 作者签名/文末三连页脚（2026-12-18）：可能跨行折行且首行常 >40 字，不受下方短行长度阈值限制。
+RE_PROMO_SIGNATURE = re.compile(
+    r'被编程耽误的文艺Tom|文艺\s*Tom|面试不再难|请动动手指|'
+    r'关注我[，,]\s*面试')
 RE_PROMO_WEAK = re.compile(r'公众号|关注我|感谢阅读|欢迎关注|加微信|联系方式|内推|简历投递|付费|星球|更多资源|招聘信息|招聘岗位|广告合作|推广合作')
 # v2 增强（2026-11-17，解锁 432 件讲解型 md）：整行粗体剥壳 + 问题N 题号形态
 RE_BOLD_LINE = re.compile(r'^\*\*(.+?)\*\*\s*:?\s*$')
@@ -1118,6 +1122,8 @@ def _qnorm_len(s: str) -> int:
 
 def _is_promo(s: str) -> bool:
     """致谢/招聘/推广短行判定：强特征直接命中；弱词只在不像题目时命中。"""
+    if RE_PROMO_SIGNATURE.search(s):
+        return True
     if len(s) > 40:
         return False
     if RE_PROMO_STRONG.search(s):

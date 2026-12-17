@@ -73,6 +73,28 @@ def test_v2_signals_and_schema():
         assert it["q"][:6].lstrip("# ") in doc[s:s + 200]
 
 
+def test_v2_wrapped_author_footer_dropped():
+    """跨行折行、首行超 40 字的「文艺Tom/一键三连」页脚不能混进答案。"""
+    md = """1. 什么是TCP？
+
+TCP 是面向连接的协议。
+
+我是被编程耽误的文艺Tom，如果大家还有其他疑问，请在评论区留言。如果本次面试对你有帮助，
+
+请动动手指一键三连分享给更多的人。关注我，面试不再难！
+
+2. 什么是UDP？
+
+UDP 无连接。
+"""
+    v2 = chunker.chunk_v2(md)
+    assert [it["q"] for it in v2["items"]] == ["什么是TCP？", "什么是UDP？"]
+    ans = "".join(it["a"] for it in v2["items"])
+    for noise in ("文艺Tom", "评论区留言", "一键三连", "动动手指", "面试不再难"):
+        assert noise not in ans
+    assert "面向连接的协议" in v2["items"][0]["a"]
+
+
 def test_v2_heading_and_promo_question_kept():
     """`## 2.` 保持标题边界；含「广告/招聘」的真题目不被当推广行删掉。"""
     md = """1. 什么是TCP？
