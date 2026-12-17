@@ -14,12 +14,13 @@
    "面经清单": 5
   },
   "window_lines": 120,
-  "window_rule": "short:full_doc; long:first_prediction_minus2",
+  "window_rule": "short:full_doc; long:first_prediction_minus2; empty:null",
   "excluded_dev_seed": "dev_seed.json"
  },
  "summary": {
   "docs_total": 25,
   "docs_ok": 25,
+  "docs_empty": 0,
   "by_shape_guess": {
    "教程叙述": 4,
    "标题问答": 5,
@@ -31,7 +32,7 @@
    "high": 14,
    "medium": 11
   },
-  "note": "holdout 候选；doc_shape_guess 需人工确认后才可写 gold 标注的 doc_shape；workpaper 含原文只在 build/，不入库"
+  "note": "holdout 候选；doc_shape_guess 需人工确认后才可写 gold 标注的 doc_shape；空文本为空窗口零题负样本（window=null、empty_text=true、无标注行）；workpaper 含原文只在 build/，不入库"
  },
  "docs": {
   "1a42ebca072a4655": {

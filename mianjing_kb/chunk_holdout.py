@@ -6,7 +6,8 @@
 - 排除 `eval/chunk_gold/dev_seed.json` 已冻结的 dev 文档，按 `chunk_seed.guess_doc_shape`
   的形态候选分层抽样（默认：编号题库 6 / 标题问答 5 / 笔试卷 5 / 面经清单 5 / 教程叙述 4，共 25 篇）；
 - 为每篇分配固定标注窗口：短文档整篇；长文档取第一个预测题起点前 2 行起的固定行数窗口
-  （默认 120 行，窗口规则写入清单，分数计算用同一窗口）；
+  （默认 120 行，窗口规则写入清单，分数计算用同一窗口）；空文本窗口端点写 null
+  （零题负样本，工作纸不产出行，汇总计入 `docs_empty`）；
 - 输出两份文件：
   1) `--out`：仓库可跟踪的哈希/特征/窗口清单（不含原文或路径，`split=holdout`，
      `candidate_status=needs_confirmation`；`doc_shape_guess` **不是** gold 标签）；
@@ -75,11 +76,13 @@ def candidate_doc_rows(conn: sqlite3.Connection, exclude: set[str]) -> list[dict
 
 
 def _window_for(lines: list[str], pred_starts: list[int], window_lines: int
-                ) -> tuple[int, int, str]:
-    """固定窗口：短文档整篇；长文档从首个预测题前 2 行起取 window_lines 行。"""
+                ) -> tuple[int | None, int | None, str]:
+    """固定窗口：空文本用 null 端点；短文档整篇；长文档从首个预测题前 2 行起取 window_lines 行。"""
     n = len(lines)
+    if n == 0:
+        return None, None, "empty_text"
     if n <= window_lines:
-        return 1, max(1, n), "full_doc"
+        return 1, n, "full_doc"
     starts = sorted(x for x in pred_starts if 1 <= x <= n)
     if starts:
         start = max(1, starts[0] - 2)
@@ -131,6 +134,9 @@ def profile_candidates(conn: sqlite3.Connection, corpus_root: Path,
             "window_end_line": we,
             "window_rule": rule,
         }
+        if not lines:
+            # 空文本只作零题负样本：显式 null 窗口，不写 [1,1] 占位端点。
+            rec["empty_text"] = True
         records.append(rec)
         texts[dh] = prod_text
     return records, texts
@@ -167,15 +173,17 @@ def make_manifest(records: list[dict], *, quotas: dict[str, int], seed: int,
             "seed": seed,
             "quotas": {k: quotas[k] for k in sorted(quotas)},
             "window_lines": window_lines,
-            "window_rule": "short:full_doc; long:first_prediction_minus2",
+            "window_rule": "short:full_doc; long:first_prediction_minus2; empty:null",
             "excluded_dev_seed": str(dev_seed.name),
         },
         "summary": {
             "docs_total": len(records),
             "docs_ok": sum(1 for r in records if r.get("status") == "ok"),
+            "docs_empty": sum(1 for r in records if r.get("empty_text")),
             "by_shape_guess": dict(sorted(shapes.items())),
             "by_confidence": dict(sorted(confs.items())),
             "note": "holdout 候选；doc_shape_guess 需人工确认后才可写 gold 标注的 doc_shape；"
+                    "空文本为空窗口零题负样本（window=null、empty_text=true、无标注行）；"
                     "workpaper 含原文只在 build/，不入库",
         },
         "docs": {r["doc_hash"]: r for r in records},
@@ -188,16 +196,21 @@ def make_worksheet(records: list[dict], texts: dict[str, str]) -> dict:
         dh = r["doc_hash"]
         lines = texts[dh].splitlines()
         ws, we = r["window_start_line"], r["window_end_line"]
-        docs[dh] = {
+        doc = {
             "doc_shape_guess": r["doc_shape_guess"],
             "doc_shape_confidence": r["doc_shape_confidence"],
             "split": "holdout",
             "window_start_line": ws,
             "window_end_line": we,
             "text_sha256": r["text_sha256"],
-            "lines": [{"line_no": i, "text": lines[i - 1]}
-                      for i in range(ws, min(we, len(lines)) + 1)],
+            "lines": ([] if ws is None else
+                      [{"line_no": i, "text": lines[i - 1]}
+                       for i in range(ws, min(we, len(lines)) + 1)]),
         }
+        if ws is None:
+            doc["empty_text"] = True
+            doc["note"] = "空文本：无标注行，仅作零题负样本"
+        docs[dh] = doc
     return {
         "schema": 1,
         "kind": "chunk_holdout_worksheet",

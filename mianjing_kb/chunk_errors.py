@@ -3,10 +3,14 @@
 
 抽样框：dev_seed.json 的 55 篇（实际可解析 54 篇；1 篇 unresolved）经 `chunk_v2`
 输出、并被诊断判为疑似错误的问题（不含 `a_empty` / 短问句这种常为正常的形态）。
+抽样前逐篇校验 dev_seed 冻结的 `text_sha256`：缺失记 unfrozen、不符记 stale，
+默认都不进入抽样池；`--allow-current-text` 才显式按当前语料重采样并标记。
 按固定优先级归为 8 个互斥主类，固定随机种子抽 100 例：
   answer_bleed / label_as_question / narrative_as_question / ghost_answer /
   answer_marker_in_question / multi_question_merged / question_tail_text /
   weak_or_fragment_question
+每例附 `flags`（独立诊断标志，同一题可多个为 true，不是 one-hot 主类）：
+  weak / q_multi / q_tail / q_tail_label / q_label / q_narr / a_bleed / a_ghost
 输出：
   --out（仓库可跟踪）：只含 doc_hash/line_start/类别/flags，不含题干/答案文本；
   --detail（本机 build/）：含 q/a 截断片段，供人工复核，gitignored。
@@ -48,27 +52,48 @@ CATEGORIES = (
 )
 
 
+def diagnostic_flags(q: str, a: str) -> dict:
+    """独立诊断标志：每个信号单独判定，同一题项可同时命中多个（与主类互斥无关）。
+
+    判据与 `chunk_diag.audit_items` 对齐（weak/q_multi/q_tail/q_tail_label/q_label/
+    q_narr/a_bleed/a_ghost）；`classify_item` 复用同一份 flags，避免两处规则漂移。
+    """
+    q = q or ""
+    a = a or ""
+    qmarks = len(re.findall(r"[?？]", q))
+    first_q = re.search(r"[?？]", q)
+    tail = q[first_q.end():] if first_q else ""
+    has_tail = len(tail) >= 10
+    return {
+        "weak": not C._heading_questionish(q),
+        "q_multi": qmarks >= 2,
+        "q_tail_label": bool(has_tail and D.RE_TAIL_MARK.search(tail)),
+        "q_tail": has_tail,
+        "q_label": bool(D.RE_LABEL.match(C.strip_bold(q.strip()))),
+        "q_narr": bool(D.RE_NARR.search(q)),
+        "a_bleed": bool(D.bleed_lines(a)),
+        "a_ghost": bool(a.strip() and C._toc_ghost_answer(a)),
+    }
+
+
 def classify_item(it: dict) -> str | None:
     """按固定优先级给单个题项归类；不属于 8 类疑似错误返回 None。"""
-    q = it.get("q") or ""
-    a = it.get("a") or ""
-    if D.bleed_lines(a):
+    f = diagnostic_flags(it.get("q") or "", it.get("a") or "")
+    if f["a_bleed"]:
         return "answer_bleed"
-    if D.RE_LABEL.match(C.strip_bold(q.strip())):
+    if f["q_label"]:
         return "label_as_question"
-    if D.RE_NARR.search(q):
+    if f["q_narr"]:
         return "narrative_as_question"
-    if a.strip() and C._toc_ghost_answer(a):
+    if f["a_ghost"]:
         return "ghost_answer"
-    qs = [m.start() for m in re.finditer(r"[?？]", q)]
-    tail = bool(qs) and len(q) - qs[0] - 1 >= 10
-    if tail and D.RE_TAIL_MARK.search(q[qs[0] + 1:]):
+    if f["q_tail_label"]:
         return "answer_marker_in_question"
-    if len(qs) >= 2:
+    if f["q_multi"]:
         return "multi_question_merged"
-    if tail:
+    if f["q_tail"]:
         return "question_tail_text"
-    if not C._heading_questionish(q):
+    if f["weak"]:
         return "weak_or_fragment_question"
     return None
 
@@ -77,41 +102,52 @@ def _qhash(q: str) -> str:
     return hashlib.sha256((q or "").strip().encode("utf-8")).hexdigest()[:16]
 
 
-def item_flags(q: str, a: str, category: str) -> dict:
-    """把归类结果回填为可核对的原始标志（必须从 q/a/category 计算，不能读 raw item）。"""
-    qmarks = len(re.findall(r"[?？]", q or ""))
-    first_q = re.search(r"[?？]", q or "")
-    return {
-        "weak": category == "weak_or_fragment_question",
-        "q_multi": qmarks >= 2,
-        "q_tail_label": category == "answer_marker_in_question",
-        "q_tail": bool(first_q and len((q or "")[first_q.end():]) >= 10),
-        "q_label": category == "label_as_question",
-        "q_narr": category == "narrative_as_question",
-        "a_bleed": category == "answer_bleed",
-        "a_ghost": category == "ghost_answer",
-    }
+def _frozen_state(meta: dict, prod_text: str) -> tuple[str, str, str]:
+    """返回 (状态, 当前 text_sha256, 冻结 text_sha256)：ok / stale / unfrozen。
+
+    冻结哈希缺失记 unfrozen，与哈希不符记 stale；两者默认都不进入抽样池。
+    """
+    expected = meta.get("text_sha256") or ""
+    current = chunk_gold._digest_text(prod_text)
+    if not expected:
+        return "unfrozen", current, expected
+    return ("ok" if current == expected else "stale"), current, expected
 
 
-def collect_candidates(conn, corpus_root: Path, manifest: dict) -> tuple[list[dict], int]:
-    """遍历 dev_seed 文档，返回 (候选记录, 解析成功篇数)。"""
+def collect_candidates(conn, corpus_root: Path, manifest: dict, *,
+                       allow_current_text: bool = False
+                       ) -> tuple[list[dict], dict]:
+    """遍历 dev_seed 文档，返回 (候选记录, 文档校验统计)。
+
+    默认只采样 `text_sha256` 与 dev_seed 冻结值一致的文档；缺失记 unfrozen、
+    不一致记 stale，均不进入抽样池。`allow_current_text=True` 时仍采样当前语料，
+    但统计里保留 stale/unfrozen 计数，并在输出标记 `frozen_text=false`。
+    """
     docs_meta = manifest.get("docs") or {}
     out: list[dict] = []
-    resolved_docs = 0
+    stats = collections.Counter()
+    doc_hashes: dict[str, dict] = {}
     for dh in sorted(docs_meta):
         meta = docs_meta[dh] or {}
         if meta.get("status") not in (None, "ok"):
+            stats["docs_skipped_status"] += 1
             continue
         resolved = chunk_regress.resolve_text(conn, corpus_root, dh)
-        if resolved is None:
-            continue
-        try:
-            prod_text = extract.text_of(resolved[2])
-        except Exception:
-            continue
+        prod_text = None
+        if resolved is not None:
+            try:
+                prod_text = extract.text_of(resolved[2])
+            except Exception:
+                prod_text = None
         if prod_text is None:
+            stats["docs_unresolved"] += 1
             continue
-        resolved_docs += 1
+        state, current, expected = _frozen_state(meta, prod_text)
+        stats[f"docs_{state}"] += 1
+        doc_hashes[dh] = {"text_sha256": current, "expected_text_sha256": expected,
+                          "frozen": state == "ok", "state": state}
+        if state != "ok" and not allow_current_text:
+            continue
         lines = prod_text.splitlines()
         v2 = C.chunk_v2(prod_text)
         for idx, it in enumerate(v2.get("items") or []):
@@ -130,11 +166,21 @@ def collect_candidates(conn, corpus_root: Path, manifest: dict) -> tuple[list[di
                 "q_len": len(q),
                 "a_len": len(a),
                 "category": cat,
-                "flags": item_flags(q, a, cat),
+                "flags": diagnostic_flags(q, a),
                 "q": q[:300],
                 "a": a[:300],
             })
-    return out, resolved_docs
+    summary_stats = {
+        "docs_manifest": len(docs_meta),
+        "docs_read": stats["docs_ok"] + stats["docs_stale"] + stats["docs_unfrozen"],
+        "docs_frozen": stats["docs_ok"],
+        "docs_stale": stats["docs_stale"],
+        "docs_unfrozen": stats["docs_unfrozen"],
+        "docs_unresolved": stats["docs_unresolved"],
+        "docs_skipped_status": stats["docs_skipped_status"],
+        "docs": doc_hashes,
+    }
+    return out, summary_stats
 
 
 def sample_and_summarize(candidates: list[dict], sample_size: int = DEFAULT_SAMPLE,
@@ -174,13 +220,17 @@ def main(argv=None) -> int:
     ap.add_argument("--detail", default=str(DETAIL_FILE))
     ap.add_argument("--sample-size", type=int, default=DEFAULT_SAMPLE)
     ap.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    ap.add_argument("--allow-current-text", action="store_true",
+                    help="允许对当前语料重采样：不按 dev_seed 的 text_sha256 过滤，"
+                         "输出标记 frozen_text=false（与冻结口径不可直接比较）")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
     conn = sqlite3.connect(kbdb.ro_uri(Path(args.db)), uri=True)
     conn.row_factory = sqlite3.Row
     try:
-        cands, resolved_docs = collect_candidates(conn, Path(args.corpus_root), manifest)
+        cands, stats = collect_candidates(conn, Path(args.corpus_root), manifest,
+                                          allow_current_text=args.allow_current_text)
     finally:
         conn.close()
     picked, summary = sample_and_summarize(cands, args.sample_size, args.seed)
@@ -188,8 +238,14 @@ def main(argv=None) -> int:
         "schema": 1, "kind": "chunk_error_sample", "created_at": date.today().isoformat(),
         "method": "diagnostic_flag_priority_deterministic_sample",
         "seed": args.seed,
-        "manifest_docs": len(manifest.get("docs") or {}),
-        "resolved_docs": resolved_docs,
+        "frozen_text": not args.allow_current_text,
+        "manifest_docs": stats["docs_manifest"],
+        "resolved_docs": stats["docs_read"],
+        "docs_frozen": stats["docs_frozen"],
+        "docs_stale": stats["docs_stale"],
+        "docs_unfrozen": stats["docs_unfrozen"],
+        "docs_unresolved": stats["docs_unresolved"],
+        "docs_text_sha256": stats["docs"],
         "summary": summary,
         "items": [{k: v for k, v in r.items() if k not in ("q", "a")} for r in picked],
     }
@@ -205,7 +261,11 @@ def main(argv=None) -> int:
         print(json.dumps(summary, ensure_ascii=False, indent=1))
     else:
         print(f"[ok] error sample {summary['sample_size']}/{summary['pool_total']} "
-              f"(docs={resolved_docs}) → {out}")
+              f"(docs={stats['docs_read']}, stale={stats['docs_stale']}, "
+              f"unfrozen={stats['docs_unfrozen']}) → {out}")
+        if args.allow_current_text:
+            print("     [warn] --allow-current-text：未按 dev_seed 冻结文本校验，"
+                  "本次样本不可与冻结口径直接比较")
         print(f"     categories: {summary['sample_by_category']}")
         print(f"     top: {summary['top_category']} ({summary['top_count']})")
         print(f"     detail (含题干/答案片段，勿提交): {detail}")

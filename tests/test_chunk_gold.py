@@ -38,6 +38,14 @@ def _make_db(tmp_path, rows):
     return db
 
 
+def _gold_row(q_start, a_end=None, doc_hash="dh1", **extra):
+    """构造一条必填字段（unit_type/is_question）齐全的真题标注行。"""
+    rec = {"doc_hash": doc_hash, "unit_type": "question", "is_question": 1,
+           "q_line_start": q_start, "a_end_line": a_end}
+    rec.update(extra)
+    return rec
+
+
 def _setup(tmp_path):
     p = _make_doc(tmp_path)
     db = _make_db(tmp_path, [("dh1", "a.md"), ("dh_missing", "nope.md")])
@@ -161,10 +169,8 @@ def test_score_gold_window_pr_boundary_and_shape(tmp_path):
                 "split": "dev", "source_kind": "question_bank",
                 "window_start_line": 1, "window_end_line": n_lines}
         # 只标前两题，全窗口穷尽 → 第 3 个预测算 FP
-        gold = [{"doc_hash": "dh1", "q_line_start": preds[0]["line_start"],
-                 "a_end_line": preds[0]["line_end"]},
-                {"doc_hash": "dh1", "q_line_start": preds[1]["line_start"],
-                 "a_end_line": preds[1]["line_start"]}]  # 故意错的边界（合法行号，但过短）
+        gold = [_gold_row(preds[0]["line_start"], preds[0]["line_end"]),
+                _gold_row(preds[1]["line_start"], preds[1]["line_start"])]  # 故意错的边界（合法行号，但过短）
         ann = {"docs": {"dh1": meta}, "items": gold}
         res = cg.score_gold(ann, conn, root)
         s = res["summary"]
@@ -183,12 +189,116 @@ def test_score_gold_window_pr_boundary_and_shape(tmp_path):
         conn.close()
 
 
+def test_score_gold_excludes_non_question_annotation_rows(tmp_path):
+    conn, root, _p, prod, _items = _setup(tmp_path)
+    try:
+        preds = cg.predict_lines(prod)
+        meta = {"status": "ok", "text_sha256": cg._digest_text(prod),
+                "doc_shape": "编号题库", "split": "dev"}
+        question = {"doc_hash": "dh1", "unit_type": "question", "is_question": 1,
+                    "q_line_start": preds[0]["line_start"],
+                    "a_end_line": preds[0]["line_end"]}
+        noise = {"doc_hash": "dh1", "unit_type": "noise", "is_question": 0,
+                 "q_line_start": preds[1]["line_start"],
+                 "a_end_line": preds[1]["line_end"]}
+
+        res = cg.score_gold({"docs": {"dh1": meta}, "items": [question, noise]}, conn, root)
+        s = res["summary"]
+        assert s["n_gold"] == 1 and s["matched"] == 1
+        assert s["boundary_checked"] == 1 and s["boundary_exact"] == 1
+
+        # 噪声行与真题共用起点时，过滤后不应再触发重复 q_line_start。
+        noise_same_start = {**noise, "q_line_start": question["q_line_start"]}
+        res_same = cg.score_gold(
+            {"docs": {"dh1": meta}, "items": [question, noise_same_start]}, conn, root)
+        assert res_same["summary"]["n_gold"] == 1
+
+        # 显式 exclude 也不能作为 gold 真题。
+        excluded = {**question, "q_line_start": preds[1]["line_start"],
+                    "a_end_line": preds[1]["line_end"], "decision": "exclude"}
+        res_excluded = cg.score_gold(
+            {"docs": {"dh1": meta}, "items": [question, excluded]}, conn, root)
+        assert res_excluded["summary"]["n_gold"] == 1
+
+        conflicting = {**noise, "is_question": 1}
+        import pytest
+        with pytest.raises(ValueError, match="is_question"):
+            cg.score_gold({"docs": {"dh1": meta}, "items": [question, conflicting]},
+                          conn, root)
+
+        # unit_type/is_question 是必填字段：缺失必须报错，不能静默按真题处理。
+        for field in ("unit_type", "is_question"):
+            incomplete = {k: v for k, v in question.items() if k != field}
+            with pytest.raises(ValueError, match=f"缺少 {field}"):
+                cg.score_gold({"docs": {"dh1": meta}, "items": [incomplete]}, conn, root)
+
+        # 被排除行仍要过坐标与 doc_hash 声明校验，只是不计分。
+        bad_noise = {**noise, "q_line_start": "abc"}
+        with pytest.raises(ValueError, match="必须是整数"):
+            cg.score_gold({"docs": {"dh1": meta}, "items": [question, bad_noise]},
+                          conn, root)
+        unknown_doc = {**noise, "doc_hash": "nope"}
+        with pytest.raises(ValueError, match="未声明"):
+            cg.score_gold({"docs": {"dh1": meta}, "items": [question, unknown_doc]},
+                          conn, root)
+    finally:
+        conn.close()
+
+
+def test_score_gold_rejects_coordinates_outside_frozen_text(tmp_path):
+    conn, root, _p, prod, _items = _setup(tmp_path)
+    try:
+        preds = cg.predict_lines(prod)
+        n_lines = len(prod.splitlines())
+        good_meta = {"status": "ok", "text_sha256": cg._digest_text(prod),
+                     "doc_shape": "编号题库", "split": "dev"}
+        gold = [_gold_row(preds[0]["line_start"], preds[0]["line_end"])]
+        import pytest
+
+        far_window = {"docs": {"dh1": {**good_meta, "window_start_line": n_lines + 100}},
+                      "items": gold}
+        with pytest.raises(ValueError, match="窗口|window"):
+            cg.score_gold(far_window, conn, root)
+
+        far_q = {"docs": {"dh1": good_meta},
+                 "items": [_gold_row(n_lines + 100, n_lines + 100)]}
+        with pytest.raises(ValueError, match="q_line_start"):
+            cg.score_gold(far_q, conn, root)
+
+        far_end = {"docs": {"dh1": good_meta},
+                   "items": [_gold_row(preds[0]["line_start"], n_lines + 100)]}
+        with pytest.raises(ValueError, match="a_end_line"):
+            cg.score_gold(far_end, conn, root)
+
+        zero_window = {"docs": {"dh1": {**good_meta, "window_start_line": 0}},
+                       "items": gold}
+        with pytest.raises(ValueError, match="window_start_line"):
+            cg.score_gold(zero_window, conn, root)
+
+        # 文档内但窗口外的金标应合法忽略，并单独计数以便审计。
+        narrow_meta = {**good_meta, "window_end_line": preds[0]["line_end"]}
+        two_gold = gold + [_gold_row(preds[1]["line_start"], preds[1]["line_end"])]
+        res = cg.score_gold({"docs": {"dh1": narrow_meta}, "items": two_gold}, conn, root)
+        row = res["per_doc"]["dh1"]
+        assert row["n_gold"] == 1
+        assert row["n_gold_outside_window"] == 1
+        assert res["summary"]["gold_outside_window"] == 1
+    finally:
+        conn.close()
+
+
+def test_score_gold_empty_text_has_explicit_zero_window(tmp_path):
+    assert cg._gold_window_bounds({}, "dh-empty", 0) == (0, 0)
+    import pytest
+    with pytest.raises(ValueError, match="空文本"):
+        cg._gold_window_bounds({"window_start_line": 1}, "dh-empty", 0)
+
+
 def test_score_gold_rejects_unfrozen_unresolved_and_migration(tmp_path):
     conn, root, _p, prod, items = _setup(tmp_path)
     try:
         preds = cg.predict_lines(prod)
-        gold = [{"doc_hash": "dh1", "q_line_start": preds[0]["line_start"],
-                 "a_end_line": preds[0]["line_end"]}]
+        gold = [_gold_row(preds[0]["line_start"], preds[0]["line_end"])]
         good_meta = {"status": "ok", "text_sha256": cg._digest_text(prod),
                      "doc_shape": "编号题库", "split": "dev"}
         # 缺 text_sha256 → stale，不静默评分
@@ -218,8 +328,7 @@ def test_score_gold_rejects_unfrozen_unresolved_and_migration(tmp_path):
         with pytest.raises(ValueError, match="窗口"):
             cg.score_gold(bad_window, conn, root)
         bad_end = {"docs": {"dh1": good_meta},
-                   "items": [{"doc_hash": "dh1", "q_line_start": preds[0]["line_start"],
-                              "a_end_line": preds[0]["line_start"] - 1}]}
+                   "items": [_gold_row(preds[0]["line_start"], preds[0]["line_start"] - 1)]}
         with pytest.raises(ValueError, match="a_end_line"):
             cg.score_gold(bad_end, conn, root)
         bad_split = {"docs": {"dh1": {**good_meta, "split": ""}}, "items": gold}

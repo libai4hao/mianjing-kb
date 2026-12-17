@@ -28,6 +28,51 @@ def test_window_for_short_and_long():
     assert rule == "first_prediction_minus2" and (ws, we) == (48, 167)
     ws, we, rule = chunk_holdout._window_for(lines[:30], [5], 120)
     assert rule == "full_doc" and (ws, we) == (1, 30)
+    # 空文本不得返回 [1,1] 占位窗口。
+    assert chunk_holdout._window_for([], [3], 120) == (None, None, "empty_text")
+
+
+def test_empty_text_has_null_window_and_no_worksheet_lines(tmp_path):
+    rec = {"doc_hash": "e1", "doc_shape_guess": "教程叙述", "doc_shape_confidence": "low",
+           "split": "holdout", "status": "ok", "candidate_status": "needs_confirmation",
+           "text_sha256": "abc", "n_lines": 0, "empty_text": True,
+           "window_start_line": None, "window_end_line": None,
+           "window_rule": "empty_text"}
+    sheet = chunk_holdout.make_worksheet([rec], {"e1": ""})
+    d = sheet["docs"]["e1"]
+    assert d["empty_text"] is True and d["lines"] == []
+    assert d["window_start_line"] is None and d["window_end_line"] is None
+    assert "空文本" in d["note"]
+    man = chunk_holdout.make_manifest([rec], quotas={"教程叙述": 1}, seed=1,
+                                      window_lines=120,
+                                      dev_seed=tmp_path / "dev_seed.json")
+    assert man["summary"]["docs_empty"] == 1
+    assert man["docs"]["e1"]["window_start_line"] is None
+
+
+def test_profile_candidates_marks_empty_text(tmp_path):
+    md_dir = tmp_path / "20-题库MD"
+    md_dir.mkdir()
+    (md_dir / "e.md").write_text("", encoding="utf-8")
+    db = tmp_path / "kb.sqlite"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE source_documents "
+                 "(doc_hash TEXT, category TEXT, collection TEXT, status TEXT)")
+    conn.execute("CREATE TABLE document_products (doc_hash TEXT, md_rel TEXT)")
+    conn.execute("INSERT INTO source_documents VALUES ('e1', '教程', 'c', 'processed')")
+    conn.execute("INSERT INTO document_products VALUES ('e1', 'e.md')")
+    conn.commit()
+    try:
+        recs, texts = chunk_holdout.profile_candidates(
+            conn, tmp_path, [{"doc_hash": "e1", "category": "教程", "md_rel": "e.md"}])
+    finally:
+        conn.close()
+    assert len(recs) == 1
+    rec = recs[0]
+    assert rec["n_lines"] == 0 and rec["empty_text"] is True
+    assert rec["window_start_line"] is None and rec["window_end_line"] is None
+    assert rec["window_rule"] == "empty_text"
+    assert texts["e1"] == ""
 
 
 def test_select_holdout_stratified_and_deterministic():

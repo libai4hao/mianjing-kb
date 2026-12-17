@@ -107,7 +107,13 @@ def _targets_from_manifest(path: Path, doc_hashes: list[str] | None,
 
 def run_shadow(conn: sqlite3.Connection, corpus_root: Path, targets: list[dict],
                ask_fn, *, window_lines: int = 120) -> dict:
-    """对目标篇跑规则 ↔ LLM 起点影子对比；ask_fn(system, user) -> dict|None。"""
+    """对目标篇跑规则 ↔ LLM 起点影子对比；ask_fn(system, user) -> dict|None。
+
+    非正 `window_lines` 会产生空窗口（规则与 LLM 起点都为空、Jaccard 假 1.0），
+    必须在入口拒绝，不能当作“完全一致”计入 summary。
+    """
+    if window_lines < 1:
+        raise ValueError(f"chunk-llm-shadow window_lines 必须 >= 1：{window_lines}")
     docs: dict[str, dict] = {}
     tot = collections.Counter()
     for t in targets:
@@ -124,6 +130,14 @@ def run_shadow(conn: sqlite3.Connection, corpus_root: Path, targets: list[dict],
                         "doc_shape_guess": t.get("doc_shape_guess") or ""}
             continue
         lines = prod_text.splitlines()
+        if not lines:
+            # 空文本没有可比窗口（`_window_for` 返回 null 端点），不与“一致”混计。
+            docs[dh] = {"status": "empty_text", "doc_hash": dh,
+                        "doc_shape_guess": t.get("doc_shape_guess") or "",
+                        "md_sha256": resolved[1],
+                        "text_sha256": chunk_gold._digest_text(prod_text)}
+            tot["docs_empty"] += 1
+            continue
         preds = chunk_gold.predict_lines(prod_text)
         pred_starts = [p["line_start"] for p in preds]
         ws, we, rule = chunk_holdout._window_for(lines, pred_starts, window_lines)
@@ -165,6 +179,7 @@ def run_shadow(conn: sqlite3.Connection, corpus_root: Path, targets: list[dict],
     summary = {
         "docs_total": len(docs),
         "docs_ok": n_ok,
+        "docs_empty": tot["docs_empty"],
         "rule_starts": tot["rule_starts"],
         "llm_starts": tot["llm_starts"],
         "matched": tot["matched"],
@@ -203,10 +218,13 @@ def main(argv=None) -> int:
     ap.add_argument("--manifest", default=str(REPO_ROOT / "eval" / "chunk_gold" / "dev_seed.json"))
     ap.add_argument("--doc-hash", action="append", default=[], help="只跑指定 doc_hash，可多次")
     ap.add_argument("--limit", type=int, default=0, help="最多跑几篇（0=全部）")
-    ap.add_argument("--window-lines", type=int, default=120)
+    ap.add_argument("--window-lines", type=int, default=120,
+                    help="比较窗口行数，必须 >= 1（非法值以退出码 2 结束）")
     ap.add_argument("--out", default=str(OUT_FILE))
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
+    if args.window_lines < 1:
+        ap.error(f"--window-lines 必须 >= 1（收到 {args.window_lines}）")
     try:
         targets = _targets_from_manifest(Path(args.manifest), args.doc_hash, args.limit)
     except (OSError, ValueError) as ex:

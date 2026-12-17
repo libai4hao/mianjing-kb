@@ -1,15 +1,24 @@
 # 工程变更日志（CHANGELOG）
 
-> 状态：现行 · 最后更新：2026-12-17 · 适用版本：v2-R3
+> 状态：现行 · 最后更新：2026-12-18 · 适用版本：v2-R3
 >
 > 只记**工程变更**（代码、门禁、依赖、文档结构），不记数据快照——题数、库大小会随重建漂移，
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-18（评审后收紧 gold 标注契约）
+
+- **`chunk_gold.py` 标注字段必填（评审 F-A）**：`unit_type`/`is_question` 由「缺省视为真题」改为必填，缺失任一字段直接报错并指出文档与行号；两字段语义冲突照旧拒绝。此前缺少这两个字段的旧/手写标注集会把 noise 行静默计为 gold，与 `docs/40` 的必填契约不一致；测试统一改用 `_gold_row` 构造齐全字段，并补「缺字段报错」用例。
+- **`chunk_gold.py` 校验覆盖被排除行（评审 F-B）**：`score_gold` 在过滤前先收集全部标注行传给 `_validate_gold_annotation`，被排除行（noise/context_only/ignore/exclude）的 `q_line_start`/`a_end_line` 类型、下界与 `doc_hash` 声明照常校验，只是不计分；重复起点仍只在真题集合内检查。补「被排除行非法坐标/未声明 doc_hash 报错」用例。
+
 ## 2026-12-17（近期提交 review 修复）
 
 - **`chunk_errors.py` P1 修复**：原先 `collect_candidates` 直接读 raw `chunk_v2` item 的 `weak`/`a_bleed` 字段，而这两个诊断标志只由 `audit_items` 计算，导致 `error_sample_100.json` 中 31 条 `weak_or_fragment_question` 的 `flags.weak` 全为 `false`；改为 `item_flags(q, a, category)` 从题面/归类结果回填，重新生成样本（类别分布不变），补单测。
 - **`chunk_holdout.py` P1/P2 修复**：`--dev-seed` 缺失时原先静默返回空排除集（可能把 dev 抽进 holdout），改为报错退出；`--quotas` 拒绝 `<=0`/非整数；`--window-lines < 1` 拒绝；补单测。
+- **`chunk_llm_shadow.py` P2 修复（F4）**：`--window-lines <= 0` 原先可生成空窗口，规则与 LLM 起点都为空时 `compare_starts` 返回 `jaccard=1.0` 并计入 `docs_ok`；改为 CLI argparse 拒绝（退出码 2）+ `run_shadow` 入口再校验 `< 1` 抛 `ValueError`，合法窗口的空集约定保持不变；补 2 条单测。
+- **`chunk_errors.py` P2 修复（F6）**：错误采样原先不核对 dev_seed 的文本指纹，语料变动后会静默改变候选池；改为抽样前逐篇校验 `text_sha256`（缺失记 `unfrozen`、不符记 `stale`，默认不进入抽样池），新增 `--allow-current-text` 显式按当前语料重采样并在输出标 `frozen_text=false`，输出附 `docs_frozen/docs_stale/docs_unfrozen/docs_unresolved` 与逐篇 `docs_text_sha256`；补单测。用本机冻结语料重跑验证 54/54 篇 `text_sha256` 一致（stale=0、unfrozen=0），`error_sample_100.json` 已按新 schema 重出，候选池 2530、抽样 100 例、类别分布与条目均不变。
+- **`chunk_errors.py` P2 修复（F3）**：`item_flags` 原先按互斥主类回填，`ghost_answer + weak` 这类多信号题项的辅助 flags 会被漏成 `false`；抽出 `diagnostic_flags(q, a)`（weak/q_multi/q_tail/q_tail_label/q_label/q_narr/a_bleed/a_ghost 各自独立判定，判据对齐 `chunk_diag.audit_items`），`classify_item` 与输出 `flags` 共用同一份判据；重出 `error_sample_100.json`：候选池 2530、抽样 100、类别与条目不变，仅 2 条样本的 `flags.weak` 由 `false` 变 `true`。
+- **`chunk_holdout.py` P2 修复（F5）**：空文本原先记 `window_start_line=window_end_line=1` 但工作纸无行；改为窗口端点 `null`、`empty_text=true`、`window_rule=empty_text`，工作纸显式标「空文本：无标注行」，清单 summary 增 `docs_empty`；`chunk_llm_shadow` 遇空文本记 `status=empty_text`（不调用模型、不计入 `docs_ok`，summary 增 `docs_empty`）；重出 `holdout_seed.json`（25 篇候选与字段不变，仅新增 `docs_empty=0` 与窗口规则说明）；补单测。
 - **文档一致性检查**：`docs/73` 的命令参数（`extract --doc-list --snapshot-state`、`remap_state --reattach/--pending`、`canonical`、`refresh --reembed`）已逐项对照 argparse；本轮无须改文档口径。
 
 ## 2026-12-17（错误样本扩至 100 例并归类：`kb chunk-errors`）

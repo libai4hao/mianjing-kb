@@ -3,6 +3,8 @@
 import json
 import sqlite3
 
+import pytest
+
 from mianjing_kb import chunk_llm_shadow
 
 
@@ -25,6 +27,55 @@ def test_compare_starts_metrics():
     assert r["jaccard"] == 0.5
     empty = chunk_llm_shadow.compare_starts([], [])
     assert empty["jaccard"] == 1.0
+
+
+def test_run_shadow_rejects_non_positive_window(tmp_path):
+    conn = sqlite3.connect(tmp_path / "empty.sqlite")
+    try:
+        for bad in (0, -1):
+            with pytest.raises(ValueError, match="window_lines"):
+                chunk_llm_shadow.run_shadow(conn, tmp_path, [], lambda s, u: None,
+                                            window_lines=bad)
+    finally:
+        conn.close()
+    # 合法窗口下空集比较仍沿用 jaccard=1.0，不与非法窗口混淆。
+    assert chunk_llm_shadow.compare_starts([], [])["jaccard"] == 1.0
+
+
+def test_cli_rejects_non_positive_window():
+    with pytest.raises(SystemExit) as ex:
+        chunk_llm_shadow.main(["--window-lines", "0"])
+    assert ex.value.code == 2
+    with pytest.raises(SystemExit) as ex:
+        chunk_llm_shadow.main(["--window-lines", "-5"])
+    assert ex.value.code == 2
+
+
+def test_run_shadow_marks_empty_text_without_llm_call(tmp_path):
+    md_dir = tmp_path / "20-题库MD"
+    md_dir.mkdir()
+    (md_dir / "e.md").write_text("", encoding="utf-8")
+    db = tmp_path / "kb.sqlite"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE source_documents (doc_hash TEXT, category TEXT, collection TEXT)")
+    conn.execute("CREATE TABLE document_products (doc_hash TEXT, md_rel TEXT)")
+    conn.execute("INSERT INTO source_documents VALUES ('e1', '教程', 'c')")
+    conn.execute("INSERT INTO document_products VALUES ('e1', 'e.md')")
+    conn.commit()
+    conn.close()
+    from mianjing_kb.kb import db as kbdb
+    conn = sqlite3.connect(kbdb.ro_uri(db), uri=True)
+    called = []
+    try:
+        data = chunk_llm_shadow.run_shadow(
+            conn, tmp_path, [{"doc_hash": "e1", "doc_shape_guess": "教程叙述"}],
+            lambda s, u: called.append(1), window_lines=120)
+    finally:
+        conn.close()
+    d = data["docs"]["e1"]
+    assert d["status"] == "empty_text"
+    assert data["summary"]["docs_ok"] == 0 and data["summary"]["docs_empty"] == 1
+    assert called == []
 
 
 def test_run_shadow_only_uses_line_numbers(tmp_path):

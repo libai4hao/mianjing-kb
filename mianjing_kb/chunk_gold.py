@@ -453,9 +453,90 @@ def _is_legacy_migration(annotation: dict) -> bool:
                if isinstance(r, dict))
 
 
-def _validate_gold_annotation(docs: dict, by_doc: dict) -> None:
-    """gold 标注集基础校验：文档字段、窗口、重复 q_line_start、a_end 边界。"""
-    for dh in by_doc:
+GOLD_UNIT_TYPES = frozenset({"question", "noise", "context_only", "ignore"})
+
+
+def _gold_line_int(value, field: str, dh: str) -> int:
+    """解析 gold 行号；只接受整数或整数字符串，拒绝 bool、小数和静默截断。"""
+    if isinstance(value, bool) or not isinstance(value, int):
+        if isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
+            value = int(value.strip())
+        else:
+            raise ValueError(f"gold 标注集行列号非法: {dh}: {field} 必须是整数")
+    return value
+
+
+def _gold_window_bounds(meta: dict, dh: str, n_lines: int | None = None) -> tuple[int, int]:
+    """校验并返回窗口闭区间；n_lines=None 时只做读文本前的结构校验。"""
+    ws_raw = meta.get("window_start_line")
+    we_raw = meta.get("window_end_line")
+    ws = None if ws_raw is None else _gold_line_int(ws_raw, "window_start_line", dh)
+    we = None if we_raw is None else _gold_line_int(we_raw, "window_end_line", dh)
+    if ws is not None and ws < 1:
+        raise ValueError(f"gold 标注集 window_start_line < 1: {dh}")
+    if we is not None and we < 1:
+        raise ValueError(f"gold 标注集 window_end_line < 1: {dh}")
+    if ws is not None and we is not None and ws > we:
+        raise ValueError(f"gold 标注集窗口非法（start > end）: {dh}")
+    if n_lines is None:
+        return ws, we  # type: ignore[return-value]
+    if n_lines == 0:
+        if ws is not None or we is not None:
+            raise ValueError(f"gold 标注集空文本不能声明非空窗口: {dh}")
+        return 0, 0
+    ws = 1 if ws is None else ws
+    we = n_lines if we is None else we
+    if ws > n_lines or we > n_lines:
+        raise ValueError(f"gold 标注集窗口超出冻结文本行数 {n_lines}: {dh}")
+    if ws > we:
+        raise ValueError(f"gold 标注集窗口非法（start > end）: {dh}")
+    return ws, we
+
+
+def _is_gold_question_record(rec: dict) -> bool:
+    """判断标注行是否为应进入 P/R 的真题；unit_type/is_question 均为必填。
+
+    噪声/上下文/忽略/`decision=exclude` 不进入金标集合；缺字段、非法取值或两字段
+    语义冲突一律报错，不再静默按真题处理（避免评分口径被悄悄放宽）。
+    """
+    dh = rec.get("doc_hash")
+    qs = rec.get("q_line_start")
+    unit_type = rec.get("unit_type")
+    if unit_type is None:
+        raise ValueError(f"gold 标注集缺少 unit_type（必填）: {dh}:{qs}")
+    if unit_type not in GOLD_UNIT_TYPES:
+        raise ValueError(f"gold 标注集 unit_type 非法: {dh}: {unit_type!r}")
+
+    is_question_raw = rec.get("is_question")
+    if is_question_raw is None:
+        raise ValueError(f"gold 标注集缺少 is_question（必填）: {dh}:{qs}")
+    if isinstance(is_question_raw, bool):
+        is_question = is_question_raw
+    elif isinstance(is_question_raw, int) and is_question_raw in (0, 1):
+        is_question = bool(is_question_raw)
+    elif isinstance(is_question_raw, str) and is_question_raw.strip() in ("0", "1"):
+        is_question = bool(int(is_question_raw.strip()))
+    else:
+        raise ValueError(f"gold 标注集 is_question 必须是 1/0: {dh}: {is_question_raw!r}")
+
+    if (unit_type == "question") != is_question:
+        raise ValueError(f"gold 标注集 unit_type 与 is_question 冲突: {dh}:{qs}")
+    if unit_type != "question":
+        return False
+    if rec.get("decision") == "exclude":
+        return False
+    return True
+
+
+def _validate_gold_annotation(docs: dict, by_doc: dict,
+                              all_rows: dict | None = None) -> None:
+    """gold 标注集基础校验：文档字段、窗口结构、全部行坐标、真题重复起点。
+
+    `all_rows` 含被排除行：坐标与 doc_hash 声明照常校验，只有“计分”才按真题过滤；
+    重复起点只在 `by_doc`（真题）内检查，噪声与真题共用起点是合法的。
+    """
+    rows_by_doc = all_rows if all_rows is not None else by_doc
+    for dh in rows_by_doc:
         if dh not in docs:
             raise ValueError(f"gold 标注集引用了未声明的 doc_hash: {dh}")
     for dh, meta in docs.items():
@@ -463,25 +544,18 @@ def _validate_gold_annotation(docs: dict, by_doc: dict) -> None:
             raise ValueError(f"gold 标注集文档缺少 doc_shape: {dh}")
         if meta.get("split") not in ("dev", "holdout"):
             raise ValueError(f"gold 标注集 split 必须是 dev/holdout: {dh}")
-        try:
-            ws = meta.get("window_start_line")
-            we = meta.get("window_end_line")
-            if ws is not None and we is not None and int(ws) > int(we):
-                raise ValueError(f"gold 标注集窗口非法（start > end）: {dh}")
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"gold 标注集窗口非法: {dh}: {exc}") from exc
-        seen: set[int] = set()
-        for r in by_doc.get(dh) or []:
-            try:
-                qs = int(r["q_line_start"])
-                ae = r.get("a_end_line")
-                ae_i = None if ae is None else int(ae)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"gold 标注集行列号非法: {dh}: {exc}") from exc
+        _gold_window_bounds(meta, dh)
+        for r in rows_by_doc.get(dh) or []:
+            qs = _gold_line_int(r["q_line_start"], "q_line_start", dh)
+            ae_raw = r.get("a_end_line")
+            ae_i = None if ae_raw is None else _gold_line_int(ae_raw, "a_end_line", dh)
             if qs < 1:
                 raise ValueError(f"gold 标注集 q_line_start < 1: {dh}")
             if ae_i is not None and ae_i < qs:
                 raise ValueError(f"gold 标注集 a_end_line < q_line_start: {dh}:{qs}")
+        seen: set[int] = set()
+        for r in by_doc.get(dh) or []:
+            qs = _gold_line_int(r["q_line_start"], "q_line_start", dh)
             if qs in seen:
                 raise ValueError(f"gold 标注集同一文档 q_line_start 重复: {dh}:{qs}")
             seen.add(qs)
@@ -494,10 +568,17 @@ def score_gold(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) ->
     docs = annotation.get("docs") or {}
     items = annotation.get("items") or []
     by_doc: dict[str, list[dict]] = collections.defaultdict(list)
+    all_rows: dict[str, list[dict]] = collections.defaultdict(list)
     for rec in items:
-        if rec.get("doc_hash") is not None and rec.get("q_line_start") is not None:
-            by_doc[rec["doc_hash"]].append(rec)
-    _validate_gold_annotation(docs, by_doc)
+        if not isinstance(rec, dict):
+            continue
+        dh = rec.get("doc_hash")
+        if dh is None or rec.get("q_line_start") is None:
+            continue
+        all_rows[dh].append(rec)
+        if _is_gold_question_record(rec):
+            by_doc[dh].append(rec)
+    _validate_gold_annotation(docs, by_doc, all_rows)
 
     per_doc: dict[str, dict] = {}
     shape_acc: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
@@ -519,16 +600,28 @@ def score_gold(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) ->
             continue
         lines = prod_text.splitlines()
         n_lines = len(lines)
-        ws = int(meta.get("window_start_line") or 1)
-        we = int(meta.get("window_end_line") or n_lines)
-        ws, we = max(1, ws), min(n_lines, we)
-        preds_all = predict_lines(prod_text)
+        doc_golds = by_doc.get(dh) or []
+        ws, we = _gold_window_bounds(meta, dh, n_lines)
+        indexed_golds: list[tuple[dict, int, int | None]] = []
+        for r in doc_golds:
+            qs = _gold_line_int(r["q_line_start"], "q_line_start", dh)
+            ae_raw = r.get("a_end_line")
+            ae = None if ae_raw is None else _gold_line_int(ae_raw, "a_end_line", dh)
+            if qs > n_lines:
+                raise ValueError(
+                    f"gold 标注集 q_line_start 超出冻结文本行数 {n_lines}: {dh}:{qs}")
+            if ae is not None and ae > n_lines:
+                raise ValueError(
+                    f"gold 标注集 a_end_line 超出冻结文本行数 {n_lines}: {dh}:{ae}")
+            indexed_golds.append((r, qs, ae))
+        preds_all = predict_lines(prod_text) if n_lines else []
         preds = [p for p in preds_all if ws <= p["line_start"] <= we]
-        golds = [r for r in by_doc.get(dh) or [] if ws <= int(r["q_line_start"]) <= we]
-        qs_counter = collections.Counter(int(r["q_line_start"]) for r in golds)
+        gold_rows = [(r, qs, ae) for r, qs, ae in indexed_golds if ws <= qs <= we]
+        n_gold_outside_window = len(indexed_golds) - len(gold_rows)
+        qs_counter = collections.Counter(qs for _r, qs, _ae in gold_rows)
         ps_counter = collections.Counter(p["line_start"] for p in preds)
         matched = sum((qs_counter & ps_counter).values())
-        n_pred, n_gold = len(preds), len(golds)
+        n_pred, n_gold = len(preds), len(gold_rows)
         precision = matched / n_pred if n_pred else None
         recall = matched / n_gold if n_gold else None
         f1 = (2 * precision * recall / (precision + recall)
@@ -537,23 +630,25 @@ def score_gold(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) ->
         for p in preds:
             pmap.setdefault(p["line_start"], p["line_end"])
         checked = exact = 0
-        for r in golds:
-            if r.get("a_end_line") is None:
-                continue
-            qs = int(r["q_line_start"])
-            if qs not in pmap:
+        for _r, qs, ae in gold_rows:
+            if ae is None or qs not in pmap:
                 continue
             checked += 1
-            if pmap[qs] == int(r["a_end_line"]):
+            if pmap[qs] == ae:
                 exact += 1
         row = {**base, "status": "ok", "window": [ws, we], "n_gold": n_gold, "n_pred": n_pred,
-               "matched": matched, "precision": round(precision, 4) if precision is not None else None,
+               "matched": matched, "n_gold_outside_window": n_gold_outside_window,
+               "precision": round(precision, 4) if precision is not None else None,
                "recall": round(recall, 4) if recall is not None else None,
                "f1": round(f1, 4) if f1 is not None else None,
                "boundary_checked": checked, "boundary_exact": exact,
                "boundary_accuracy": round(exact / checked, 4) if checked else None}
+        if n_lines == 0:
+            row["empty_text"] = True
+            tot["docs_empty"] += 1
         per_doc[dh] = row
         tot["docs_scored"] += 1
+        tot["gold_outside_window"] += n_gold_outside_window
         for k in ("n_gold", "n_pred", "matched", "boundary_checked", "boundary_exact"):
             tot[k] += row[k]
         if precision is not None:
@@ -586,7 +681,8 @@ def score_gold(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) ->
         "schema": SCHEMA_VERSION, "mode": "gold", "coordinate": COORDINATE, "boundary": BOUNDARY,
         "summary": {
             "docs_total": len(docs), "docs_scored": tot["docs_scored"],
-            "docs_stale": tot["docs_stale"], **micro,
+            "docs_stale": tot["docs_stale"], "docs_empty": tot["docs_empty"],
+            "gold_outside_window": tot["gold_outside_window"], **micro,
             "macro_precision": round(sum(macro_p) / len(macro_p), 4) if macro_p else None,
             "macro_recall": round(sum(macro_r) / len(macro_r), 4) if macro_r else None,
             "macro_f1": round(sum(macro_f1s) / len(macro_f1s), 4) if macro_f1s else None,
