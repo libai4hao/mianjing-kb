@@ -28,6 +28,12 @@
 #   `275174f08f05d653:2fd8fb3617134425` 的源文档已退役，同一归一题干现存于
 #   `5f97801529d6416f` / `86b3c1f5ed09baa5`，改指前者。**这类漂移现有门禁查不出来**——
 #   期望项存活校验只看 q_norm_hash；本次是靠生成人工审核清单时"库内找不到"才发现的。
+# - 2026-12-18 三次改指（用户复核通过 golden-stale 重锚提案，manifest v2.3 / 数据集 v3）：
+#   3 条 calibration 期望指向 answer_state=rejected 且 a_text 为空的行（被检索可见性过滤恒隐藏、
+#   期望不可达）。#22 的 20f6fd191619ffcc:f1f33286d0dfcfd5 改指 ef64d57a0500695b:05fcc89dd55bb566（grade 2，
+#   var07 同步）；#28 的 0023d50cb7ceb89b:35e8e857055f7f47 改指 352fb4b7b587d29c:4939084df25fb782（grade 2）；
+#   #30 的 5570be195e5960f0:7d4b0adcac034807 删除（库内无合格可见堆排序解答），仅保留链表排序键。
+#   详见 2026-12-18-golden-stale重锚提案.md；eval_retrieval 已新增 hidden_expectations 检查防复发。
 version: 1
 queries:
   # 精确技术问题（10）
@@ -189,12 +195,12 @@ queries:
     topic: "Redis"
     category: multi_keyword
     expect_q_keys:
-      ["20f6fd191619ffcc:d344b57bd05d40f1", "20f6fd191619ffcc:f1f33286d0dfcfd5"]
+      ["20f6fd191619ffcc:d344b57bd05d40f1", "ef64d57a0500695b:05fcc89dd55bb566"]
     relevance:
       [{q_key: "20f6fd191619ffcc:d344b57bd05d40f1", grade: 3},
-       {q_key: "20f6fd191619ffcc:f1f33286d0dfcfd5", grade: 2}]
+       {q_key: "ef64d57a0500695b:05fcc89dd55bb566", grade: 2}]
     reviewed: true
-    reviewer: "用户于2026-12-18经S1候选YAML（golden_positive_annotations/existing_negative_annotations）逐条标记reviewed:true复核通过"
+    reviewer: "用户于2026-12-18经S1候选YAML逐条标记reviewed:true复核通过；同日复核通过隐藏期望重锚提案：原 grade2 键 20f6fd191619ffcc:f1f33286d0dfcfd5 在库内为 answer_state=rejected 空答案行（检索可见性过滤恒隐藏、期望不可达），改指可见行 ef64d57a0500695b:05fcc89dd55bb566（Redis 主要消耗什么物理资源? 102 字，grade 2）"
   - query: "JVM 类加载过程和双亲委派"
     topic: "JVM"
     category: multi_keyword
@@ -249,12 +255,12 @@ queries:
     topic: "并发编程"
     category: multi_keyword
     expect_q_keys:
-      ["0023d50cb7ceb89b:2fc06d4eaaf4c209", "0023d50cb7ceb89b:35e8e857055f7f47"]
+      ["0023d50cb7ceb89b:2fc06d4eaaf4c209", "352fb4b7b587d29c:4939084df25fb782"]
     relevance:
       [{q_key: "0023d50cb7ceb89b:2fc06d4eaaf4c209", grade: 3},
-       {q_key: "0023d50cb7ceb89b:35e8e857055f7f47", grade: 2}]
+       {q_key: "352fb4b7b587d29c:4939084df25fb782", grade: 2}]
     reviewed: true
-    reviewer: "用户于2026-12-18经S1候选YAML（golden_positive_annotations/existing_negative_annotations）逐条标记reviewed:true复核通过"
+    reviewer: "用户于2026-12-18经S1候选YAML逐条标记reviewed:true复核通过；同日复核通过隐藏期望重锚提案：原 grade2 键 0023d50cb7ceb89b:35e8e857055f7f47 在库内为 answer_state=rejected 空答案行（检索可见性过滤恒隐藏、期望不可达），改指可见行 352fb4b7b587d29c:4939084df25fb782（volatile 的原理，作用，能代替锁吗? 1036 字，grade 2）"
   - query: "JDK 常用设计模式和单例模式"
     topic: "设计模式"
     category: multi_keyword
@@ -269,12 +275,11 @@ queries:
     topic: "算法"
     category: multi_keyword
     expect_q_keys:
-      ["5570be195e5960f0:7d4b0adcac034807", "72d4de5af9548782:d809a1f5aa92c8f0"]
+      ["72d4de5af9548782:d809a1f5aa92c8f0"]
     relevance:
-      [{q_key: "5570be195e5960f0:7d4b0adcac034807", grade: 3},
-       {q_key: "72d4de5af9548782:d809a1f5aa92c8f0", grade: 2}]
+      [{q_key: "72d4de5af9548782:d809a1f5aa92c8f0", grade: 2}]
     reviewed: true
-    reviewer: "用户于2026-12-18经S1候选YAML（golden_positive_annotations/existing_negative_annotations）逐条标记reviewed:true复核通过"
+    reviewer: "用户于2026-12-18经S1候选YAML逐条标记reviewed:true复核通过；同日复核通过隐藏期望重锚提案：原 grade3 键 5570be195e5960f0:7d4b0adcac034807 在库内为 answer_state=rejected 空答案行（检索可见性过滤恒隐藏、期望不可达）；快照内无合格可见「堆排序」解答，删除该键、仅保留可见的链表排序键 72d4de5af9548782:d809a1f5aa92c8f0（grade 2），query 文本不改"
 
   # 短查询 / 缩写 / 歧义（8）
   - query: "HashMap"

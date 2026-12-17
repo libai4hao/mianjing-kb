@@ -149,7 +149,7 @@ def test_missing_file_rejected(tmp_path):
 
 
 def test_default_path_is_frozen_v2():
-    assert DEFAULT_DATASET.name == "rag_eval_dataset_v2.yaml"
+    assert DEFAULT_DATASET.name == "rag_eval_dataset_v3.yaml"
 
 
 def test_golden1_reannotated_to_real_evidence(ds):

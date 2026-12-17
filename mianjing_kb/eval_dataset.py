@@ -1,4 +1,4 @@
-"""S3a-C 评估数据加载器：读取最终冻结数据集 rag_eval_dataset_v2.yaml。
+"""S3a-C 评估数据加载器：读取最终冻结数据集 rag_eval_dataset_v3.yaml。
 
 职责（v4 方案 S3a-C）：
 - 校验 dataset_sha256（samples 的 canonical JSON：ensure_ascii=False,
@@ -12,7 +12,7 @@
 
 用法：
     from mianjing_kb.eval_dataset import load_dataset
-    ds = load_dataset()                          # 默认 eval/rag_eval_dataset_v2.yaml
+    ds = load_dataset()                          # 默认 eval/rag_eval_dataset_v3.yaml
     cal = ds.select(split="calibration", base_only=True)   # 标定只用 calibration
     hold = ds.select(split="holdout", base_only=True)      # 留出一次性评估
     vars_ = ds.select(variants_only=True)                  # 变体单独统计
@@ -31,7 +31,7 @@ from typing import Optional
 
 import yaml
 
-DEFAULT_DATASET = Path(__file__).resolve().parents[1] / "eval" / "rag_eval_dataset_v2.yaml"
+DEFAULT_DATASET = Path(__file__).resolve().parents[1] / "eval" / "rag_eval_dataset_v3.yaml"
 
 SPLITS = ("calibration", "holdout")
 KINDS = ("golden_positive", "existing_no_answer", "new_negative_easy",
