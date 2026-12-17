@@ -550,7 +550,7 @@ def rag_contexts(con, query: str, limit: int = 6, topic: str | None = None,
                  qtype: str | None = None, difficulty: int | None = None,
                  position: str | None = None, quality: str | None = None,
                  tags=None, a_max: int = 800,
-                 max_context_chars: int = 6000,
+                 max_context_chars: int | None = 6000,
                  relevance_floor: float | None = RELEVANCE_FLOOR,
                  prefer_qtype: str | None = None,
                  prefer_difficulty: int | None = None) -> dict:
@@ -567,8 +567,13 @@ def rag_contexts(con, query: str, limit: int = 6, topic: str | None = None,
     纯 kw 通道没有任何相关性下限（bm25 跨查询不可比；实测"只走 n-gram 兜底层"
     在域内 59% / 域外 67% 的查询上都成立，不具备区分度），所以降级时必须如实说
     "没判过"，而不是静默返回 `false` 让上游以为资料充分。`relevance_checked` 与之配套。
+
+    S3a（契约 2，2026-12-18）：输出带 `schema_version: "1"`；
+    `max_context_chars=None` 表示不做字符预算（/answer 路径预算统一归 localrag
+    在 rerank 之后按 token 做）；`a_max<=0` 表示单条答案不截断。legacy 默认
+    （6000 字预算 / 单条 800 字）保持不变。
     """
-    if max_context_chars < 0:
+    if max_context_chars is not None and max_context_chars < 0:
         raise ValueError("max_context_chars 不能为负")
     diag: dict = {}
     # 去重会减少条数，先多取一些候选，保持去重后的排序不变。
@@ -587,9 +592,14 @@ def rag_contexts(con, query: str, limit: int = 6, topic: str | None = None,
     rows = _dedupe_exact(rows)
     rows = _dedupe_clusters(con, rows)
     contexts = [_context_of(r, a_max) for r in rows][:limit]
-    contexts, chars = _apply_context_budget(contexts, max_context_chars)
+    if max_context_chars is None:
+        # 不做字符预算：如实统计总字数，预算交给下游（localrag rerank 后按 token）
+        chars = sum(len(c["question"]) + len(c["answer"]) for c in contexts)
+    else:
+        contexts, chars = _apply_context_budget(contexts, max_context_chars)
     checked = bool(diag.get("relevance_checked"))
-    return {"query": query, "diagnostics": diag,
+    return {"schema_version": "1",
+            "query": query, "diagnostics": diag,
             # 三态：True 判过且不足 / False 判过且足够 / None 没判过（见 docstring）
             "insufficient": (bool(diag.get("insufficient")) if checked else None),
             "relevance_checked": checked,
@@ -733,7 +743,8 @@ def _context_of(row: dict, a_max: int) -> dict:
         "qid": row["qid"], "q_key": row.get("q_key"),
         "doc_hash": row.get("doc_hash"),
         "question": (row.get("q_text") or "")[:300],
-        "answer": answer[:a_max],
+        # a_max<=0：不截断（/answer 路径要完整答案，预算在 rerank 后按 token 做）
+        "answer": answer if a_max <= 0 else answer[:a_max],
         "has_answer": bool(answer),
         # 答案出处：`llm` = 本地模型补答（2026-12-15 起随库发布）。补答不做事实性保证，
         # 消费方要能对它降权/加"机器生成"标注，而不是与源文档答案混为一谈。
@@ -805,6 +816,10 @@ def main(argv=None) -> int:
     ap.add_argument("--tag", action="append", default=None,
                     help="标签，可重复；多个 tag 为 AND（题必须同时带这些标签）")
     ap.add_argument("--limit", type=int, default=10)
+    ap.add_argument("--max-context-chars", default="6000",
+                    help="rag 格式的全局字符预算；none=不做字符预算（/answer 路径，预算归下游按 token 做）")
+    ap.add_argument("--max-answer-chars", type=int, default=800,
+                    help="rag 格式单条答案截断上限；0=不截断（question 仍截 300）")
     ap.add_argument("--format", choices=["json", "rag"], default="json",
                     help="rag=面向 LLM 管线的 contexts 结构（hybrid）")
     ap.add_argument("--relevance-floor", type=float, default=RELEVANCE_FLOOR,
@@ -821,8 +836,28 @@ def main(argv=None) -> int:
     floor = None if args.no_relevance_floor else args.relevance_floor
     try:
         if args.format == "rag":
+            raw_budget = str(args.max_context_chars).strip().lower()
+            if raw_budget == "none":
+                budget = None
+            else:
+                try:
+                    budget = int(raw_budget)
+                except ValueError:
+                    con.close()
+                    print(json.dumps({"err": f"--max-context-chars 非法: {args.max_context_chars!r}（整数或 none）"},
+                                     ensure_ascii=False))
+                    return 2
+                if budget < 0:
+                    con.close()
+                    print(json.dumps({"err": "--max-context-chars 不能为负"}, ensure_ascii=False))
+                    return 2
+            if args.max_answer_chars < 0:
+                con.close()
+                print(json.dumps({"err": "--max-answer-chars 不能为负"}, ensure_ascii=False))
+                return 2
             out = rag_contexts(con, query, args.limit, args.topic, args.qtype,
-                               relevance_floor=floor, **extra, **prefer)
+                               relevance_floor=floor, a_max=args.max_answer_chars,
+                               max_context_chars=budget, **extra, **prefer)
             con.close()
             print(json.dumps(out, ensure_ascii=False, indent=1))
             return 0

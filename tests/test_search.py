@@ -798,3 +798,64 @@ SELECT qid, q_text, a_text FROM questions;
     con.commit()
     assert {r["qid"] for r in keyword_search(con, "主从复制", 10)} == {1, 6}
     con.close()
+
+
+# ---------- S3a 契约 2 参数（2026-12-18）：schema_version / 预算可关 / 答案不截断 ----------
+
+def test_rag_output_validates_contract2(mini_db):
+    from test_contracts import _load_schema, validate
+    out = rag_contexts(mini_db, "手写LRU", 3)
+    assert out["schema_version"] == "1"
+    errors = validate(out, _load_schema("2"))
+    assert errors == [], errors
+
+
+def test_rag_no_context_budget_and_full_answer(mini_db):
+    long_answer = "长" * 5000
+    mini_db.execute("UPDATE questions SET a_text=? WHERE qid=4", (long_answer,))
+    out = rag_contexts(mini_db, "手写LRU", 3, a_max=0, max_context_chars=None)
+    assert out["max_context_chars"] is None
+    ctx = out["contexts"][0]
+    assert ctx["answer"] == long_answer          # 不截断
+    assert "chars" not in ctx                    # 无预算路径不加 chars
+    assert out["context_chars"] == len(ctx["question"]) + len(long_answer)
+
+
+def test_rag_default_truncation_unchanged(mini_db):
+    long_answer = "长" * 5000
+    mini_db.execute("UPDATE questions SET a_text=? WHERE qid=4", (long_answer,))
+    out = rag_contexts(mini_db, "手写LRU", 3)    # legacy 默认 a_max=800
+    assert len(out["contexts"][0]["answer"]) == 800
+    assert out["max_context_chars"] == 6000
+
+
+def test_rag_none_budget_validates_contract2(mini_db):
+    from test_contracts import _load_schema, validate
+    mini_db.execute("UPDATE questions SET a_text=? WHERE qid=4", ("长" * 3000,))
+    out = rag_contexts(mini_db, "手写LRU", 3, a_max=0, max_context_chars=None)
+    errors = validate(out, _load_schema("2"))
+    assert errors == [], errors
+
+
+def test_cli_rag_budget_params(mini_db, capsys):
+    db_path = mini_db.execute("PRAGMA database_list").fetchone()[2]
+    mini_db.execute("UPDATE questions SET a_text=? WHERE qid=4", ("长" * 3000,))
+    mini_db.commit()
+    rc = S.main(["手写LRU", "--format", "rag", "--db", db_path,
+                 "--max-context-chars", "none", "--max-answer-chars", "0"])
+    assert rc == 0
+    import json as _json
+    out = _json.loads(capsys.readouterr().out)
+    assert out["schema_version"] == "1"
+    assert out["max_context_chars"] is None
+    assert len(out["contexts"][0]["answer"]) == 3000
+
+
+def test_cli_rag_invalid_budget_fails(mini_db, capsys):
+    db_path = mini_db.execute("PRAGMA database_list").fetchone()[2]
+    assert S.main(["手写LRU", "--format", "rag", "--db", db_path,
+                   "--max-context-chars", "abc"]) == 2
+    assert S.main(["手写LRU", "--format", "rag", "--db", db_path,
+                   "--max-context-chars", "-5"]) == 2
+    assert S.main(["手写LRU", "--format", "rag", "--db", db_path,
+                   "--max-answer-chars", "-1"]) == 2

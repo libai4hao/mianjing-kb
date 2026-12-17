@@ -16,7 +16,7 @@ def test_golden_dataset_shape_and_honest_review_status():
     counts = {}
     for row in rows:
         counts[row["category"]] = counts.get(row["category"], 0) + 1
-        assert row["reviewed"] is False          # 首版候选尚未人工审核，不得伪称已审
+        assert row["reviewed"] is True           # 2026-12-18 全量人工复核通过（50/50），不得回退
         assert isinstance(row["expect_q_keys"], list)
         assert isinstance(row["relevance"], list)
         if row["category"] != "no_answer":
