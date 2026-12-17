@@ -1,0 +1,74 @@
+{
+  "schema_version": "1",
+  "pack_id": "sha256:00e74cc45dedeb438d9024d04bc0be71e8f5698e893c91b9ddb77c94f2887e50",
+  "producer": "mj-chunk-repair",
+  "producer_version": "0.3.0",
+  "created_at": "2026-12-17T10:00:00+08:00",
+  "kb_revision": {
+    "commit": "3ae7121",
+    "identity_fingerprint": "contract-fixture-v1"
+  },
+  "ops": [
+    {
+      "op_id": "f001",
+      "op": "insert",
+      "doc_hash": "4b2d6f95b0406ca7",
+      "source_batch": "mjrepair-fill",
+      "question": "示例新增题：什么是幂等？",
+      "answer": "同一操作执行多次与执行一次效果相同。",
+      "seq_hint": 42,
+      "span_start": 120,
+      "span_end": 180,
+      "qtype": "八股",
+      "conf": 0.9,
+      "origin": "mjrepair",
+      "evidence": "示例证据"
+    },
+    {
+      "op_id": "r001",
+      "op": "update",
+      "old_q_key": "4b2d6f95b0406ca7:17402406ac676029",
+      "source_batch": "mjrepair-repair",
+      "answer": "修正后的完整答案示例。",
+      "note": "修吞题：补回被吞的答案尾段"
+    },
+    {
+      "op_id": "r002",
+      "op": "split",
+      "old_q_key": "4b2d6f95b0406ca7:aaaaaaaaaaaaaaaa",
+      "source_batch": "mjrepair-repair",
+      "new_questions": [
+        {
+          "question": "示例拆分题一？",
+          "answer": "示例答案一。",
+          "seq_hint": 43
+        },
+        {
+          "question": "示例拆分题二？",
+          "answer": "示例答案二。",
+          "seq_hint": 44
+        }
+      ],
+      "note": "拆开被吞的第二题"
+    },
+    {
+      "op_id": "r003",
+      "op": "retire",
+      "old_q_key": "4b2d6f95b0406ca7:bbbbbbbbbbbbbbbb",
+      "note": "串题碎片，下架"
+    },
+    {
+      "op_id": "r004",
+      "op": "replace",
+      "old_q_key": "4b2d6f95b0406ca7:cccccccccccccccc",
+      "source_batch": "mjrepair-repair",
+      "new_questions": [
+        {
+          "question": "示例替换题？",
+          "answer": "示例替换答案。"
+        }
+      ],
+      "note": "旧题换成新题干"
+    }
+  ]
+}

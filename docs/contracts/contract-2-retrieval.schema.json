@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mianjing-kb.local/contracts/contract-2-retrieval.schema.json",
+  "title": "面经 RAG 契约 2：mianjing-kb search --format rag 检索候选响应",
+  "type": "object",
+  "required": ["schema_version", "query", "diagnostics", "insufficient", "relevance_checked", "context_chars", "max_context_chars", "contexts"],
+  "properties": {
+    "schema_version": {"const": "1"},
+    "query": {"type": "string"},
+    "diagnostics": {
+      "type": "object",
+      "properties": {
+        "vector": {"type": ["string", "null"]},
+        "best_distance": {"type": ["number", "null"]},
+        "relevance_checked": {"type": "boolean"},
+        "insufficient": {"type": "boolean"},
+        "relevance_floor": {"type": ["number", "null"]},
+        "entity_focus": {"type": ["string", "null"]},
+        "entity_terms": {"type": "array", "items": {"type": "string"}},
+        "deduped": {"type": "integer", "minimum": 0},
+        "why": {"type": "string"}
+      },
+      "additionalProperties": true
+    },
+    "insufficient": {"type": ["boolean", "null"]},
+    "relevance_checked": {"type": "boolean"},
+    "context_chars": {"type": "integer", "minimum": 0},
+    "max_context_chars": {"type": ["integer", "null"], "minimum": 1},
+    "contexts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["qid", "q_key", "doc_hash", "question", "answer", "has_answer", "answer_source", "source", "source_path", "sources", "topic", "qtype", "difficulty", "tags", "position", "quality", "duplicates"],
+        "properties": {
+          "qid": {"type": "integer", "minimum": 1},
+          "q_key": {"type": ["string", "null"]},
+          "doc_hash": {"type": ["string", "null"]},
+          "question": {"type": "string"},
+          "answer": {"type": "string"},
+          "has_answer": {"type": "boolean"},
+          "answer_source": {"type": "string", "enum": ["", "llm", "llm_refused"]},
+          "source": {"type": ["string", "null"]},
+          "source_path": {"type": ["string", "null"]},
+          "sources": {"type": "array", "items": {"type": "string"}},
+          "topic": {"type": ["string", "null"]},
+          "qtype": {"type": ["string", "null"]},
+          "difficulty": {"type": ["integer", "null"]},
+          "tags": {"type": ["string", "null"]},
+          "position": {"type": ["string", "null"]},
+          "quality": {"type": ["string", "null"]},
+          "duplicates": {"type": "integer", "minimum": 1},
+          "chars": {"type": "integer", "minimum": 0}
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,47 @@
+{
+  "schema_version": "1",
+  "request_id": "req-fixture-0001",
+  "answer": "HashMap 在元素个数超过阈值时把容量翻倍并迁移旧桶[1]；ConcurrentHashMap 用 CAS + synchronized 保证线程安全[2]。",
+  "refused": false,
+  "refuse_reason": null,
+  "relevance_checked": true,
+  "answer_basis": "mixed",
+  "citations": [
+    {
+      "n": 1,
+      "qid": 202068,
+      "q_key": "4b2d6f95b0406ca7:17402406ac676029",
+      "question": "HashMap 的扩容过程是怎样的？",
+      "source": "Java集合面经.pdf",
+      "source_path": "面经/Java基础/Java集合面经.md",
+      "answer_source": "",
+      "retrieval_rank": 1,
+      "rerank_score": 0.83
+    },
+    {
+      "n": 2,
+      "qid": 202071,
+      "q_key": "4b2d6f95b0406ca7:17402406ac676030",
+      "question": "HashMap 和 ConcurrentHashMap 有什么区别？",
+      "source": null,
+      "source_path": "面经/Java基础/Java集合面经.md",
+      "answer_source": "llm",
+      "retrieval_rank": 3,
+      "rerank_score": 0.72
+    }
+  ],
+  "grounding": {
+    "ok": true,
+    "reasons": [],
+    "unknown_refs": [],
+    "uncited_numbers": [],
+    "echoed_instruction": null
+  },
+  "diagnostics": {
+    "retrieval": {"candidates": 20, "context_chars": 12480, "insufficient": false, "relevance_checked": true},
+    "rerank": {"enabled": true, "degraded": false, "min_score": 0.30, "threshold_used": 0.30, "top_score": 0.83},
+    "budget": {"max_context_tokens": 3200, "estimate_used": 2480, "kept": 2, "dropped": 18, "num_ctx": 4096},
+    "grounding": {"strict": true, "reasons": []}
+  },
+  "usage": {"retriever_ms": 3100, "rerank_ms": 5200, "generate_ms": 9000, "total_ms": 17300, "profile": "fast", "model": "qwen3.5:4b"}
+}

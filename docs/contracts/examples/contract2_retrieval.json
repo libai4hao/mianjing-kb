@@ -1,0 +1,56 @@
+{
+  "schema_version": "1",
+  "query": "HashMap 扩容原理",
+  "diagnostics": {
+    "vector": "ok",
+    "best_distance": 0.5723,
+    "relevance_checked": true,
+    "entity_focus": "HashMap",
+    "entity_terms": ["HashMap"],
+    "deduped": 18
+  },
+  "insufficient": false,
+  "relevance_checked": true,
+  "context_chars": 12480,
+  "max_context_chars": null,
+  "contexts": [
+    {
+      "qid": 202068,
+      "q_key": "4b2d6f95b0406ca7:17402406ac676029",
+      "doc_hash": "4b2d6f95b0406ca7",
+      "question": "HashMap 的扩容过程是怎样的？",
+      "answer": "当元素个数超过阈值（容量 × 负载因子）时，容量翻倍并重新分配桶，旧桶元素按 hash 高位拆分迁移。",
+      "has_answer": true,
+      "answer_source": "",
+      "source": "Java集合面经.pdf",
+      "source_path": "面经/Java基础/Java集合面经.md",
+      "sources": ["Java集合面经.pdf"],
+      "topic": "Java基础",
+      "qtype": "八股",
+      "difficulty": 2,
+      "tags": "[\"HashMap\",\"集合\"]",
+      "position": "[\"后端\"]",
+      "quality": null,
+      "duplicates": 1
+    },
+    {
+      "qid": 202071,
+      "q_key": "4b2d6f95b0406ca7:17402406ac676030",
+      "doc_hash": "4b2d6f95b0406ca7",
+      "question": "HashMap 和 ConcurrentHashMap 有什么区别？",
+      "answer": "HashMap 非线程安全；ConcurrentHashMap 通过 CAS + synchronized 锁桶保证线程安全。",
+      "has_answer": true,
+      "answer_source": "llm",
+      "source": null,
+      "source_path": "面经/Java基础/Java集合面经.md",
+      "sources": [],
+      "topic": "Java基础",
+      "qtype": "八股",
+      "difficulty": 3,
+      "tags": "[\"HashMap\",\"并发\"]",
+      "position": "[\"后端\"]",
+      "quality": null,
+      "duplicates": 2
+    }
+  ]
+}
