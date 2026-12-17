@@ -46,6 +46,18 @@ QUALITY_MIN_COVERAGE = 0.01
 # RRF 单路第 1 名约 0.0164，0.004 相当于往前挪 2~3 个名次：能提权但不盖过双路命中。
 PREFERENCE_BONUS = 0.004
 
+# S3b（2026-12-18）：RAG 路径候选池加宽。原 rag_contexts 调 hybrid_search 时两路各取
+# pool=30、融合后只留 24 条（limit=12 时），金标常停在单路 30~300 名、融合 25~300 名之间，
+# 永远进不了 rerank。标定集离线实验（calibration only）：两路池 30→300、融合候选上限
+# 24→48 后，正样本 top12 命中 0.694→0.806、top20 0.694→0.889，单查询耗时 0.2s 量级。
+RAG_ROUTE_POOL = 300      # 单路（keyword/vector）候选池
+RAG_FUSED_MAX = 48        # 去重前融合候选上限（原为 24）
+# 宽池后 keyword 路（尤其 ngram OR 兜底层）条目数远多于向量路，等权 RRF 会把向量前十的
+# 金标挤到融合 15 名左右。标定集活体探针（w_kw∈{1.0,0.85,0.7,0.55,0.4,0.25}）：
+# w_kw=0.85 时正样本 r@12 0.750→0.778、r@20 0.861→0.917、cov@20 0.819→0.875 最优；
+# 权重再低（≤0.55）反向下降。只作用于 hybrid_search 主路径，rrf_fuse 默认仍等权。
+HYBRID_KW_WEIGHT = 0.85
+
 
 class FilterUnavailable(RuntimeError):
     """过滤字段在当前库里几乎没有数据，继续过滤只会得到误导性的空结果。"""
@@ -376,13 +388,14 @@ def vector_search(con, query: str, limit: int = 10, topic: str | None = None,
     return rows[:limit]
 
 
-def rrf_fuse(rank_a: list[int], rank_b: list[int], k: int = RRF_K) -> list[tuple[int, float]]:
-    """两路排名融合：score = Σ 1/(k+rank)，rank 从 1 起。返回 [(qid, score)] 按 score 降序。"""
+def rrf_fuse(rank_a: list[int], rank_b: list[int], k: int = RRF_K,
+             weight_a: float = 1.0, weight_b: float = 1.0) -> list[tuple[int, float]]:
+    """两路排名融合：score = Σ w/(k+rank)，rank 从 1 起。返回 [(qid, score)] 按 score 降序。"""
     scores: dict[int, float] = {}
     for rank, qid in enumerate(rank_a, 1):
-        scores[qid] = scores.get(qid, 0.0) + 1.0 / (k + rank)
+        scores[qid] = scores.get(qid, 0.0) + weight_a / (k + rank)
     for rank, qid in enumerate(rank_b, 1):
-        scores[qid] = scores.get(qid, 0.0) + 1.0 / (k + rank)
+        scores[qid] = scores.get(qid, 0.0) + weight_b / (k + rank)
     return sorted(scores.items(), key=lambda x: -x[1])
 
 
@@ -533,7 +546,8 @@ def hybrid_search(con, query: str, limit: int = 10, topic: str | None = None,
             if diagnostics is not None:
                 diagnostics["entity_focus"] = route[0]
     by_qid = {r["qid"]: r for r in kw + vs}
-    fused = entity_tiebreak(rrf_fuse([r["qid"] for r in kw], [r["qid"] for r in vs]),
+    fused = entity_tiebreak(rrf_fuse([r["qid"] for r in kw], [r["qid"] for r in vs],
+                                     weight_a=HYBRID_KW_WEIGHT),
                             by_qid, terms)
     if diagnostics is not None and terms:
         diagnostics["entity_terms"] = terms
@@ -577,8 +591,9 @@ def rag_contexts(con, query: str, limit: int = 6, topic: str | None = None,
         raise ValueError("max_context_chars 不能为负")
     diag: dict = {}
     # 去重会减少条数，先多取一些候选，保持去重后的排序不变。
-    pool = max(limit, min(limit * 4, 24))
-    rows = hybrid_search(con, query, pool, topic, qtype, difficulty, position, quality, tags,
+    fused_n = max(limit, min(limit * 4, RAG_FUSED_MAX))
+    rows = hybrid_search(con, query, fused_n, topic, qtype, difficulty, position, quality, tags,
+                        pool=max(RAG_ROUTE_POOL, fused_n),
                         diagnostics=diag, relevance_floor=relevance_floor,
                         prefer_qtype=prefer_qtype, prefer_difficulty=prefer_difficulty,
                         dedupe=False)   # 下面自己做精确去重 + 同簇软去重，别在这里先做一遍
