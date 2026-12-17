@@ -153,6 +153,30 @@ def _live_qnorm(con, keys: list[str]) -> set[str] | None:
     return {str(r[0]) for r in rows if r[0]}
 
 
+def _visible_qnorm(con, keys: list[str]) -> set[str] | None:
+    """库内**对检索可见**的 q_norm_hash 集合（至少有一行通过 search 的可见性过滤）。
+
+    与 `search._visibility_filter` 同口径：答案非空，且 `answer_state` 不是
+    rejected / toc_noise。给 `_live_qnorm` 补盲区：行在库里（live 有）但被可见性
+    过滤隐藏时，检索永远拿不到，金标期望恒 0 分，却不会被记成 stale。
+    返回 None＝没判过：没有可校验的键；旧库缺 q_norm_hash / answer_state 列
+    （缺列以外的 SQL 错误照样抛出去）。
+    """
+    if not keys:
+        return None
+    try:
+        sql = ("SELECT DISTINCT q_norm_hash FROM questions WHERE q_norm_hash IN (%s) "
+               "AND NOT %s" % (",".join("?" for _ in keys), S.ANSWER_BLANK_SQL))
+        if S._has_answer_state(con):
+            sql += " AND COALESCE(answer_state,'') NOT IN ('rejected','toc_noise')"
+        rows = con.execute(sql, keys).fetchall()
+    except sqlite3.OperationalError as ex:
+        if "q_norm_hash" not in str(ex):
+            raise
+        return None
+    return {str(r[0]) for r in rows if r[0]}
+
+
 def _relevance(item: dict) -> dict[str, float]:
     """分级相关表：grade 必须是 0..3 的数值（schema 口径）；重复键拒绝。
 
@@ -221,7 +245,8 @@ def _live_full_keys(con, qnorm_keys: list[str]) -> dict[str, list[str]] | None:
 
 
 def _one_query(con, item: dict, k: int, mode: str, live: set[str] | None = None,
-               live_full: dict[str, list[str]] | None = None) -> dict:
+               live_full: dict[str, list[str]] | None = None,
+               visible: set[str] | None = None) -> dict:
     q = item["query"]
     fn = {"kw": S.keyword_search, "vec": S.vector_search, "hybrid": S.hybrid_search}[mode]
     rows = fn(con, q, **_search_kwargs(item, k))
@@ -250,6 +275,11 @@ def _one_query(con, item: dict, k: int, mode: str, live: set[str] | None = None,
     stale = sorted({x for x in scored_keys if live is not None and x not in live})
     if stale:
         rel = {key: g for key, g in rel.items() if key not in stale}
+    # 隐藏期望（2026-12-18，评估复核）：行还在库里但不是 stale——它被检索可见性过滤
+    # （空答案 / rejected / toc_noise）挡住了，检索永远拿不到。与 stale 不同：**不从分母剔除**，
+    # 让它按实得 0 分如实压低指标，同时点名要求人工重锚（快照里有金标指向 rejected 行）。
+    hidden = sorted({x for x in scored_keys
+                     if visible is not None and x in (live or set()) and x not in visible})
     # 完整键漂移：归一题干还在，但金标写的 doc_hash 已退役 → 记"重新锚定"警告。
     # 不剔除、不影响指标（recall 按 q_norm_hash 匹配），只把"金标指向已退役文档"这件事显式说出来。
     reanchored = []
@@ -276,6 +306,7 @@ def _one_query(con, item: dict, k: int, mode: str, live: set[str] | None = None,
         "recall_at_5": recall5, "mrr_at_10": mrr10, "ndcg_at_10": ndcg10,
         "no_answer_false_positive": (bool(rows) if not relevant and not declared else None),
         "stale_expectations": stale,
+        "hidden_expectations": hidden,
         "reanchored_expectations": reanchored,
         "top_question": (rows[0].get("q_text") if rows else None),
     }
@@ -287,7 +318,9 @@ def evaluate_golden(db: Path, queries: list[dict], k: int = 10, mode: str = "kw"
         keys = _expected_keys(queries)
         live = _live_qnorm(con, keys)
         live_full = _live_full_keys(con, keys)
-        details = [_one_query(con, item, k, mode, live=live, live_full=live_full)
+        visible = _visible_qnorm(con, keys)
+        details = [_one_query(con, item, k, mode, live=live, live_full=live_full,
+                              visible=visible)
                    for item in queries]
     finally:
         con.close()
@@ -303,6 +336,8 @@ def evaluate_golden(db: Path, queries: list[dict], k: int = 10, mode: str = "kw"
     per_topic = {t: {"queries": len(v), "recall_at_5": mean(v)} for t, v in topics.items()}
     stale = [{"query": d["query"], "q_norm_hash": h}
              for d in details for h in d.get("stale_expectations") or []]
+    hidden = [{"query": d["query"], "q_norm_hash": h}
+              for d in details for h in d.get("hidden_expectations") or []]
     # 完整键漂移（doc_hash 退役、归一题干仍在）：指标不受影响，只做警告，不剔除分母
     reanchored = [{"query": d["query"], **r}
                   for d in details for r in d.get("reanchored_expectations") or []]
@@ -319,8 +354,10 @@ def evaluate_golden(db: Path, queries: list[dict], k: int = 10, mode: str = "kw"
         "reviewed_count": sum(1 for d in details if d.get("reviewed") is True),
         "scored_queries": len(answered),
         "expectations_checked": live is not None,
+        "visibility_checked": visible is not None,
         "doc_keys_checked": live_full is not None,
         "stale_expectations": stale,
+        "hidden_expectations": hidden,
         "reanchored_expectations": reanchored,
         "unscoreable_queries": unscoreable,
         "details": details,
@@ -347,7 +384,7 @@ def main(argv=None) -> int:
     ap.add_argument("--mode", choices=["kw", "hybrid", "vec"], default="kw")
     ap.add_argument("--min-recall", type=float, default=0.0, help="低于此值 exit 1")
     ap.add_argument("--strict-expectations", action="store_true",
-                    help="金标期望项已不在库内（stale_expectations 非空）时 exit 2")
+                    help="金标期望项已不在库内（stale_expectations）或被检索可见性过滤隐藏（hidden_expectations）时 exit 2")
     ap.add_argument("--report", default=None, help="Golden 报告 JSON 输出路径")
     args = ap.parse_args(argv)
 
@@ -369,6 +406,7 @@ def main(argv=None) -> int:
             out.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
         print(json.dumps(res, ensure_ascii=False, indent=1))
         stale = res.get("stale_expectations") or []
+        hidden = res.get("hidden_expectations") or []
         if stale:
             # 期望项失效＝指标口径已漂移，不能当"跑通了"。默认只提示，严格模式按无法评估退出。
             msg = {"warning": f"{len(stale)} 个金标期望项已不在库内（归一器换版或定向重切），"
@@ -376,8 +414,16 @@ def main(argv=None) -> int:
                    "stale_expectations": stale[:20],
                    "hint": "重新锚定 eval/golden_queries.yaml 的 expect_q_keys/relevance"}
             print(json.dumps(msg, ensure_ascii=False))
-            if args.strict_expectations:
-                return 2
+        if hidden:
+            # 2026-12-18：行在库内但被检索可见性过滤（空答案/rejected/toc_noise）隐藏——
+            # 检索永远拿不到、期望恒 0 分。不剔分母（指标如实偏低），但必须点名、严格模式退出。
+            print(json.dumps({
+                "warning": f"{len(hidden)} 个金标期望项在库内存在但被检索可见性过滤隐藏"
+                           "（answer_state=rejected/toc_noise 或答案为空），检索拿不到、期望恒 0 分",
+                "hidden_expectations": hidden[:20],
+                "hint": "人工复核后重锚 expect_q_keys/relevance 到可见行，或删掉该期望条目"}, ensure_ascii=False))
+        if args.strict_expectations and (stale or hidden):
+            return 2
         reanchored = res.get("reanchored_expectations") or []
         if reanchored:
             # doc_hash 漂移：指标不受影响（recall 按 q_norm_hash 匹配），所以只提示、不改退出码。

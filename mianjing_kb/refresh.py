@@ -664,6 +664,14 @@ def g9_golden_queries(shadow: Path) -> dict:
         return {**base, "state": "WARN", "details": details,
                 "fails": [f"{len(stale)} 个金标期望项已不在库内（归一器换版或定向重切），"
                           "指标口径已漂移，需重新锚定 expect_q_keys"]}
+    hidden = res.get("hidden_expectations") or []
+    if hidden:
+        # 2026-12-18：行在库内但被检索可见性过滤隐藏（空答案 / rejected / toc_noise），
+        # 检索永远拿不到、期望恒 0 分——与 stale 同样降级 WARN 并点名，不能当"跑通了"。
+        details.append(f"hidden_expectations={len(hidden)}")
+        return {**base, "state": "WARN", "details": details,
+                "fails": [f"{len(hidden)} 个金标期望项被检索可见性过滤隐藏（空答案/rejected），"
+                          "检索拿不到，需人工复核后重锚 expect_q_keys"]}
     if reviewed < (res.get("queries") or 0):
         return {**base, "state": "WARN", "details": details,
                 "fails": ["Golden Query 尚未全量人工审核，不阻断发布"]}

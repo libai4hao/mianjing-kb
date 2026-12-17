@@ -37,6 +37,15 @@ def test_g9_warns_on_stale_expectations(tmp_path, monkeypatch):
     assert gate["state"] == "WARN" and "stale_expectations=1" in gate["details"]
 
 
+def test_g9_warns_on_hidden_expectations(tmp_path, monkeypatch):
+    """2026-12-18：期望项在库内但被可见性过滤隐藏（rejected/空答案）→ 同 stale 降级 WARN 并点名。"""
+    monkeypatch.setattr(ER, "evaluate_golden", lambda *a, **k: {
+        "queries": 50, "recall_at_5": 0.58, "reviewed_count": 50,
+        "hidden_expectations": [{"query": "Redis 数据类型", "q_norm_hash": "f1f33286d0dfcfd5"}]})
+    gate = rf.g9_golden_queries(tmp_path / "shadow.db")
+    assert gate["state"] == "WARN" and "hidden_expectations=1" in gate["details"]
+
+
 def test_g9_fails_when_evaluator_raises(tmp_path, monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("db boom")
