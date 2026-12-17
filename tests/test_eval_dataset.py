@@ -37,7 +37,7 @@ def _mutated(ds, fn):
 
 def test_load_real_dataset(ds):
     assert len(ds.samples) == 98
-    assert ds.meta["dataset_id"] == "rag-eval-v1"
+    assert ds.meta["dataset_id"] == f"rag-eval-v{ds.meta['dataset_version']}"
     assert ds.meta["dataset_sha256"] == canonical_sha256(ds.samples)
     assert all(s["reviewed"] is True for s in ds.samples)
 
@@ -148,5 +148,16 @@ def test_missing_file_rejected(tmp_path):
         load_dataset(tmp_path / "nope.yaml")
 
 
-def test_default_path_is_frozen_v1():
-    assert DEFAULT_DATASET.name == "rag_eval_dataset_v1.yaml"
+def test_default_path_is_frozen_v2():
+    assert DEFAULT_DATASET.name == "rag_eval_dataset_v2.yaml"
+
+
+def test_golden1_reannotated_to_real_evidence(ds):
+    """v2.2 重标注：golden#1/var01 期望为 3 条真实证据，页脚坏块不再被引用。"""
+    new = {"5f97801529d6416f:2c7446345d90e25f", "26a37758676a1a4d:cdc47877b4511d34",
+           "9ba1ff06738998bb:ed0a2895a5cdb98c"}
+    for sid in ("golden#1", "var01"):
+        s = next(x for x in ds.samples if x["sample_id"] == sid)
+        assert set(s["expect_q_keys"]) == new
+    assert not any("34cf2454aebfe34d:8b1954aa57287894" in x["expect_q_keys"]
+                   for x in ds.samples)

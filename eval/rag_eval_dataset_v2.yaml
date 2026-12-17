@@ -1,0 +1,1309 @@
+# 面经 RAG 评估数据集 v2（最终冻结版；由 2026-12-17-S1-校验/build_final_dataset.py 生成）
+# 来源：S1 候选 manifest v2.2 + golden_queries.yaml（50/50 人工复核）
+schema_version: '1'
+dataset_id: rag-eval-v2
+dataset_version: 2
+frozen_at: '2026-12-18T02:25:37+08:00'
+dataset_sha256: b7f8c65f8646719cd98decbfa753f66b7a9ed2124df04457fb264f5ae3ec62d7
+hash_algorithm: sha256(json.dumps(samples, ensure_ascii=False, sort_keys=True, separators=(',',':')).encode('utf-8'))
+provenance:
+  golden_queries_sha256: 170470af157272dc23e3d2ead234a5861c3f231d8b9fc824811744eba53d454c
+  manifest_name: 2026-12-17-S1-样本切分与候选.yaml
+  manifest_sha256: 15562f6e50abe6edf1614c4e63277b60d6180ad0df2835083b8eac4507327090
+  manifest_version: 2.2
+  corpus_snapshot_id: retrieval=941b58f7fd9d52e6c95a48c4772bae599311b554221e8305c15c9a3aa3730061;facts=50c2f03d55b6e51f9a8dc121bce808799ea48cd87bf389490368cbbcf02d7d26
+  split_revision: 2
+  review_channel: 用户于2026-12-18在S1候选YAML逐条标记reviewed:true；同日复核通过golden#1/var01重标注提案（manifest v2.2，数据集v2）
+counts:
+  golden_relevant_calibration: 30
+  golden_relevant_holdout: 14
+  existing_no_answer_calibration: 4
+  existing_no_answer_holdout: 2
+  new_negatives_calibration: 24
+  new_negatives_holdout: 12
+  new_negatives_calibration_detail:
+    easy: 16
+    near_hard: 8
+  new_negatives_holdout_detail:
+    easy: 8
+    near_hard: 4
+  total_base_calibration: 58
+  total_base_holdout: 28
+  total_base: 86
+  variants_calibration: 6
+  variants_holdout: 6
+  variants_total: 12
+  retrieval_false_sufficient_hard: 8
+usage_rules:
+- calibration 仅用于 rerank/拒答阈值/参数调优；holdout 只用于一次性最终评估。
+- 86 条基础样本与 12 条变体分开统计；变体不作为新增知识点扩大样本量。
+- gate_role=observation 的变体不作硬性召回门禁。
+- no_answer 语义：当前知识库没有足够支持证据，非现实无答案。
+- retrieval_false_sufficient=true 的负样本单列统计（检索误判充分）。
+samples:
+- sample_id: golden#1
+  kind: golden_positive
+  golden_index: 1
+  split: holdout
+  category: exact
+  topic: Java基础
+  topic_key: java.hashmap
+  topic_keys: &id001
+  - java.hashmap
+  query: HashMap 的工作原理是什么
+  expect_q_keys: &id002
+  - 5f97801529d6416f:2c7446345d90e25f
+  - 26a37758676a1a4d:cdc47877b4511d34
+  - 9ba1ff06738998bb:ed0a2895a5cdb98c
+  reviewed: true
+- sample_id: golden#2
+  kind: golden_positive
+  golden_index: 2
+  split: calibration
+  category: exact
+  topic: MySQL
+  topic_key: mysql.locks
+  topic_keys: &id003
+  - mysql.locks
+  query: MySQL 中有哪几种锁
+  expect_q_keys:
+  - 0028b779a93a1305:bab04db16fefb38d
+  reviewed: true
+- sample_id: golden#3
+  kind: golden_positive
+  golden_index: 3
+  split: calibration
+  category: exact
+  topic: MySQL
+  topic_key: mysql.isolation
+  topic_keys:
+  - mysql.isolation
+  query: InnoDB 支持的四种事务隔离级别及区别
+  expect_q_keys:
+  - 21a6a3f6574c8693:ed8025cb6c0b7ae7
+  reviewed: true
+- sample_id: golden#4
+  kind: golden_positive
+  golden_index: 4
+  split: calibration
+  category: exact
+  topic: Redis
+  topic_key: redis.overview
+  topic_keys: &id004
+  - redis.overview
+  query: 什么是 Redis，简述它的优缺点
+  expect_q_keys:
+  - 20f6fd191619ffcc:3357d38d79f10738
+  reviewed: true
+- sample_id: golden#5
+  kind: golden_positive
+  golden_index: 5
+  split: holdout
+  category: exact
+  topic: JVM
+  topic_key: jvm.classloading.parent_delegation
+  topic_keys:
+  - jvm.classloading.parent_delegation
+  query: 为什么会有双亲委派机制
+  expect_q_keys:
+  - 05d7ad8c9fbff55d:c77da730c1aaa041
+  reviewed: true
+- sample_id: golden#6
+  kind: golden_positive
+  golden_index: 6
+  split: holdout
+  category: exact
+  topic: JVM
+  topic_key: jvm.classloading.process
+  topic_keys: &id005
+  - jvm.classloading.process
+  query: Java 类加载过程是什么
+  expect_q_keys:
+  - 4cedf299823e404c:4b1c808c38d205e1
+  reviewed: true
+- sample_id: golden#7
+  kind: golden_positive
+  golden_index: 7
+  split: calibration
+  category: exact
+  topic: SpringBoot
+  topic_key: springboot.overview
+  topic_keys:
+  - springboot.overview
+  query: 什么是 Spring Boot
+  expect_q_keys:
+  - 068b68b93591a044:dfc5d8f3ae1d497d
+  reviewed: true
+- sample_id: golden#8
+  kind: golden_positive
+  golden_index: 8
+  split: calibration
+  category: exact
+  topic: Spring
+  topic_key: spring.modules
+  topic_keys:
+  - spring.modules
+  query: 什么是 Spring 框架，它有哪些主要模块
+  expect_q_keys:
+  - 17105e3e8c332400:b5ce9ed2fbde8e2e
+  reviewed: true
+- sample_id: golden#9
+  kind: golden_positive
+  golden_index: 9
+  split: calibration
+  category: exact
+  topic: 计算机网络
+  topic_key: network.http_get_post
+  topic_keys: &id006
+  - network.http_get_post
+  query: 说一下 GET 和 POST 的区别
+  expect_q_keys:
+  - 1239c157c5f26cf6:96a5ca754bda895d
+  reviewed: true
+- sample_id: golden#10
+  kind: golden_positive
+  golden_index: 10
+  split: holdout
+  category: exact
+  topic: 设计模式
+  topic_key: design.pattern.jdk_common
+  topic_keys: &id007
+  - design.pattern.jdk_common
+  query: JDK 中有哪几个常用的设计模式
+  expect_q_keys:
+  - 3afb55d83ce320e0:bf5666ba52855415
+  reviewed: true
+- sample_id: golden#11
+  kind: golden_positive
+  golden_index: 11
+  split: holdout
+  category: paraphrase
+  topic: Java基础
+  topic_key: java.constructor_params
+  topic_keys: &id012
+  - java.constructor_params
+  query: 构造函数参数太多了该怎么处理
+  expect_q_keys:
+  - 0639570bc85f19ce:5b53224b6f40dbd5
+  reviewed: true
+- sample_id: golden#12
+  kind: golden_positive
+  golden_index: 12
+  split: calibration
+  category: paraphrase
+  topic: MySQL
+  topic_key: mysql.char_varchar
+  topic_keys:
+  - mysql.char_varchar
+  query: CHAR 和 VARCHAR 存储上有什么不一样
+  expect_q_keys:
+  - 0028b779a93a1305:7e5b1536c37a1661
+  reviewed: true
+- sample_id: golden#13
+  kind: golden_positive
+  golden_index: 13
+  split: calibration
+  category: paraphrase
+  topic: Redis
+  topic_key: redis.data_types
+  topic_keys:
+  - redis.data_types
+  query: Redis 能存哪些数据类型
+  expect_q_keys:
+  - 20f6fd191619ffcc:d344b57bd05d40f1
+  reviewed: true
+- sample_id: golden#14
+  kind: golden_positive
+  golden_index: 14
+  split: holdout
+  category: paraphrase
+  topic: JVM
+  topic_key: jvm.gc
+  topic_keys:
+  - jvm.gc
+  query: GC 是干什么的，为什么需要垃圾回收
+  expect_q_keys:
+  - 4cedf299823e404c:8281e036cfcbb23d
+  reviewed: true
+- sample_id: golden#15
+  kind: golden_positive
+  golden_index: 15
+  split: calibration
+  category: paraphrase
+  topic: SpringBoot
+  topic_key: springboot.advantages
+  topic_keys:
+  - springboot.advantages
+  query: Spring Boot 好在哪里
+  expect_q_keys:
+  - 068b68b93591a044:f400916d106bc6bf
+  reviewed: true
+- sample_id: golden#16
+  kind: golden_positive
+  golden_index: 16
+  split: calibration
+  category: paraphrase
+  topic: Spring
+  topic_key: spring.design_patterns
+  topic_keys:
+  - spring.design_patterns
+  query: Spring 里用了哪些设计模式
+  expect_q_keys:
+  - 5f97801529d6416f:2fd8fb3617134425
+  reviewed: true
+- sample_id: golden#17
+  kind: golden_positive
+  golden_index: 17
+  split: calibration
+  category: paraphrase
+  topic: 计算机网络
+  topic_key: network.http_status_codes
+  topic_keys: &id011
+  - network.http_status_codes
+  query: HTTP 常见状态码都有哪些
+  expect_q_keys:
+  - 1239c157c5f26cf6:4dea637f42faf7d7
+  reviewed: true
+- sample_id: golden#18
+  kind: golden_positive
+  golden_index: 18
+  split: calibration
+  category: paraphrase
+  topic: 操作系统
+  topic_key: os.page_replacement
+  topic_keys:
+  - os.page_replacement
+  query: 为什么 FIFO 页面置换效果不好
+  expect_q_keys:
+  - 1538233dc6083e19:8d0692e82a1aaffd
+  reviewed: true
+- sample_id: golden#19
+  kind: golden_positive
+  golden_index: 19
+  split: calibration
+  category: paraphrase
+  topic: 并发编程
+  topic_key: concurrency.monitor_lock
+  topic_keys:
+  - concurrency.monitor_lock
+  query: 线程怎么拿到共享变量的监视器锁
+  expect_q_keys:
+  - 0023d50cb7ceb89b:d7c94283be8eedf6
+  reviewed: true
+- sample_id: golden#20
+  kind: golden_positive
+  golden_index: 20
+  split: holdout
+  category: paraphrase
+  topic: 设计模式
+  topic_key: design.pattern.singleton
+  topic_keys:
+  - design.pattern.singleton
+  query: 单例模式怎么写，懒汉和饿汉有什么区别
+  expect_q_keys:
+  - bc4ad4d41dafbab9:d7f8cdfe4661f84b
+  reviewed: true
+- sample_id: golden#21
+  kind: golden_positive
+  golden_index: 21
+  split: calibration
+  category: multi_keyword
+  topic: MySQL
+  topic_key: mysql.locks
+  topic_keys:
+  - mysql.locks
+  - mysql.isolation
+  query: MySQL 锁和 InnoDB 事务隔离级别
+  expect_q_keys:
+  - 0028b779a93a1305:bab04db16fefb38d
+  - 21a6a3f6574c8693:ed8025cb6c0b7ae7
+  reviewed: true
+- sample_id: golden#22
+  kind: golden_positive
+  golden_index: 22
+  split: calibration
+  category: multi_keyword
+  topic: Redis
+  topic_key: redis.data_types
+  topic_keys: &id008
+  - redis.data_types
+  - redis.persistence_resources
+  query: Redis 数据类型和持久化消耗的物理资源
+  expect_q_keys:
+  - 20f6fd191619ffcc:d344b57bd05d40f1
+  - 20f6fd191619ffcc:f1f33286d0dfcfd5
+  reviewed: true
+- sample_id: golden#23
+  kind: golden_positive
+  golden_index: 23
+  split: holdout
+  category: multi_keyword
+  topic: JVM
+  topic_key: jvm.classloading.process
+  topic_keys:
+  - jvm.classloading.process
+  - jvm.classloading.parent_delegation
+  query: JVM 类加载过程和双亲委派
+  expect_q_keys:
+  - 4cedf299823e404c:4b1c808c38d205e1
+  - 05d7ad8c9fbff55d:c77da730c1aaa041
+  reviewed: true
+- sample_id: golden#24
+  kind: golden_positive
+  golden_index: 24
+  split: calibration
+  category: multi_keyword
+  topic: SpringBoot
+  topic_key: springboot.advantages
+  topic_keys:
+  - springboot.advantages
+  - springboot.javaconfig
+  query: Spring Boot 优点和 JavaConfig
+  expect_q_keys:
+  - 068b68b93591a044:f400916d106bc6bf
+  - 068b68b93591a044:af99abbc4e64a12c
+  reviewed: true
+- sample_id: golden#25
+  kind: golden_positive
+  golden_index: 25
+  split: calibration
+  category: multi_keyword
+  topic: Spring
+  topic_key: spring.modules
+  topic_keys:
+  - spring.modules
+  - spring.design_patterns
+  query: Spring 框架模块和用到的设计模式
+  expect_q_keys:
+  - 17105e3e8c332400:b5ce9ed2fbde8e2e
+  - 5f97801529d6416f:2fd8fb3617134425
+  reviewed: true
+- sample_id: golden#26
+  kind: golden_positive
+  golden_index: 26
+  split: calibration
+  category: multi_keyword
+  topic: 计算机网络
+  topic_key: network.http_get_post
+  topic_keys:
+  - network.http_get_post
+  - network.http_status_codes
+  query: GET POST 区别和 HTTP 状态码
+  expect_q_keys:
+  - 1239c157c5f26cf6:96a5ca754bda895d
+  - 1239c157c5f26cf6:4dea637f42faf7d7
+  reviewed: true
+- sample_id: golden#27
+  kind: golden_positive
+  golden_index: 27
+  split: calibration
+  category: multi_keyword
+  topic: 操作系统
+  topic_key: os.page_replacement
+  topic_keys:
+  - os.page_replacement
+  - os.page_replacement_clock
+  query: FIFO 页面置换和时钟周期
+  expect_q_keys:
+  - 1538233dc6083e19:8d0692e82a1aaffd
+  - 28df8ce5895392c2:26f266ceb5a08eb0
+  reviewed: true
+- sample_id: golden#28
+  kind: golden_positive
+  golden_index: 28
+  split: calibration
+  category: multi_keyword
+  topic: 并发编程
+  topic_key: concurrency.volatile
+  topic_keys:
+  - concurrency.volatile
+  query: volatile 可见性和多操作原子性
+  expect_q_keys:
+  - 0023d50cb7ceb89b:2fc06d4eaaf4c209
+  - 0023d50cb7ceb89b:35e8e857055f7f47
+  reviewed: true
+- sample_id: golden#29
+  kind: golden_positive
+  golden_index: 29
+  split: holdout
+  category: multi_keyword
+  topic: 设计模式
+  topic_key: design.pattern.jdk_common
+  topic_keys: &id009
+  - design.pattern.jdk_common
+  - design.pattern.singleton
+  query: JDK 常用设计模式和单例模式
+  expect_q_keys:
+  - 3afb55d83ce320e0:bf5666ba52855415
+  - bc4ad4d41dafbab9:d7f8cdfe4661f84b
+  reviewed: true
+- sample_id: golden#30
+  kind: golden_positive
+  golden_index: 30
+  split: calibration
+  category: multi_keyword
+  topic: 算法
+  topic_key: algorithm.sorting
+  topic_keys:
+  - algorithm.sorting
+  query: 堆排序和链表排序
+  expect_q_keys:
+  - 5570be195e5960f0:7d4b0adcac034807
+  - 72d4de5af9548782:d809a1f5aa92c8f0
+  reviewed: true
+- sample_id: golden#31
+  kind: golden_positive
+  golden_index: 31
+  split: holdout
+  category: short
+  topic: Java基础
+  topic_key: java.hashmap
+  topic_keys: &id013
+  - java.hashmap
+  query: HashMap
+  expect_q_keys:
+  - 5f97801529d6416f:2c7446345d90e25f
+  reviewed: true
+- sample_id: golden#32
+  kind: golden_positive
+  golden_index: 32
+  split: calibration
+  category: short
+  topic: MySQL
+  topic_key: mysql.isolation
+  topic_keys:
+  - mysql.isolation
+  query: InnoDB 隔离级别
+  expect_q_keys:
+  - 21a6a3f6574c8693:ed8025cb6c0b7ae7
+  reviewed: true
+- sample_id: golden#33
+  kind: golden_positive
+  golden_index: 33
+  split: calibration
+  category: short
+  topic: Redis
+  topic_key: redis.lock_expiry
+  topic_keys: &id010
+  - redis.lock_expiry
+  query: Redis 锁过期
+  expect_q_keys:
+  - 20f6fd191619ffcc:e01cfcea9b0da1e6
+  reviewed: true
+- sample_id: golden#34
+  kind: golden_positive
+  golden_index: 34
+  split: holdout
+  category: short
+  topic: JVM
+  topic_key: jvm.classloading.parent_delegation
+  topic_keys:
+  - jvm.classloading.parent_delegation
+  query: 双亲委派
+  expect_q_keys:
+  - 05d7ad8c9fbff55d:c77da730c1aaa041
+  reviewed: true
+- sample_id: golden#35
+  kind: golden_positive
+  golden_index: 35
+  split: calibration
+  category: short
+  topic: SpringBoot
+  topic_key: springboot.hot_reload
+  topic_keys:
+  - springboot.hot_reload
+  query: SpringBoot 热重载
+  expect_q_keys:
+  - 068b68b93591a044:f3f3ec1e0c051dd6
+  reviewed: true
+- sample_id: golden#36
+  kind: golden_positive
+  golden_index: 36
+  split: calibration
+  category: short
+  topic: 计算机网络
+  topic_key: network.http_get_post
+  topic_keys:
+  - network.http_get_post
+  query: GET POST
+  expect_q_keys:
+  - 1239c157c5f26cf6:96a5ca754bda895d
+  reviewed: true
+- sample_id: golden#37
+  kind: golden_positive
+  golden_index: 37
+  split: calibration
+  category: short
+  topic: 操作系统
+  topic_key: os.page_replacement
+  topic_keys:
+  - os.page_replacement
+  query: FIFO
+  expect_q_keys:
+  - 1538233dc6083e19:8d0692e82a1aaffd
+  reviewed: true
+- sample_id: golden#38
+  kind: golden_positive
+  golden_index: 38
+  split: holdout
+  category: short
+  topic: 设计模式
+  topic_key: design.pattern.singleton
+  topic_keys:
+  - design.pattern.singleton
+  query: 单例
+  expect_q_keys:
+  - bc4ad4d41dafbab9:d7f8cdfe4661f84b
+  reviewed: true
+- sample_id: golden#39
+  kind: golden_positive
+  golden_index: 39
+  split: calibration
+  category: filtered
+  topic: MySQL
+  topic_key: mysql.index_basics
+  topic_keys:
+  - mysql.index_basics
+  query: 索引
+  expect_q_keys:
+  - 0028b779a93a1305:79b17b168c5169de
+  reviewed: true
+- sample_id: golden#40
+  kind: golden_positive
+  golden_index: 40
+  split: holdout
+  category: filtered
+  topic: JVM
+  topic_key: jvm.classloading.process
+  topic_keys:
+  - jvm.classloading.process
+  query: 类加载
+  expect_q_keys:
+  - 4cedf299823e404c:115a51809f9e1502
+  reviewed: true
+- sample_id: golden#41
+  kind: golden_positive
+  golden_index: 41
+  split: holdout
+  category: filtered
+  topic: 设计模式
+  topic_key: design.pattern.jdk_common
+  topic_keys:
+  - design.pattern.jdk_common
+  query: 设计模式
+  expect_q_keys:
+  - 3afb55d83ce320e0:bf5666ba52855415
+  reviewed: true
+- sample_id: golden#42
+  kind: golden_positive
+  golden_index: 42
+  split: calibration
+  category: filtered
+  topic: 操作系统
+  topic_key: os.page_replacement
+  topic_keys:
+  - os.page_replacement
+  query: 页面置换
+  expect_q_keys:
+  - 1538233dc6083e19:009dbdb7dbb49933
+  reviewed: true
+- sample_id: golden#43
+  kind: golden_positive
+  golden_index: 43
+  split: calibration
+  category: filtered
+  topic: 计算机网络
+  topic_key: network.http_status_codes
+  topic_keys:
+  - network.http_status_codes
+  query: 状态码
+  expect_q_keys:
+  - 1239c157c5f26cf6:4dea637f42faf7d7
+  reviewed: true
+- sample_id: golden#44
+  kind: golden_positive
+  golden_index: 44
+  split: calibration
+  category: filtered
+  topic: SpringBoot
+  topic_key: springboot.overview
+  topic_keys:
+  - springboot.overview
+  query: Spring Boot
+  expect_q_keys:
+  - 068b68b93591a044:dfc5d8f3ae1d497d
+  reviewed: true
+- sample_id: existing#45
+  kind: existing_no_answer
+  golden_index: 45
+  split: calibration
+  difficulty: easy
+  topic_key: ood.rocket_ndt
+  topic_keys:
+  - ood.rocket_ndt
+  query: 如何给火箭发动机做无损探伤
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据
+  reviewed: true
+- sample_id: existing#46
+  kind: existing_no_answer
+  golden_index: 46
+  split: calibration
+  difficulty: easy
+  topic_key: ood.tangsong_prose
+  topic_keys:
+  - ood.tangsong_prose
+  query: 唐宋八大家是哪八位
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据
+  reviewed: true
+- sample_id: existing#47
+  kind: existing_no_answer
+  golden_index: 47
+  split: holdout
+  difficulty: easy
+  topic_key: ood.astronomy_sql
+  topic_keys:
+  - ood.astronomy_sql
+  query: 怎样用 SQL 计算星系红移
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据
+  reviewed: true
+- sample_id: existing#48
+  kind: existing_no_answer
+  golden_index: 48
+  split: calibration
+  difficulty: easy
+  topic_key: ood.piano_tuning
+  topic_keys:
+  - ood.piano_tuning
+  query: 钢琴调律需要什么工具
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据
+  reviewed: true
+- sample_id: existing#49
+  kind: existing_no_answer
+  golden_index: 49
+  split: calibration
+  difficulty: easy
+  topic_key: ood.mars_rice
+  topic_keys:
+  - ood.mars_rice
+  query: 海水稻在火星上的种植方案
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据
+  reviewed: true
+- sample_id: existing#50
+  kind: existing_no_answer
+  golden_index: 50
+  split: holdout
+  difficulty: easy
+  topic_key: ood.cat_calculus
+  topic_keys:
+  - ood.cat_calculus
+  query: 如何训练一只猫做微积分
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据
+  reviewed: true
+- sample_id: neg01
+  kind: new_negative_easy
+  split: calibration
+  difficulty: easy
+  domain: weather
+  topic_key: ood.weather.shanghai_rain
+  topic_keys:
+  - ood.weather.shanghai_rain
+  query: 明天上海会下雨吗
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：天气）
+  reviewed: true
+- sample_id: neg02
+  kind: new_negative_easy
+  split: calibration
+  difficulty: easy
+  domain: cooking
+  topic_key: ood.cooking.hongshaorou
+  topic_keys:
+  - ood.cooking.hongshaorou
+  query: 红烧肉怎么做才不腻
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：烹饪）
+  reviewed: true
+- sample_id: neg03
+  kind: new_negative_easy
+  split: calibration
+  difficulty: easy
+  domain: car
+  topic_key: ood.car.oil_change
+  topic_keys:
+  - ood.car.oil_change
+  query: 汽车机油多久换一次
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：汽车保养）
+  reviewed: true
+- sample_id: neg04
+  kind: new_negative_easy
+  split: calibration
+  difficulty: easy
+  domain: tax
+  topic_key: ood.tax.annual_settlement
+  topic_keys:
+  - ood.tax.annual_settlement
+  query: 个人所得税年度汇算怎么操作
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：税务）
+  reviewed: true
+- sample_id: neg05
+  kind: new_negative_easy
+  split: calibration
+  difficulty: easy
+  domain: health
+  topic_key: ood.health.cold_medicine
+  topic_keys:
+  - ood.health.cold_medicine
+  query: 感冒发烧吃什么药好得快
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：医疗）
+  reviewed: true
+- sample_id: neg06
+  kind: new_negative_easy
+  split: calibration
+  difficulty: easy
+  domain: law
+  topic_key: ood.law.rent_deposit
+  topic_keys:
+  - ood.law.rent_deposit
+  query: 租房押金不退怎么办
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：法律）
+  reviewed: true
+- sample_id: neg07
+  kind: new_negative_easy
+  split: calibration
+  difficulty: easy
+  domain: travel
+  topic_key: ood.travel.disney_ticket
+  topic_keys:
+  - ood.travel.disney_ticket
+  query: 上海迪士尼乐园门票多少钱
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：旅游）
+  reviewed: true
+- sample_id: neg08
+  kind: new_negative_easy
+  split: calibration
+  difficulty: easy
+  domain: gardening
+  topic_key: ood.gardening.succulents
+  topic_keys:
+  - ood.gardening.succulents
+  query: 如何养好多肉植物
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：园艺）
+  reviewed: true
+- sample_id: neg09
+  kind: new_negative_easy
+  split: calibration
+  difficulty: easy
+  domain: pet
+  topic_key: ood.pet.cat_hairball
+  topic_keys:
+  - ood.pet.cat_hairball
+  query: 猫咪老是吐毛球正常吗
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：宠物）
+  reviewed: true
+- sample_id: neg10
+  kind: new_negative_easy
+  split: calibration
+  difficulty: easy
+  domain: music
+  topic_key: ood.music.beethoven_symphony
+  topic_keys:
+  - ood.music.beethoven_symphony
+  query: 贝多芬有哪些著名交响曲
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：音乐）
+  reviewed: true
+- sample_id: neg11
+  kind: new_negative_easy
+  split: calibration
+  difficulty: easy
+  domain: language
+  topic_key: ood.language.english_speaking
+  topic_keys:
+  - ood.language.english_speaking
+  query: 如何提高英语口语水平
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：语言学习）
+  reviewed: true
+- sample_id: neg12
+  kind: new_negative_easy
+  split: calibration
+  difficulty: easy
+  domain: music
+  topic_key: ood.music.guitar_strings
+  topic_keys:
+  - ood.music.guitar_strings
+  query: 吉他换弦的正确步骤
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：乐器）
+  reviewed: true
+- sample_id: neg13
+  kind: new_negative_easy
+  split: calibration
+  difficulty: easy
+  domain: finance
+  topic_key: ood.finance.loan_repayment
+  topic_keys:
+  - ood.finance.loan_repayment
+  query: 等额本息和等额本金哪个更划算
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：个人理财）
+  reviewed: true
+- sample_id: neg14
+  kind: new_negative_easy
+  split: calibration
+  difficulty: easy
+  domain: cooking
+  topic_key: ood.cooking.salmon_freshness
+  topic_keys:
+  - ood.cooking.salmon_freshness
+  query: 怎么挑选新鲜的三文鱼
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：烹饪）
+  reviewed: true
+- sample_id: neg15
+  kind: new_negative_easy
+  split: calibration
+  difficulty: easy
+  domain: wine
+  topic_key: ood.wine.opened_storage
+  topic_keys:
+  - ood.wine.opened_storage
+  query: 红酒开瓶后怎么保存
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：红酒保存）
+  reviewed: true
+- sample_id: neg16
+  kind: new_negative_easy
+  split: calibration
+  difficulty: easy
+  domain: fitness
+  topic_key: ood.fitness.knee_recovery
+  topic_keys:
+  - ood.fitness.knee_recovery
+  query: 跑步膝盖疼怎么恢复
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：运动康复）
+  reviewed: true
+- sample_id: neg17
+  kind: new_negative_easy
+  split: holdout
+  difficulty: easy
+  domain: photography
+  topic_key: ood.photography.night_scene
+  topic_keys:
+  - ood.photography.night_scene
+  query: 如何拍出好看的夜景照片
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：摄影）
+  reviewed: true
+- sample_id: neg18
+  kind: new_negative_easy
+  split: holdout
+  difficulty: easy
+  domain: travel
+  topic_key: ood.travel.beijing_museums
+  topic_keys:
+  - ood.travel.beijing_museums
+  query: 北京有哪些必去的博物馆
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：旅游）
+  reviewed: true
+- sample_id: neg19
+  kind: new_negative_easy
+  split: holdout
+  difficulty: easy
+  domain: culture
+  topic_key: ood.culture.solar_terms
+  topic_keys:
+  - ood.culture.solar_terms
+  query: 二十四节气分别是什么
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：传统文化）
+  reviewed: true
+- sample_id: neg20
+  kind: new_negative_easy
+  split: holdout
+  difficulty: easy
+  domain: pet
+  topic_key: ood.pet.dog_walks
+  topic_keys:
+  - ood.pet.dog_walks
+  query: 狗一天需要遛几次
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：宠物）
+  reviewed: true
+- sample_id: neg21
+  kind: new_negative_easy
+  split: holdout
+  difficulty: easy
+  domain: tea
+  topic_key: ood.tea.damp_storage
+  topic_keys:
+  - ood.tea.damp_storage
+  query: 茶叶受潮了还能喝吗
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：茶叶）
+  reviewed: true
+- sample_id: neg22
+  kind: new_negative_easy
+  split: holdout
+  difficulty: easy
+  domain: appliance
+  topic_key: ood.appliance.washer_cleaning
+  topic_keys:
+  - ood.appliance.washer_cleaning
+  query: 洗衣机多久清洗一次
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：家电）
+  reviewed: true
+- sample_id: neg23
+  kind: new_negative_easy
+  split: holdout
+  difficulty: easy
+  domain: aviation
+  topic_key: ood.aviation.flight_lift
+  topic_keys:
+  - ood.aviation.flight_lift
+  query: 飞机为什么能飞起来
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：航空常识）
+  reviewed: true
+- sample_id: neg24
+  kind: new_negative_easy
+  split: holdout
+  difficulty: easy
+  domain: sports
+  topic_key: ood.sports.worldcup_teams
+  topic_keys:
+  - ood.sports.worldcup_teams
+  query: 世界杯一共有多少支球队参赛
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据（跨领域：体育）
+  reviewed: true
+- sample_id: hard01
+  kind: near_hard_negative
+  split: calibration
+  difficulty: near_domain
+  domain: Redis
+  topic_key: redis.hash_field_expiry.hexpire
+  topic_keys:
+  - redis.hash_field_expiry.hexpire
+  query: Redis 8.0 的 HEXPIRE 命令怎么给单个哈希字段设置过期时间
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据：全库无 HEXPIRE；检索仅命中 Redis key 级过期/过期策略，未提哈希字段过期
+  search_insufficient: false
+  retrieval_false_sufficient: true
+  reviewed: true
+- sample_id: hard02
+  kind: near_hard_negative
+  split: holdout
+  difficulty: near_domain
+  domain: MySQL
+  topic_key: mysql.redo_log_capacity
+  topic_keys:
+  - mysql.redo_log_capacity
+  query: MySQL 8.4 的 innodb_redo_log_capacity 参数如何影响刷盘
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据：全库无 innodb_redo_log_capacity；检索判定 insufficient
+  search_insufficient: true
+  retrieval_false_sufficient: false
+  reviewed: true
+- sample_id: hard03
+  kind: near_hard_negative
+  split: calibration
+  difficulty: near_domain
+  domain: SpringBoot
+  topic_key: springboot.structured_logging.ecs
+  topic_keys:
+  - springboot.structured_logging.ecs
+  query: Spring Boot 3.4 结构化日志怎么配置 ECS 格式
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据：全库无“结构化日志”和“Spring Boot 3.4 ECS”；检索返回结果与日志格式无关
+  search_insufficient: false
+  retrieval_false_sufficient: true
+  reviewed: true
+- sample_id: hard04
+  kind: near_hard_negative
+  split: holdout
+  difficulty: near_domain
+  domain: Kafka
+  topic_key: kafka.kraft_controller_quorum
+  topic_keys:
+  - kafka.kraft_controller_quorum
+  query: Kafka 4.0 的 KRaft controller quorum 怎么选举
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据：KRaft 仅 1 条顺带提及 ZooKeeper 被替代，无 Kafka controller quorum 选举流程
+  search_insufficient: false
+  retrieval_false_sufficient: true
+  reviewed: true
+- sample_id: hard05
+  kind: near_hard_negative
+  split: calibration
+  difficulty: near_domain
+  domain: PostgreSQL
+  topic_key: postgresql.incremental_backup.wal_summary
+  topic_keys:
+  - postgresql.incremental_backup.wal_summary
+  query: PostgreSQL 17 增量备份的 WAL 汇总机制
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据：全库无 PostgreSQL 17 / WAL 汇总；“增量备份”4 条均为 MySQL binlog 等无关内容；检索判定 insufficient
+  search_insufficient: true
+  retrieval_false_sufficient: false
+  reviewed: true
+- sample_id: hard06
+  kind: near_hard_negative
+  split: holdout
+  difficulty: hard
+  domain: Java并发
+  topic_key: java.virtual_threads.pinning
+  topic_keys:
+  - java.virtual_threads.pinning
+  query: Java 21 虚拟线程在 synchronized 块中 pinning 怎么排查
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据：全库无 pinning；虚拟线程仅 1 条无关命中；检索只命中普通 synchronized 锁题
+  search_insufficient: false
+  retrieval_false_sufficient: true
+  reviewed: true
+- sample_id: hard07
+  kind: near_hard_negative
+  split: calibration
+  difficulty: hard
+  domain: MySQL
+  topic_key: mysql.invisible_index.optimizer_cost
+  topic_keys:
+  - mysql.invisible_index.optimizer_cost
+  query: MySQL 不可见索引对优化器成本模型有什么影响
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据：全库无“不可见索引”/invisible index；检索只命中一般索引题与噪声
+  search_insufficient: false
+  retrieval_false_sufficient: true
+  reviewed: true
+- sample_id: hard08
+  kind: near_hard_negative
+  split: calibration
+  difficulty: hard
+  domain: Redis
+  topic_key: redis.cluster.ask_redirect
+  topic_keys:
+  - redis.cluster.ask_redirect
+  query: Redis Cluster 槽位迁移出现 ASK 重定向时客户端怎么处理
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据：全库无“ASK 重定向”；检索仅命中 slots 基础题，无客户端 ASK 处理
+  search_insufficient: false
+  retrieval_false_sufficient: true
+  reviewed: true
+- sample_id: hard09
+  kind: near_hard_negative
+  split: calibration
+  difficulty: hard
+  domain: Linux
+  topic_key: linux.io_uring.sqpoll
+  topic_keys:
+  - linux.io_uring.sqpoll
+  query: Linux io_uring 的 SQPOLL 模式如何工作，与 epoll 有什么机制差异
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据：全库无 io_uring/SQPOLL；检索返回 epoll/select/poll 等 I/O 多路复用基础题，未提 io_uring/SQPOLL 及其机制差异
+  search_insufficient: false
+  retrieval_false_sufficient: true
+  reviewed: true
+- sample_id: hard10
+  kind: near_hard_negative
+  split: calibration
+  difficulty: hard
+  domain: JVM
+  topic_key: jvm.jfr.async_profiler_safepoint
+  topic_keys:
+  - jvm.jfr.async_profiler_safepoint
+  query: JFR 和 async-profiler 在 safepoint bias 上有什么区别
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据：全库无 async-profiler/safepoint bias；检索返回内存模型、网络等无关题
+  search_insufficient: false
+  retrieval_false_sufficient: true
+  reviewed: true
+- sample_id: hard11
+  kind: near_hard_negative
+  split: holdout
+  difficulty: hard
+  domain: Elasticsearch
+  topic_key: elasticsearch.hnsw.filtered_search
+  topic_keys:
+  - elasticsearch.hnsw.filtered_search
+  query: Elasticsearch 8 的 HNSW 向量检索如何做过滤后召回
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据：全库无 HNSW；检索判定 insufficient
+  search_insufficient: true
+  retrieval_false_sufficient: false
+  reviewed: true
+- sample_id: hard12
+  kind: near_hard_negative
+  split: calibration
+  difficulty: hard
+  domain: MySQL
+  topic_key: mysql.cte_max_recursion_depth
+  topic_keys:
+  - mysql.cte_max_recursion_depth
+  query: MySQL 8.0 的 cte_max_recursion_depth 参数限制是什么
+  expect_q_keys: []
+  no_answer_reason: 知识库没有该问题的支持证据：全库无 cte_max_recursion_depth；检索判定 insufficient
+  search_insufficient: true
+  retrieval_false_sufficient: false
+  reviewed: true
+- sample_id: var01
+  kind: variant
+  parent_index: 1
+  split: holdout
+  gate_role: core_gate
+  variant_type: colloquial
+  topic_key: java.hashmap
+  topic_keys: *id001
+  query: hashmap原理是啥
+  expect_q_keys: *id002
+  reviewed: true
+- sample_id: var02
+  kind: variant
+  parent_index: 2
+  split: calibration
+  gate_role: core_gate
+  variant_type: colloquial
+  topic_key: mysql.locks
+  topic_keys: *id003
+  query: mysql里都有哪些锁
+  expect_q_keys:
+  - 0028b779a93a1305:bab04db16fefb38d
+  reviewed: true
+- sample_id: var03
+  kind: variant
+  parent_index: 4
+  split: calibration
+  gate_role: core_gate
+  variant_type: colloquial
+  topic_key: redis.overview
+  topic_keys: *id004
+  query: redis有啥优点缺点
+  expect_q_keys:
+  - 20f6fd191619ffcc:3357d38d79f10738
+  reviewed: true
+- sample_id: var04
+  kind: variant
+  parent_index: 6
+  split: holdout
+  gate_role: core_gate
+  variant_type: colloquial
+  topic_key: jvm.classloading.process
+  topic_keys: *id005
+  query: java类加载的过程是啥样的
+  expect_q_keys:
+  - 4cedf299823e404c:4b1c808c38d205e1
+  reviewed: true
+- sample_id: var05
+  kind: variant
+  parent_index: 9
+  split: calibration
+  gate_role: core_gate
+  variant_type: colloquial
+  topic_key: network.http_get_post
+  topic_keys: *id006
+  query: get和post请求有啥区别
+  expect_q_keys:
+  - 1239c157c5f26cf6:96a5ca754bda895d
+  reviewed: true
+- sample_id: var06
+  kind: variant
+  parent_index: 10
+  split: holdout
+  gate_role: core_gate
+  variant_type: colloquial
+  topic_key: design.pattern.jdk_common
+  topic_keys: *id007
+  query: java里常用的设计模式有哪些
+  expect_q_keys:
+  - 3afb55d83ce320e0:bf5666ba52855415
+  reviewed: true
+- sample_id: var07
+  kind: variant
+  parent_index: 22
+  split: calibration
+  gate_role: core_gate
+  variant_type: multi_keyword
+  topic_key: redis.data_types
+  topic_keys: *id008
+  query: redis数据类型 持久化 物理资源
+  expect_q_keys:
+  - 20f6fd191619ffcc:d344b57bd05d40f1
+  - 20f6fd191619ffcc:f1f33286d0dfcfd5
+  reviewed: true
+- sample_id: var08
+  kind: variant
+  parent_index: 29
+  split: holdout
+  gate_role: core_gate
+  variant_type: multi_keyword
+  topic_key: design.pattern.jdk_common
+  topic_keys: *id009
+  query: jdk 常用设计模式 单例模式
+  expect_q_keys:
+  - 3afb55d83ce320e0:bf5666ba52855415
+  - bc4ad4d41dafbab9:d7f8cdfe4661f84b
+  reviewed: true
+- sample_id: var09
+  kind: variant
+  parent_index: 33
+  split: calibration
+  gate_role: core_gate
+  variant_type: colloquial
+  topic_key: redis.lock_expiry
+  topic_keys: *id010
+  query: redis锁过期了咋办
+  expect_q_keys:
+  - 20f6fd191619ffcc:e01cfcea9b0da1e6
+  reviewed: true
+- sample_id: var10
+  kind: variant
+  parent_index: 17
+  split: calibration
+  gate_role: core_gate
+  variant_type: colloquial
+  topic_key: network.http_status_codes
+  topic_keys: *id011
+  query: http状态码常见的有哪些
+  expect_q_keys:
+  - 1239c157c5f26cf6:4dea637f42faf7d7
+  reviewed: true
+- sample_id: var11
+  kind: variant
+  parent_index: 11
+  split: holdout
+  gate_role: core_gate
+  variant_type: colloquial
+  topic_key: java.constructor_params
+  topic_keys: *id012
+  query: 构造函数参数太多咋办
+  expect_q_keys:
+  - 0639570bc85f19ce:5b53224b6f40dbd5
+  reviewed: true
+- sample_id: var12
+  kind: variant
+  parent_index: 31
+  split: holdout
+  gate_role: observation
+  variant_type: typo
+  topic_key: java.hashmap
+  topic_keys: *id013
+  query: HashMpa
+  expect_q_keys:
+  - 5f97801529d6416f:2c7446345d90e25f
+  reviewed: true
+  note: 错别字鲁棒性观察项，不作为硬性召回门禁（保留用户已审结论）

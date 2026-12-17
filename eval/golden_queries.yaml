@@ -16,6 +16,11 @@
 #     措辞几乎一致），short 查询改指 `5f97801529d6416f:2c7446345d90e25f`（"HashMap的底层实现"，
 #     答案 1,571 字，库内最完整的一道）。**当时仍标 reviewed: false（2026-12-18 已随全量人工复核通过）**——改指是 agent 的口径判断，
 #     不等于人工审核通过。
+# - 2026-12-18 二次改指（用户复核提案通过，manifest v2.2 / 数据集 v2）：#1 原期望
+#   34cf2454aebfe34d:8b1954aa57287894 的答案实为 48 字作者页脚（切题器把修辞性收尾问句当题），
+#   源 md 的真正原理正文未进任何库内答案。改指 5f97801529d6416f:2c7446345d90e25f（1571 字，grade 3）、
+#   26a37758676a1a4d:cdc47877b4511d34（242 字，grade 3）、9ba1ff06738998bb:ed0a2895a5cdb98c（280 字，题干混入答案文本，grade 2）；
+#   var01 同步。三行均只在 holdout，隔离不破。详见 2026-12-18-golden1重标注提案.md。
 # - 3 条 GET/POST 期望项已按归一器换版后的现值重新锚定
 #   （`1856ba1374e40477` → `96a5ca754bda895d`，同一 doc_hash `1239c157c5f26cf6`、同一题干，
 #   差异来自 NFKC 折叠康熙部首"⼀"）。
@@ -29,10 +34,10 @@ queries:
   - query: "HashMap 的工作原理是什么"
     topic: "Java基础"
     category: exact
-    expect_q_keys: ["34cf2454aebfe34d:8b1954aa57287894"]
-    relevance: [{q_key: "34cf2454aebfe34d:8b1954aa57287894", grade: 3}]
+    expect_q_keys: ["5f97801529d6416f:2c7446345d90e25f", "26a37758676a1a4d:cdc47877b4511d34", "9ba1ff06738998bb:ed0a2895a5cdb98c"]
+    relevance: [{q_key: "5f97801529d6416f:2c7446345d90e25f", grade: 3}, {q_key: "26a37758676a1a4d:cdc47877b4511d34", grade: 3}, {q_key: "9ba1ff06738998bb:ed0a2895a5cdb98c", grade: 2}]
     reviewed: true
-    reviewer: "用户于2026-12-18经S1候选YAML（golden_positive_annotations/existing_negative_annotations）逐条标记reviewed:true复核通过"
+    reviewer: "用户于2026-12-18复核通过golden#1重标注提案：原期望34cf2454aebfe34d:8b1954aa57287894的答案实为48字作者页脚（切块坏块），改指3条库内真实证据（grade 3/3/2）；详见2026-12-18-golden1重标注提案.md"
   - query: "MySQL 中有哪几种锁"
     topic: "MySQL"
     category: exact
