@@ -486,11 +486,12 @@ def render_markdown(data: dict) -> str:
         f"at={gates.get('at')}；stale={gates.get('stale')}",
         f"- 待处理：{'；'.join(data.get('attention') or []) or '无'}",
         f"- 写锁：{'、'.join(data.get('locks') or []) or '无'}", "",
-        "## 路径", "",
-        f"- 语料根：`{data['paths']['corpus']}`",
-        f"- 构建目录：`{data['paths']['build']}`",
-        f"- 主库：`{data['paths']['kb']}`",
-        f"- 检索库：`{data['paths']['retrieval']}`", "",
+        "## 路径（已脱敏）", "",
+        "- 语料根：`<CORPUS_ROOT>`",
+        "- 构建目录：`<BUILD_DIR>`",
+        "- 主库：`<KB_DB>`",
+        "- 检索库：`<RETRIEVAL_DB>`",
+        "- 本机实际路径请运行 `python -m mianjing_kb.status --json` 查看，不写入仓库。", "",
     ]
     return "\n".join(lines)
 

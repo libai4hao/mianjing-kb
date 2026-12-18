@@ -84,7 +84,8 @@ def test_render_markdown_contains_auto_warning_and_numbers(tmp_path):
     from mianjing_kb import status as st
     md = st.render_markdown(_fake_status_data())
     assert "禁止手改" in md and "题目：总数 100" in md and "检索库：题 95" in md
-    assert "> 状态：现行（自动生成）" in md
+    assert "> 状态：现行（自动生成）" in md and "<CORPUS_ROOT>" in md
+    assert "C:" not in md and "\\" not in md
     out = tmp_path / "CURRENT_STATUS.md"
     out.write_text(md, encoding="utf-8")
     assert out.is_file() and "2026-12-19T01:00:00" in out.read_text(encoding="utf-8")

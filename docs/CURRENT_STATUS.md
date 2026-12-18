@@ -1,7 +1,7 @@
 # 当前状态（自动生成）
 
 > 状态：现行（自动生成） · 最后更新：2026-12-19 · 适用版本：v2-R3
-> 生成时间：2026-12-19T01:04:45
+> 生成时间：2026-12-19T01:17:17
 > 本页由 `python -m mianjing_kb.status --write-doc docs/CURRENT_STATUS.md` 生成，**禁止手改数字**。
 > 统计口径与历史事件见 `docs/archive/` 与 `docs/32`、`docs/29`；历史快照不再冒充现值。
 
@@ -19,9 +19,10 @@
 - 待处理：无
 - 写锁：无
 
-## 路径
+## 路径（已脱敏）
 
-- 语料根：`D:\my-resource\面经整理ing`
-- 构建目录：`D:\my-resource\面经整理ing\21-面经数据库\build`
-- 主库：`D:\my-resource\面经整理ing\21-面经数据库\build\kb.sqlite`
-- 检索库：`D:\my-resource\面经整理ing\21-面经数据库\build\面经库.db`
+- 语料根：`<CORPUS_ROOT>`
+- 构建目录：`<BUILD_DIR>`
+- 主库：`<KB_DB>`
+- 检索库：`<RETRIEVAL_DB>`
+- 本机实际路径请运行 `python -m mianjing_kb.status --json` 查看，不写入仓库。
