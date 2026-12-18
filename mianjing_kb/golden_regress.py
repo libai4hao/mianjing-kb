@@ -133,10 +133,17 @@ def compare(baseline: dict, current: dict[str, float], mode: str, *,
 def check_regression(res: dict, mode: str, baseline_path: Path) -> dict:
     """`g9_golden_queries` 调用入口：读基线 → 对 `evaluate_golden` 结果做比较。"""
     current = per_query_recalls(res)
-    base = load_baseline(baseline_path)
-    if base is None:
+    bp = Path(baseline_path)
+    if not bp.exists():
         return {"fails": [], "details": ["regression=skipped（无基线，首次发布后建立）"],
                 "summary": {"comparable": False, "baseline": None}, "per_query": current}
+    base = load_baseline(bp)
+    if base is None:
+        # 文件在但读不出/结构不对：不能静默当成"首次无基线"跳过硬门，否则坏基线会永久关掉回归保护
+        return {"fails": [f"G9 回归基线损坏或格式非法：{bp.name}（请用 seed_golden_baseline.py 重建）"],
+                "details": [f"regression=FAIL（基线文件无法解析：{bp}）"],
+                "summary": {"comparable": False, "baseline": None, "baseline_error": True},
+                "per_query": current}
     out = compare(base, current, mode)
     out["per_query"] = current
     return out

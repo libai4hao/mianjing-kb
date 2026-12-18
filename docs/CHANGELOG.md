@@ -10,6 +10,7 @@
 
 - `db._mirror_backup`：`mdir.mkdir` 移入异常保护内，`KB_BACKUP_MIRROR_MODE=warn` 时镜像根目录不可创建也只告警不阻断（补测试）。
 - `spot_audit.sample`：内部抽样键 `doc_shape_persisted` 不再写入输出记录（补测试）；`scripts/backfill_doc_shape.py` 读取时把解析根传给 `extract.text_of` 做句柄级校验；`scripts/seed_golden_baseline.py` 复用 `refresh.GOLDEN_MIN_RECALL` 单一常量。
+- `golden_regress.check_regression`：区分「基线不存在（首次跳过）」与「基线文件存在但损坏/非法（FAIL，需用 `seed_golden_baseline.py` 重建）」，避免坏基线静默关闭回归门（补测试）。
 
 ## 2026-12-19（文档形态持久化 + 迁移 035）
 

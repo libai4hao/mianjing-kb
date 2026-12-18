@@ -172,3 +172,15 @@ def test_seed_baseline_validation_matches_g9():
     assert seed.validate_result({**good, "stale_expectations": [{"q": 1}]})
     assert seed.validate_result({**good, "hidden_expectations": [{"q": 1}]})
     assert seed.validate_result({**good, "recall_at_5": 0.39})
+
+
+def test_corrupt_baseline_fails_instead_of_silently_skipping(tmp_path):
+    """review 修复：基线文件存在但损坏/非法格式时，硬门必须 FAIL 而不是当作首次无基线跳过。"""
+    p = tmp_path / "golden_baseline.json"
+    res = {"details": [{"query": "a", "recall_at_5": 0.5}]}
+    p.write_text("{not json", encoding="utf-8")
+    out = GR.check_regression(res, "hybrid", p)
+    assert out["fails"] and "损坏" in out["fails"][0]
+    assert out["per_query"] == {"a": 0.5}
+    p.write_text('{"mode": "hybrid"}', encoding="utf-8")   # 缺 per_query 也按非法处理
+    assert GR.check_regression(res, "hybrid", p)["fails"]
