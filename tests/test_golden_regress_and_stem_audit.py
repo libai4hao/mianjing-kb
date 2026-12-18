@@ -153,3 +153,22 @@ def test_classify_change_edge_cases():
     assert A.classify_change("题", "题", "题") is None
     assert A.classify_change("", "x", "") == "other"
     assert A.classify_change("Q", "Q 无分隔符答案", "无分隔符答案") == "other"
+
+
+def _load_seed_script():
+    spec = importlib.util.spec_from_file_location(
+        "seed_golden_baseline", ROOT / "scripts" / "seed_golden_baseline.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_seed_baseline_validation_matches_g9():
+    seed = _load_seed_script()
+    good = {"queries": 50, "reviewed_count": 50, "recall_at_5": 0.53,
+            "stale_expectations": [], "hidden_expectations": []}
+    assert seed.validate_result(good) == []
+    assert seed.validate_result({**good, "reviewed_count": 49})
+    assert seed.validate_result({**good, "stale_expectations": [{"q": 1}]})
+    assert seed.validate_result({**good, "hidden_expectations": [{"q": 1}]})
+    assert seed.validate_result({**good, "recall_at_5": 0.39})

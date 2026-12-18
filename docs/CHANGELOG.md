@@ -6,6 +6,10 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-19（G9 基线初始化脚本）
+
+- **新增 `scripts/seed_golden_baseline.py`**：对已发布库只读重跑 Golden Query（按 `vec_questions` 自动选 hybrid/kw），校验全审、无 stale/hidden、Recall@5≥0.40 后原子写入 `build/golden_baseline.json`；已有基线默认拒绝覆盖（`--force` 才重建）。已在现网 `面经库.db` 生成基线：hybrid，44 条可记分，Recall@5 0.5341，与 `verify_report.json` 一致。补单测与 `docs/73` 说明。
+
 ## 2026-12-19（抽检补 doc_shape 形态候选）
 
 - **`spot_audit` 补形态画像**：每条抽检记录附 `doc_shape_guess`/`doc_shape_confidence`（复用 `chunk_seed.guess_doc_shape` 启发式，仅作参考、非 gold 标签，不参与分层抽样以免遍历全量原文），JSON/Markdown 汇总增加 `strata_by_shape`；补测试。`docs/04` §11 同步。
