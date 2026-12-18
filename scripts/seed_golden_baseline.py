@@ -24,8 +24,7 @@ if str(ROOT) not in sys.path:
 from mianjing_kb import eval_retrieval as ER  # noqa: E402
 from mianjing_kb import golden_regress as GR  # noqa: E402
 from mianjing_kb.kb import config  # noqa: E402
-
-GOLDEN_MIN_RECALL = 0.40
+from mianjing_kb.refresh import GOLDEN_MIN_RECALL  # noqa: E402
 
 
 def detect_mode(db: Path) -> str:

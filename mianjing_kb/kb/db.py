@@ -1376,16 +1376,19 @@ def _mirror_backup(dst: Path, mdir: Path, keep: int = BACKUP_KEEP) -> Path:
     失败默认抛 RuntimeError 阻断后续写库（安全优先）；设 `KB_BACKUP_MIRROR_MODE=warn`
     只告警继续（本地备份已成功）。镜像目录同样按分层策略清理非 pinned 旧文件。
     """
-    mdir.mkdir(parents=True, exist_ok=True)
     target = mdir / dst.name
     tmp = mdir / f"{dst.name}.tmp-{os.getpid()}"
     try:
+        mdir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(dst, tmp)
         if tmp.stat().st_size != dst.stat().st_size or _file_sha256(tmp) != _file_sha256(dst):
             raise OSError("镜像校验失败（大小或 sha256 不一致）")
         os.replace(tmp, target)
     except OSError as ex:
-        tmp.unlink(missing_ok=True)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
         if os.environ.get("KB_BACKUP_MIRROR_MODE", "").strip().lower() == "warn":
             print(f"[warn] 异机备份复制失败（warn 模式继续）：{target}（{ex}）",
                   file=sys.stderr)

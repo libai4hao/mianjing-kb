@@ -6,6 +6,11 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-19（本会话提交复核修复）
+
+- `db._mirror_backup`：`mdir.mkdir` 移入异常保护内，`KB_BACKUP_MIRROR_MODE=warn` 时镜像根目录不可创建也只告警不阻断（补测试）。
+- `spot_audit.sample`：内部抽样键 `doc_shape_persisted` 不再写入输出记录（补测试）；`scripts/backfill_doc_shape.py` 读取时把解析根传给 `extract.text_of` 做句柄级校验；`scripts/seed_golden_baseline.py` 复用 `refresh.GOLDEN_MIN_RECALL` 单一常量。
+
 ## 2026-12-19（文档形态持久化 + 迁移 035）
 
 - **新增迁移 `035_doc_shape_columns`**：`source_documents` 增加 `doc_shape_guess`/`doc_shape_confidence`（启发式候选，非人工 gold 标签）。新增 `scripts/backfill_doc_shape.py`（dry-run 默认，`--apply` 先备份再回填）；`spot_audit` 优先读该列并按 `(doc_shape_guess, answer_source, answer_state)` 分层，输出 `doc_shape_source`。现网 `kb.sqlite` 已迁移/回填 1,295 篇（integrity ok），补迁移/回填/分层测试与 docs/04/29/32/33。

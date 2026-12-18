@@ -26,10 +26,10 @@ from mianjing_kb import chunk_seed, extract  # noqa: E402
 from mianjing_kb.kb import config, db as kbdb, paths  # noqa: E402
 
 
-def _md_text(path: Path) -> str | None:
-    """读 md 文本（调用方已做 containment/no-follow 校验）。"""
+def _md_text(path: Path, root: Path | None = None) -> str | None:
+    """读 md 文本（调用方已做 containment/no-follow 校验；root 传给 extract 做句柄级校验）。"""
     try:
-        return extract.text_of(path)
+        return extract.text_of(path, root=root)
     except Exception:  # noqa: BLE001
         return None
 
@@ -55,6 +55,7 @@ def compute_shapes(db_path: Path, corpus_root: Path, *, limit: int = 0) -> list[
         for r in rows:
             rel = str(r["md_rel"])
             p = None
+            found_base = None
             for base in base_roots:
                 try:
                     cand = paths.safe_join(base, rel, must_exist=True)
@@ -62,13 +63,13 @@ def compute_shapes(db_path: Path, corpus_root: Path, *, limit: int = 0) -> list[
                 except Exception:  # noqa: BLE001
                     continue
                 if cand.is_file():
-                    p = cand
+                    p, found_base = cand, base
                     break
             if p is None:
                 out.append({"doc_hash": r["doc_hash"], "doc_shape_guess": "未知",
                             "doc_shape_confidence": "low"})
                 continue
-            text = _md_text(p)
+            text = _md_text(p, root=found_base)
             if not text:
                 shape, conf = "未知", "low"
             else:

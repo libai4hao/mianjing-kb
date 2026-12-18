@@ -136,3 +136,26 @@ def test_pick_stratified_uses_persisted_doc_shape(tmp_path):
     assert {r["doc_shape_guess"] for r in data["records"]} == {"编号题库", "标题问答"}
     assert all(r["doc_shape_source"] == "db" for r in data["records"])
     assert data["strata_by_shape"] == {"编号题库": 1, "标题问答": 1}
+
+
+def test_sample_does_not_leak_internal_stratify_key(tmp_path):
+    """review 修复：doc_shape_persisted 只在抽样分层的内部行里使用，不写进输出记录。"""
+    p = tmp_path / "kb5.sqlite"
+    con = sqlite3.connect(p)
+    con.executescript("""
+    CREATE TABLE questions(qid INTEGER PRIMARY KEY, doc_hash TEXT, seq INTEGER, q_text TEXT,
+      a_text TEXT, qtype TEXT, difficulty TEXT, topic TEXT, tags TEXT, answer_state TEXT,
+      answer_source TEXT, record_status TEXT);
+    CREATE TABLE document_products(doc_hash TEXT PRIMARY KEY, md_rel TEXT);
+    CREATE TABLE source_documents(doc_hash TEXT PRIMARY KEY, category TEXT,
+      doc_shape_guess TEXT DEFAULT '', doc_shape_confidence TEXT DEFAULT '');
+    """)
+    con.execute("INSERT INTO questions VALUES (1,'d1',1,'题干？','答','八股','中','Java','',"
+                "'ok','source','active')")
+    con.execute("INSERT INTO document_products VALUES ('d1',NULL)")
+    con.execute("INSERT INTO source_documents VALUES ('d1','题库','编号题库','high')")
+    con.commit()
+    con.close()
+    data = sa.sample(p, n=1, seed=1, source_root=tmp_path)
+    assert "doc_shape_persisted" not in data["records"][0]
+    assert data["records"][0]["doc_shape_guess"] == "编号题库"

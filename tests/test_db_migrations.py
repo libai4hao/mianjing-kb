@@ -681,3 +681,17 @@ def test_migration_033_audit_chain_backfills_and_alters_legacy_tables(tmp_path):
     assert {"human_confirmed_at", "human_confirmer"} <= _cols(conn, "golden_labels_history")
     assert {"answer_confirmed_at", "answer_confirmer", "source_batch"} <= _cols(conn, "question_noise")
     conn.close()
+
+
+def test_backup_db_mirror_warn_when_mirror_dir_uncreatable(tmp_path, monkeypatch, capsys):
+    """review 修复：warn 模式下镜像目录本身不可创建（如盘符离线/路径被占）也应只告警。"""
+    src = tmp_path / "kb.sqlite"
+    conn = db.connect(src)
+    conn.close()
+    blocked = tmp_path / "not_a_dir"
+    blocked.write_text("x", encoding="utf-8")     # 已有普通文件，mkdir 会 OSError
+    monkeypatch.setenv("KB_BACKUP_MIRROR_DIR", str(blocked))
+    monkeypatch.setenv("KB_BACKUP_MIRROR_MODE", "warn")
+    backup = db.backup_db(src, tmp_path / "backups", keep=1)
+    assert backup.is_file()
+    assert "异机备份复制失败" in capsys.readouterr().err

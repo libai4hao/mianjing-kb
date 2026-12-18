@@ -265,6 +265,7 @@ def sample(db_path: Path | str | None = None, n: int = DEFAULT_N,
     records = []
     for r in picked:
         rec = dict(r)
+        rec.pop("doc_shape_persisted", None)   # 仅抽样分层内部使用，不泄露到输出
         dh = str(r["doc_hash"] or "")
         if stored.get(dh):
             shape, conf = stored[dh]
