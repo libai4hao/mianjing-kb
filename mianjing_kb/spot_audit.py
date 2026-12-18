@@ -3,12 +3,19 @@
 
 与固定抽检集（qcheck）互补：每次独立随机（seed 写入输出便于复盘），不参与基线比较，
 用于在发布前人工核对「切题、答案、标签」三项。默认只读产库。
+
+口径（2026-12-19 复核 P2-7）：
+- 只从 `record_status='active'` 的题里抽（迁移 034 的 excluded/retired 不进样本）；
+- 按 (answer_source, answer_state) 分层轮转抽样，避免某类回答独占样本；
+- 20 题在 90% 准确率下 95% 置信区间约 ±13%：输出明确标注为「冒烟检查」，不是质量结论；
+- 原文定位优先用 span 偏移，其次用题干全文出现位置并用答案开头消歧（避开目录/重复题干）。
 """
 from __future__ import annotations
 
 import argparse
 import json
 import random
+import re
 import secrets
 import sqlite3
 import sys
@@ -22,10 +29,58 @@ sys.path.insert(0, str(REPO / "mianjing_kb"))
 from mianjing_kb.kb import config, db as kbdb  # noqa: E402
 
 DEFAULT_N = 20
+SMOKE_NOTE = ("本表是**冒烟检查**（默认 {n} 题，90% 准确率下 95% 置信区间约 ±13%），"
+              "只用于发布前哨兵，不构成质量结论；需要结论请用全量金标或分层加量标注。")
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", "", s or "")
+
+
+def _locate(text: str, q_text: str, a_text: str = "",
+            span_start: int | None = None) -> int:
+    """在原文中定位题干：span 命中优先；否则取题干全文所有出现位置，用答案开头消歧，再退最后出现。"""
+    q = (q_text or "").strip()
+    if not q:
+        return -1
+    if span_start is not None and 0 <= span_start < len(text):
+        head = _norm(q)[:12]
+        if head and head in _norm(text[max(0, span_start - 20):span_start + 120]):
+            return span_start
+    needle = q.splitlines()[0].strip()
+    positions = []
+    start = 0
+    while needle:
+        i = text.find(needle, start)
+        if i < 0:
+            break
+        positions.append(i)
+        start = i + max(1, len(needle))
+    if not positions and len(needle) > 18:
+        short = needle[:18]
+        start = 0
+        while short:
+            i = text.find(short, start)
+            if i < 0:
+                break
+            positions.append(i)
+            start = i + max(1, len(short))
+    if not positions:
+        return -1
+    if len(positions) == 1:
+        return positions[0]
+    a_head = _norm((a_text or "").strip()[:24])
+    if a_head:
+        for pos in positions:
+            if a_head in _norm(text[pos:pos + 400]):
+                return pos
+    # 目录/索引通常在最前：多处出现且无答案可消歧时取靠后的正文位置
+    return positions[-1]
 
 
 def _source_excerpt(db_path: Path, doc_hash: str, q_text: str,
-                    source_root: Path | None = None) -> str:
+                    source_root: Path | None = None, a_text: str = "",
+                    span_start: int | None = None) -> str:
     """尽量从题库 md 原文中截取题干附近片段；找不到原文返回空串。"""
     con = sqlite3.connect(kbdb.ro_uri(db_path), uri=True)
     try:
@@ -46,12 +101,38 @@ def _source_excerpt(db_path: Path, doc_hash: str, q_text: str,
         text = p.read_text(encoding="utf-8", errors="replace")
     except OSError as ex:
         return f"（原文读取失败：{rel}：{ex}）"
-    needle = (q_text or "").strip().splitlines()[0][:18] if (q_text or "").strip() else ""
-    pos = text.find(needle) if needle else -1
+    pos = _locate(text, q_text, a_text, span_start)
     if pos < 0:
         return f"（原文：{rel}，未定位到题干片段，首 300 字）\n{text[:300]}"
     start = max(0, pos - 120)
     return f"（原文：{rel}）\n{text[start:pos + 420]}"
+
+
+def _pick_stratified(rows: list[sqlite3.Row], n: int, rng: random.Random) -> list:
+    """按 (answer_source, answer_state) 分层轮转抽样，层内顺序由 rng 决定（可复现）。"""
+    if n <= 0 or not rows:
+        return []
+    strata: dict[tuple[str, str], list] = {}
+    for r in rows:
+        key = ((r["answer_source"] if "answer_source" in r.keys() else "") or "source",
+               (r["answer_state"] if "answer_state" in r.keys() else "") or "unknown")
+        strata.setdefault(key, []).append(r)
+    keys = sorted(strata)
+    rng.shuffle(keys)
+    for k in keys:
+        rng.shuffle(strata[k])
+    picked = []
+    idx = {k: 0 for k in keys}
+    while len(picked) < n:
+        progressed = False
+        for k in keys:
+            if idx[k] < len(strata[k]) and len(picked) < n:
+                picked.append(strata[k][idx[k]])
+                idx[k] += 1
+                progressed = True
+        if not progressed:
+            break
+    return picked
 
 
 def sample(db_path: Path | str | None = None, n: int = DEFAULT_N,
@@ -64,31 +145,47 @@ def sample(db_path: Path | str | None = None, n: int = DEFAULT_N,
     con = sqlite3.connect(kbdb.ro_uri(path), uri=True)
     con.row_factory = sqlite3.Row
     try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(questions)")}
+        opt = ("qtype", "difficulty", "topic", "tags", "answer_state", "answer_source",
+               "span_start")
+        pick = ["qid", "doc_hash", "seq", "q_text", "COALESCE(a_text,'') AS a_text"]
+        pick += [f"COALESCE({c},'') AS {c}" if c != "span_start"
+                 else "span_start" for c in opt if c in cols]
+        for c in opt:
+            if c not in cols:
+                pick.append(f"'' AS {c}")
+        where = " WHERE COALESCE(record_status,'active')='active'" if "record_status" in cols else ""
         rows = con.execute(
-            "SELECT qid, doc_hash, seq, q_text, COALESCE(a_text,'') AS a_text, "
-            "COALESCE(qtype,'') AS qtype, COALESCE(difficulty,'') AS difficulty, "
-            "COALESCE(topic,'') AS topic, COALESCE(tags,'') AS tags, "
-            "COALESCE(answer_state,'') AS answer_state, "
-            "COALESCE(answer_source,'') AS answer_source "
-            "FROM questions ORDER BY qid"
+            f"SELECT {', '.join(pick)} FROM questions{where} ORDER BY qid"
         ).fetchall()
     finally:
         con.close()
     n = max(0, min(int(n), len(rows)))
-    picked = rng.sample(rows, n) if n else []
+    picked = _pick_stratified(rows, n, rng)
     records = []
     for r in picked:
         rec = dict(r)
-        rec["source_excerpt"] = _source_excerpt(path, r["doc_hash"], r["q_text"] or "",
-                                                source_root)
+        rec["source_excerpt"] = _source_excerpt(
+            path, r["doc_hash"], r["q_text"] or "", source_root,
+            a_text=rec.get("a_text") or "",
+            span_start=rec.get("span_start") if isinstance(rec.get("span_start"), int) else None)
         records.append(rec)
+    strata = {}
+    for rec in records:
+        key = f"{rec.get('answer_source') or 'source'}/{rec.get('answer_state') or 'unknown'}"
+        strata[key] = strata.get(key, 0) + 1
     return {"generated_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
-            "db": str(path), "n": n, "seed": used_seed, "records": records}
+            "db": str(path), "n": n, "seed": used_seed, "kind": "smoke",
+            "smoke_note": SMOKE_NOTE.format(n=n), "strata": strata, "records": records}
 
 
 def render_markdown(data: dict) -> str:
+    n = data.get("n", len(data.get("records") or []))
     lines = [
-        "# refresh 前独立随机抽检工作表", "",
+        "# refresh 前独立随机抽检工作表（冒烟检查）", "",
+        f"- 口径：{data.get('smoke_note') or SMOKE_NOTE.format(n=n)}",
+        f"- 抽样：仅 `record_status=active`；按 (answer_source, answer_state) 分层轮转；"
+        f"本次分层：{json.dumps(data.get('strata') or {}, ensure_ascii=False)}",
         f"- 生成时间：{data['generated_at']}",
         f"- 来源库：`{data['db']}`",
         f"- 样本数：{data['n']}，随机种子：{data['seed']}（复跑：`--n {data['n']} --seed {data['seed']}`）",
@@ -111,7 +208,7 @@ def render_markdown(data: dict) -> str:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="refresh 前独立随机抽检（只读）")
+    ap = argparse.ArgumentParser(description="refresh 前独立随机抽检（只读，冒烟检查）")
     ap.add_argument("--db", default=str(config.DB_PATH))
     ap.add_argument("--n", type=int, default=DEFAULT_N)
     ap.add_argument("--seed", type=int, default=None, help="可选固定种子；缺省系统随机")
@@ -133,6 +230,7 @@ def main(argv=None) -> int:
         outj.parent.mkdir(parents=True, exist_ok=True)
         outj.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps({"db": data["db"], "n": data["n"], "seed": data["seed"],
+                      "kind": "smoke", "strata": data["strata"],
                       "md": args.md or None, "json": args.json_out or None,
                       "sample_qids": [r["qid"] for r in data["records"]]}, ensure_ascii=False))
     return 0

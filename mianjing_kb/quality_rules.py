@@ -218,3 +218,45 @@ def deterministic_quality_flags(q_text: str | None, a_text: str | None) -> set[s
             flags.add("答案错配")
 
     return flags
+
+# ---------------- 答案重复题干修复（repair_answer_stem ↔ refresh.shrink_guard 共用） ----------------
+STEM_SEPARATORS = "\n\r"
+COLON_SEPARATORS = ":："
+COLON_STEM_MIN_LEN = 8
+_QUESTION_LIKE = re.compile(
+    r"[?？]|^(?:什么是|什么叫|如何|为什么|怎么|怎样|哪些|哪个|是否|能不能|可不可以|"
+    r"区别|介绍一下|介绍|说说|谈谈|解释|请)"
+)
+
+
+def answer_stem_repair(q_text: str | None, a_text: str | None) -> tuple[str, str] | None:
+    """识别答案里的重复题干并剥离：返回 ("ghost", "") / ("prefix", rest) / None。
+
+    换行/回车分隔总是重复题干；冒号分隔只在题干像问句或长度达到 `COLON_STEM_MIN_LEN`
+    时剥离，避免把 `HashMap：是……` 这类短关键词题干后面紧跟的答案首词误删。
+    """
+    q = (q_text or "").strip()
+    a = (a_text or "").strip()
+    if not q or not a:
+        return None
+    if a == q:
+        return "ghost", ""
+    if not a.startswith(q):
+        return None
+    sep = a[len(q):len(q) + 1]
+    if sep in STEM_SEPARATORS:
+        rest = a[len(q):].lstrip(" \t\r\n:：")
+        return ("prefix", rest) if rest.strip() else ("ghost", "")
+    if sep in COLON_SEPARATORS:
+        if len(q) < COLON_STEM_MIN_LEN and not _QUESTION_LIKE.search(q):
+            return None
+        rest = a[len(q):].lstrip(" \t\r\n:：")
+        return ("prefix", rest) if rest.strip() else ("ghost", "")
+    return None
+
+
+def is_answer_stem_repair(q_text: str | None, old_a: str | None,
+                          new_a: str | None) -> bool:
+    """`old_a` 经重复题干修复恰好得到 `new_a`（供缩量保护豁免修复类变化）。"""
+    hit = answer_stem_repair(q_text, old_a)
+    return bool(hit) and hit[1].strip() == (new_a or "").strip()

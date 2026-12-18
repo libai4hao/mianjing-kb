@@ -119,6 +119,55 @@ def _check_code_and_ledger(c: Checker, docs_only: bool) -> None:
     chg = _read(DOCS / "CHANGELOG.md")
     c.check("CHANGELOG 有本轮节", "十一条修复" in chg and "T96 第二轮扩词重跑" in chg)
 
+    # 7 门禁口径：代码常量 vs 文档门禁表；现行文档不得残留 G9 软门/WARN 旧口径（2026-12-19 评审 P1-3）
+    from mianjing_kb import refresh as rf
+    from mianjing_kb import verify_ledger as vl
+    docs15 = _read(DOCS / "15-检验门禁与线上打标方案-2026-11-17.md")
+    docs32 = _read(DOCS / "32-当前口径总表-2026-11-19.md")
+    c.check("REQUIRED_GATES 与 ENFORCED_GATES 同源",
+            tuple(rf.REQUIRED_GATES) == tuple(vl.ENFORCED_GATES),
+            f"{rf.REQUIRED_GATES} vs {vl.ENFORCED_GATES}")
+    g9_base = rf._g9_base()
+    c.check("G9 代码级别=硬", g9_base.get("level") == "硬", str(g9_base.get("level")))
+    c.check("G9 级别/阈值出现在 docs/15 §2 与 docs/32 门禁表",
+            f"{rf.GOLDEN_MIN_RECALL:.2f}" in docs15 and f"{rf.GOLDEN_MIN_RECALL:.2f}" in docs32
+            and "`golden_regress`" in docs15 and "`golden_regress`" in docs32)
+    rows32 = [ln for ln in docs32.splitlines() if ln.lstrip().startswith("|")]
+    for gid in rf.REQUIRED_GATES:
+        row = next((ln for ln in rows32 if re.match(rf"^\|\s*\**{gid}\**\s*\|", ln)), "")
+        c.check(f"docs/32 门禁表 {gid} 标 refresh 执行", "✅" in row and "refresh" in row,
+                row[:60] or "无行")
+    g9_row32 = next((ln for ln in rows32 if re.match(r"^\|\s*\**G9\**\s*\|", ln)), "")
+    c.check("docs/32 G9 行写明硬门与回归门",
+            "硬" in g9_row32 and "golden_regress" in g9_row32, g9_row32[:60])
+    g9_row15 = next((ln for ln in docs15.splitlines() if re.match(r"^\|\s*\**G9\**\s*\|", ln)), "")
+    c.check("docs/15 G9 行写明硬门与回归门",
+            "硬" in g9_row15 and "golden_regress" in g9_row15, g9_row15[:60])
+    # 现行规格文档不得再写 G9 软门 / WARN / 不单独阻塞（历史时点记录由 docs/71 的"当时"措辞规避）
+    spec_docs = ["15-检验门禁与线上打标方案-2026-11-17.md", "19-功能流程图.md",
+                 "32-当前口径总表-2026-11-19.md", "33-代码地图与维护索引-2026-11-19.md",
+                 "34-关键技术决策ADR-2026-11-19.md", "68-金标口径与外发只读审阅方案-2026-12-14.md",
+                 "71-产品需求文档-PRD-2026-12-16.md",
+                 "73-切题逐篇重抽与发布护栏-2026-12-17.md", "README.md"]
+    stale_g9 = re.compile(
+        r"G9[^\n|]{0,40}(?:软门|软告警|WARN|不单独阻塞|不阻断)"
+        r"|(?:软门|软告警|WARN)[^\n|]{0,24}G9"
+        r"|G9 按既有口径|G9 在 refresh 内为软门")
+    hits = []
+    # 带日期/实施记录标记的是历史时点事实（当时确是软门），只查现行口径是否残留旧话术
+    hist_ok = ("实施记录", "2026-11-19", "2026-12-15", "18:02")
+    for name in spec_docs:
+        p = DOCS / name
+        if not p.is_file():
+            continue
+        for i, line in enumerate(_read(p).splitlines(), 1):
+            if stale_g9.search(line) and not any(k in line for k in hist_ok):
+                hits.append(f"{name}:{i}: {line.strip()[:70]}")
+    c.check("现行规格文档无 G9 软门/WARN 旧口径", not hits, "; ".join(hits[:4]))
+    rf_src = _read(REPO / "mianjing_kb" / "refresh.py")
+    c.check("refresh.py 注释无 G9 软门旧口径",
+            "G9 软门" not in rf_src and "G9 软告警" not in rf_src)
+
 
 def _check_db(c: Checker) -> None:
     """依赖生产库的部分：文档读数 vs `label_eval.json` / 库内计数。"""

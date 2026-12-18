@@ -98,3 +98,44 @@ def test_live_full_keys_only_degrades_on_missing_columns(tmp_path):
     with pytest.raises(sqlite3.OperationalError):
         ER._live_full_keys(con3, ["qn1"])
     con3.close()
+
+
+# ---------------- G9 回归门接入（2026-12-19 评审 P1-4） ----------------
+def _golden_res(recalls):
+    return {"queries": len(recalls), "recall_at_5": sum(recalls.values()) / len(recalls),
+            "reviewed_count": len(recalls),
+            "details": [{"query": q, "recall_at_5": v} for q, v in recalls.items()]}
+
+
+def test_g9_regression_fails_when_baseline_drops(tmp_path, monkeypatch):
+    """绝对兜底线（0.52 > 0.40）之上仍能拦住相对上次发布的明显回落。"""
+    from mianjing_kb import golden_regress as GR
+    base = tmp_path / "golden_baseline.json"
+    GR.save_baseline(base, {f"q{i}": 0.6 for i in range(50)}, "kw")
+    cur = {f"q{i}": 0.5 for i in range(50)}
+    monkeypatch.setattr(ER, "evaluate_golden", lambda *a, **k: _golden_res(cur))
+    gate = rf.g9_golden_queries(tmp_path / "shadow.db", baseline_path=base)
+    assert gate["state"] == "FAIL" and any("均值" in f for f in gate["fails"])
+    assert gate["detail"]["per_query"]["q0"] == 0.5
+
+
+def test_g9_regression_accept_flag_leaves_trace(tmp_path, monkeypatch):
+    from mianjing_kb import golden_regress as GR
+    base = tmp_path / "golden_baseline.json"
+    GR.save_baseline(base, {f"q{i}": 0.6 for i in range(50)}, "kw")
+    cur = {f"q{i}": 0.5 for i in range(50)}
+    monkeypatch.setattr(ER, "evaluate_golden", lambda *a, **k: _golden_res(cur))
+    gate = rf.g9_golden_queries(tmp_path / "shadow.db", baseline_path=base,
+                                accept_regression="切换嵌入模型 v2")
+    assert gate["state"] == "PASS"
+    assert gate["detail"]["regression_accepted"] == "切换嵌入模型 v2"
+    assert any("regression=accepted" in x for x in gate["details"])
+
+
+def test_g9_without_baseline_passes(tmp_path, monkeypatch):
+    cur = {f"q{i}": 0.5 for i in range(50)}
+    monkeypatch.setattr(ER, "evaluate_golden", lambda *a, **k: _golden_res(cur))
+    gate = rf.g9_golden_queries(tmp_path / "shadow.db",
+                                baseline_path=tmp_path / "no_baseline.json")
+    assert gate["state"] == "PASS"
+    assert any("regression=skipped" in x for x in gate["details"])

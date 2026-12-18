@@ -36,3 +36,51 @@ def test_repair_answer_stem_dry_run_and_apply(tmp_path):
     assert rows[2][1] == "正常答案"
     assert ras.repair_rows(con, False)["candidates"] == 0
     con.close()
+
+
+def test_prefix_colon_short_keyword_is_not_stripped():
+    """评审 P1-2：短关键词题干 + 冒号（HashMap：是……）不能把答案首词当题干剥掉。"""
+    q, a = "HashMap", "HashMap：是基于哈希表的 Map 实现"
+    assert ras._repair_one(q, a) is None
+
+
+def test_prefix_colon_question_like_is_stripped():
+    q, a = "什么是线程池", "什么是线程池：线程池复用线程"
+    hit = ras._repair_one(q, a)
+    assert hit == ("prefix", "线程池复用线程")
+
+
+def test_overlay_synced_on_apply_and_conflict_skipped(tmp_path):
+    p = tmp_path / "kb.sqlite"
+    con = sqlite3.connect(p)
+    con.executescript("""
+    CREATE TABLE questions(qid INTEGER PRIMARY KEY AUTOINCREMENT, doc_hash TEXT, q_key TEXT,
+      seq INTEGER, q_text TEXT, a_text TEXT, answer_state TEXT);
+    CREATE TABLE answer_overlay(q_key TEXT PRIMARY KEY, a_text TEXT, a_text_sha256 TEXT);
+    CREATE TABLE document_events(id INTEGER PRIMARY KEY AUTOINCREMENT, doc_hash TEXT,
+      kind TEXT, payload TEXT, at TEXT, UNIQUE(doc_hash, kind, payload));
+    """)
+    con.executemany(
+        "INSERT INTO questions(doc_hash,q_key,seq,q_text,a_text,answer_state) VALUES (?,?,?,?,?,?)",
+        [("d1", "k1", 1, "什么是线程池？", "什么是线程池？\n复用线程的池化机制", "ok"),
+         ("d1", "k2", 2, "什么是协程？", "什么是协程？\n用户态轻量线程", "ok")])
+    con.executemany("INSERT INTO answer_overlay VALUES (?,?,?)", [
+        ("k1", "什么是线程池？\n复用线程的池化机制", "oldsha"),
+        ("k2", "完全不同的覆盖答案正文", "other")])
+    con.commit()
+    dry = ras.repair_rows(con, False)
+    assert dry["candidates"] == 1 and dry["overlay_hits"] == 2
+    assert dry["overlay_conflicts"] == 1
+    out = ras.repair_rows(con, True)
+    assert out["updated"] == 1 and out["overlay_updates"] == 1 and out["events_written"] == 1
+    a1 = con.execute("select a_text from questions where q_key='k1'").fetchone()[0]
+    ov1, sha1 = con.execute(
+        "select a_text, a_text_sha256 from answer_overlay where q_key='k1'").fetchone()
+    assert a1 == ov1 == "复用线程的池化机制"
+    assert sha1 == ras._sha256(a1)
+    # 冲突题 k2 不被修复，避免下次重抽套回不一致答案
+    a2 = con.execute("select a_text from questions where q_key='k2'").fetchone()[0]
+    assert a2.startswith("什么是协程？")
+    ev = con.execute("select kind, payload from document_events").fetchone()
+    assert ev[0] == "answer_stem_repair" and '"qids":[1]' in ev[1]
+    con.close()

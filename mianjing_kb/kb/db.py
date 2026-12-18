@@ -22,10 +22,12 @@
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
 import sqlite3
+import sys
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -1297,6 +1299,90 @@ def count_by(conn: sqlite3.Connection, field: str) -> dict[str, int]:
     return {r["k"]: r["n"] for r in rows}
 
 
+_BACKUP_TS_RE = re.compile(r"-(\d{8})-(\d{6})(?:-(\d{6}))?(?:-pinned-[^/\\]*)?\.db$")
+
+
+def _backup_dt(path: Path) -> datetime:
+    """备份排序/分层用的时间：优先文件名里的时间戳，解析失败才退回 mtime。
+
+    备份被还原或 touch 后 mtime 会变，文件名才是不可变的拍摄时间。
+    """
+    m = _BACKUP_TS_RE.search(path.name)
+    if m:
+        try:
+            d, t, us = m.group(1), m.group(2), m.group(3) or "000000"
+            return datetime.strptime(f"{d}{t}{us}", "%Y%m%d%H%M%S%f")
+        except ValueError:
+            pass
+    return datetime.fromtimestamp(path.stat().st_mtime)
+
+
+def _prune_backups(directory: Path, stem: str, keep: int) -> None:
+    """分层保留：最近 keep 份 + 每日/每周各最新一份；pinned 永不清理。"""
+    # 只清"文件"：目录（历史上有人误把备份建成同名目录）一律跳过，
+    # 否则 unlink 抛 PermissionError（WinError 5）把整条写库链路带崩。
+    survivors = [p for p in directory.glob(f"{stem}-*.db") if p.is_file()]
+    survivors.sort(key=lambda p: (_backup_dt(p), p.name))
+    if keep <= 0:
+        return
+    protected = set(survivors[-keep:])
+    protected |= {p for p in survivors if "-pinned-" in p.name}
+    now = datetime.now()
+    daily_cutoff = now - timedelta(days=BACKUP_DAILY_KEEP)
+    weekly_cutoff = now - timedelta(weeks=BACKUP_WEEKLY_KEEP)
+    seen_days: set = set()
+    seen_weeks: set = set()
+    for p in reversed(survivors):
+        mt = _backup_dt(p)
+        if mt >= daily_cutoff:
+            day = mt.date()
+            if day not in seen_days:
+                seen_days.add(day)
+                protected.add(p)
+        if mt >= weekly_cutoff:
+            week = mt.isocalendar()[:2]
+            if week not in seen_weeks:
+                seen_weeks.add(week)
+                protected.add(p)
+    for old in survivors:
+        if old not in protected:
+            old.unlink(missing_ok=True)
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _mirror_backup(dst: Path, mdir: Path, keep: int = BACKUP_KEEP) -> Path:
+    """异机镜像：先写 .tmp → 校验大小与 sha256 → os.replace，避免半截文件被当成有效备份。
+
+    失败默认抛 RuntimeError 阻断后续写库（安全优先）；设 `KB_BACKUP_MIRROR_MODE=warn`
+    只告警继续（本地备份已成功）。镜像目录同样按分层策略清理非 pinned 旧文件。
+    """
+    mdir.mkdir(parents=True, exist_ok=True)
+    target = mdir / dst.name
+    tmp = mdir / f"{dst.name}.tmp-{os.getpid()}"
+    try:
+        shutil.copy2(dst, tmp)
+        if tmp.stat().st_size != dst.stat().st_size or _file_sha256(tmp) != _file_sha256(dst):
+            raise OSError("镜像校验失败（大小或 sha256 不一致）")
+        os.replace(tmp, target)
+    except OSError as ex:
+        tmp.unlink(missing_ok=True)
+        if os.environ.get("KB_BACKUP_MIRROR_MODE", "").strip().lower() == "warn":
+            print(f"[warn] 异机备份复制失败（warn 模式继续）：{target}（{ex}）",
+                  file=sys.stderr)
+            return target
+        raise RuntimeError(f"异机备份复制失败：{target}（{ex}）") from ex
+    stem = re.sub(r"-\d{8}-\d{6}(?:-\d{6})?(?:-pinned-.*)?$", "", dst.stem)
+    _prune_backups(mdir, stem, keep)
+    return target
+
+
 def backup_db(db_path: Path | str, backup_dir: Path | str | None = None,
               keep: int = BACKUP_KEEP, label: str = "") -> Path:
     """用 SQLite backup API 给事实源做热备份（含 WAL 里已提交未 checkpoint 的数据）。
@@ -1306,9 +1392,11 @@ def backup_db(db_path: Path | str, backup_dir: Path | str | None = None,
     `shutil.copy2` 只拷主文件，会漏 -wal，不能用于备份。
 
     保留策略分层：最近 `keep` 份 + 最近 BACKUP_DAILY_KEEP 天每天最新一份 +
-    最近 BACKUP_WEEKLY_KEEP 个自然周每周最新一份；`label` 非空时生成
-    `*-pinned-<label>.db` 永久快照，不参与自动清理（供重大操作前打标签）。
-    如设置环境变量 `KB_BACKUP_MIRROR_DIR`，额外把本次备份复制到该异机/云盘目录。
+    最近 BACKUP_WEEKLY_KEEP 个自然周每周最新一份；分层时间从文件名时间戳解析
+    （解析不到才用 mtime）。`label` 非空时生成 `*-pinned-<label>.db` 永久快照，
+    不参与自动清理（供重大操作前打标签）。
+    如设置环境变量 `KB_BACKUP_MIRROR_DIR`，额外把本次备份原子复制到该异机/云盘目录
+    （`.tmp` 校验后 replace；失败默认阻断，`KB_BACKUP_MIRROR_MODE=warn` 只告警）。
     """
     src_path = Path(db_path)
     if not src_path.exists():
@@ -1335,42 +1423,8 @@ def backup_db(db_path: Path | str, backup_dir: Path | str | None = None,
         raise
     finally:
         src.close()
-    # 保留策略只清"文件"：目录（历史上有人误把备份建成同名目录）一律跳过，
-    # 否则 unlink 抛 PermissionError（WinError 5）把整条写库链路带崩。
-    survivors = [p for p in bdir.glob(f"{src_path.stem}-*.db") if p.is_file()]
-    # 保留策略按写入时间排序，不能按文件名：备份既有 kb-YYYYmmdd-HHMMSS-ffffff.db，
-    # 也有自定义标签 kb-YYYYmmdd-<label>.db。字典序里字母名排在数字名之后，实测按名排序
-    # 会把 18:44 的最新备份当"旧文件"删掉、留下 04:19 的旧标签备份（2026-12-16 复核）。
-    survivors.sort(key=lambda p: (p.stat().st_mtime_ns, p.name))
-    if keep > 0:
-        protected = set(survivors[-keep:])
-        protected |= {p for p in survivors if "-pinned-" in p.name}
-        now = datetime.now()
-        daily_cutoff = now - timedelta(days=BACKUP_DAILY_KEEP)
-        weekly_cutoff = now - timedelta(weeks=BACKUP_WEEKLY_KEEP)
-        seen_days: set = set()
-        seen_weeks: set = set()
-        for p in reversed(survivors):
-            mt = datetime.fromtimestamp(p.stat().st_mtime)
-            if mt >= daily_cutoff:
-                day = mt.date()
-                if day not in seen_days:
-                    seen_days.add(day)
-                    protected.add(p)
-            if mt >= weekly_cutoff:
-                week = mt.isocalendar()[:2]
-                if week not in seen_weeks:
-                    seen_weeks.add(week)
-                    protected.add(p)
-        for old in survivors:
-            if old not in protected:
-                old.unlink(missing_ok=True)
+    _prune_backups(bdir, src_path.stem, keep)
     mirror_dir = os.environ.get("KB_BACKUP_MIRROR_DIR", "").strip()
     if mirror_dir:
-        mdir = Path(mirror_dir)
-        mdir.mkdir(parents=True, exist_ok=True)
-        try:
-            shutil.copy2(dst, mdir / dst.name)
-        except OSError as ex:
-            raise RuntimeError(f"异机备份复制失败：{mdir / dst.name}（{ex}）") from ex
+        _mirror_backup(dst, Path(mirror_dir), keep=keep)
     return dst

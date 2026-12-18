@@ -31,3 +31,47 @@ def test_sample_is_reproducible_and_renders_worksheet(tmp_path):
     md = sa.render_markdown(a)
     assert "独立随机抽检工作表" in md and "复核：[ ] 切题正确" in md
     assert "问题" in md and "答案" in md
+
+
+def test_sample_filters_inactive_and_marks_smoke(tmp_path):
+    """评审 P2-7：迁移 034 后只抽 active；输出明确标注为冒烟检查。"""
+    p = tmp_path / "kb2.sqlite"
+    con = sqlite3.connect(p)
+    con.executescript("""
+    CREATE TABLE questions(
+      qid INTEGER PRIMARY KEY, doc_hash TEXT, seq INTEGER, q_text TEXT, a_text TEXT,
+      qtype TEXT, difficulty TEXT, topic TEXT, tags TEXT, answer_state TEXT,
+      answer_source TEXT, record_status TEXT, span_start INTEGER);
+    CREATE TABLE document_products(doc_hash TEXT PRIMARY KEY, md_rel TEXT);
+    """)
+    rows = [(i, f"d{i%2}", 1, f"问题{i}？", f"答案{i}", "八股", "中", "Java", "",
+             "ok", "source" if i % 2 else "llm", "active", None) for i in range(1, 9)]
+    rows += [(9, "d0", 1, "退役题？", "答", "八股", "中", "Java", "", "ok", "source",
+              "retired", None),
+             (10, "d1", 1, "排除题？", "答", "八股", "中", "Java", "", "ok", "source",
+              "excluded", None)]
+    con.executemany("INSERT INTO questions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+    con.commit()
+    con.close()
+    data = sa.sample(p, n=6, seed=3, source_root=tmp_path)
+    qids = {r["qid"] for r in data["records"]}
+    assert len(qids) == 6 and qids <= set(range(1, 9))
+    assert data["kind"] == "smoke" and "置信区间" in data["smoke_note"]
+    # 分层：8 条 active 里 source/llm 各半，n=6 应按层轮转各取 3
+    assert data["strata"] == {"source/ok": 3, "llm/ok": 3}
+    md = sa.render_markdown(data)
+    assert "冒烟检查" in md and "record_status" in md
+
+
+def test_source_excerpt_locates_by_answer_beyond_toc(tmp_path):
+    md = tmp_path / "doc.md"
+    md.write_text("目录\n问题一？ .... 3\n正文\n问题一？\n这是答案开头：正文内容。\n",
+                  encoding="utf-8")
+    con = sqlite3.connect(tmp_path / "kb.sqlite")
+    con.execute("CREATE TABLE document_products(doc_hash TEXT PRIMARY KEY, md_rel TEXT)")
+    con.execute("INSERT INTO document_products VALUES ('d1', 'doc.md')")
+    con.commit()
+    con.close()
+    pos = sa._locate(md.read_text(encoding="utf-8"), "问题一？", "这是答案开头：正文内容")
+    assert pos > md.read_text(encoding="utf-8").find("目录")
+    assert "这是答案开头" in md.read_text(encoding="utf-8")[pos:pos + 60]

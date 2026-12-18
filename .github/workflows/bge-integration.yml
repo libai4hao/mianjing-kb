@@ -22,8 +22,8 @@ jobs:
       # 换权重时缓存不再命中；下面的 --verify-model 再核一次 ONNX 的 sha256。
       FASTEMBED_MODEL_REVISION: 46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip

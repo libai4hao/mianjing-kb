@@ -300,14 +300,21 @@ root 落在语料根内时（如默认的 `31-收件箱`）仍写全 `31-收件�
   ```powershell
   python -m mianjing_kb.spot_audit --n 20 --md "$env:KB_BUILD_DIR\spot_audit_$(Get-Date -Format yyyyMMdd).md" --json-out "$env:KB_BUILD_DIR\spot_audit_last.json"
   ```
-  样本随机种子写入 JSON/Markdown，逐条对照原文核对「切题 / 答案 / 标签」；失败项记录 qid 与原因，
-  回流 `kb feedback <query> --qid <qid> --reason ...` 与台账；发现新增回归/系统性问题修复后再 `refresh`。
+  只从 `record_status='active'` 抽，按 `(answer_source, answer_state)` 分层轮转；样本随机种子写入 JSON/Markdown，
+  逐条对照原文核对「切题 / 答案 / 标签」；输出标注为**冒烟检查**（20 题 95% 置信区间约 ±13%，不是质量结论）。
+  失败项记录 qid 与原因，回流 `kb feedback <query> --qid <qid> --reason ...` 与台账；发现新增回归/系统性问题修复后再 `refresh`。
   工作表默认落在 `build/`，不进仓库。
 - **存量 `a_text` 题干污染修复**：`python -m mianjing_kb.repair_answer_stem --db <kb.sqlite>` 默认只报告，
   `--apply` 会先打 `pre-answer-stem-repair` pinned 热备并在事务内更新（幂等）；只处理「答案仅重复题干」与
-  「答案以题干+分隔符开头」两类，清空幽灵答案后按 `answer_state` 规则重算状态。
-- **备份分层与异机镜像**：`backup_db` 保留最近 `keep` 份 + 最近 14 天每日最新 + 最近 8 周每周最新，
-  `label` 生成 `-pinned-*` 永久快照；设置环境变量 `KB_BACKUP_MIRROR_DIR=<OFFSITE_BACKUP_DIR>`
-  后每次备份会同步复制到异盘/云盘目录（当前机器已配置用户级变量）。
+  「答案以题干+分隔符开头」两类（冒号分隔仅在题干像问句或长度 ≥8 时剥离），清空幽灵答案后按 `answer_state` 规则重算状态。
+  规则与 `refresh.shrink_guard` 共用 `quality_rules.answer_stem_repair`；`q_key` 命中覆盖表时会同步修
+  `answer_overlay.a_text`/`a_text_sha256`，内容不同源则跳过并点名冲突；修复按文档写 `document_events`
+  （`kind=answer_stem_repair`）留痕。落库后可用只读脚本对照 pinned 备份抽检：
+  `python scripts/audit_stem_repair.py --before <pinned备份> --after <kb.sqlite> --out build\stem_repair_audit.csv`。
+- **备份分层与异机镜像**：`backup_db` 保留最近 `keep` 份 + 最近 14 天每日最新 + 最近 8 周每周最新
+  （排序与分层优先解析文件名时间戳，避免还原/触碰改 mtime 后排错），`label` 生成 `-pinned-*` 永久快照
+  （pinned 不自动清理，需人工关注磁盘占用）。设置环境变量 `KB_BACKUP_MIRROR_DIR=<OFFSITE_BACKUP_DIR>`
+  后每次备份会先写 `.tmp`、校验大小与 sha256 再 `os.replace` 到异盘/云盘目录（镜像目录同口径清理非 pinned 旧文件）。
+  复制失败默认抛 `RuntimeError` 阻断后续写库（SOP 已知取舍）；需要只告警继续时设 `KB_BACKUP_MIRROR_MODE=warn`。
 - **状态数字自动生成**：`python -m mianjing_kb.status --write-doc docs/CURRENT_STATUS.md`；
   进度/数量以该页为准，不再手写。

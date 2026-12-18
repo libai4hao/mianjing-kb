@@ -242,33 +242,29 @@ def test_backup_db_includes_uncheckpointed_wal(tmp_path):
     conn.close()
 
 
-def test_backup_db_retention_sorts_by_write_time(tmp_path):
-    """保留策略按写入时间而非文件名：字母标签名不能把较新的时间戳备份挤掉。
-
-    2026-12-16 复核：kb-20261216-<label>.db 与 kb-YYYYmmdd-HHMMSS-ffffff.db 混放时，
-    字典序把字母名排在数字名之后，keep=5 会误删 18:44 的最新备份。
-    """
+def test_backup_db_retention_prefers_filename_timestamp(tmp_path):
+    """保留策略按文件名时间戳：还原/touch 改掉 mtime 后排序也不能漂（2026-12-19 复核 P3）。"""
     import os
     src = tmp_path / "kb.sqlite"
     conn = db.connect(src)
     conn.close()
     bdir = tmp_path / "backups"
     bdir.mkdir()
-    # 预置三份：按名排序 aaa 最前，但它是 mtime 最新的
-    older = bdir / "kb-20261216-000001-000000.db"
-    older.write_bytes(b"old")
-    mid = bdir / "kb-20261216-zzz.db"
+    old = bdir / "kb-20261216-000001-000000.db"
+    old.write_bytes(b"old")
+    mid = bdir / "kb-20261216-120000-000000.db"
     mid.write_bytes(b"mid")
-    newest = bdir / "kb-20261216-aaa.db"
-    newest.write_bytes(b"new")
+    latest = bdir / "kb-20261216-235959-000000.db"
+    latest.write_bytes(b"new")
     base = 1_700_000_000
-    os.utime(older, (base, base))
-    os.utime(mid, (base + 60, base + 60))
-    os.utime(newest, (base + 120, base + 120))
+    # mtime 故意反转：最早的 old 反被 touch 成最新，验证不会把 latest 挤掉
+    os.utime(old, (base + 200, base + 200))
+    os.utime(mid, (base + 100, base + 100))
+    os.utime(latest, (base, base))
     fresh = db.backup_db(src, bdir, keep=2)
     names = {p.name for p in bdir.iterdir() if p.is_file()}
-    assert names == {fresh.name, newest.name}
-    assert not older.exists() and not mid.exists()
+    assert names == {fresh.name, latest.name}
+    assert not old.exists() and not mid.exists()
 
 
 def test_backup_db_layered_retention_and_pinned_labels(tmp_path):
@@ -283,21 +279,23 @@ def test_backup_db_layered_retention_and_pinned_labels(tmp_path):
     bdir.mkdir()
     now = datetime.now()
 
-    def put(name, days_ago):
-        p = bdir / name
+    def put(days_ago, hms, suffix=""):
+        d = (now - timedelta(days=days_ago)).strftime("%Y%m%d")
+        p = bdir / f"kb-{d}-{hms}-000000{suffix}.db"
         p.write_bytes(b"x")
-        ts = (now - timedelta(days=days_ago)).timestamp()
+        # 误导性 mtime：证明分层只看文件名时间戳
+        ts = (now - timedelta(days=1 if days_ago else 99)).timestamp()
         os.utime(p, (ts, ts))
         return p
 
-    # 同一自然日两份：只保护较新的那份（同一天早先的由最近 keep 之外的层清理）
-    daily_old = put("kb-20261219-010101-000000.db", 3)
-    daily_new = put("kb-20261219-020202-000000.db", 3)
+    # 昨天两份：每日层只保护较新的那份，较早那份由每日层清理
+    daily_old = put(1, "010101")
+    daily_new = put(1, "020202")
     # 20 天前：不在每日窗口，但落在近 8 周窗口内，应被每周层保留
-    weekly_keep = put("kb-20261219-030303-000000.db", 20)
+    weekly_keep = put(20, "030303")
     # 70 天前且无标签：超出每日/每周窗口，应被清理
-    too_old = put("kb-20261219-040404-000000.db", 70)
-    pinned = put("kb-20200101-000000-pinned-manual.db", 400)
+    too_old = put(70, "040404")
+    pinned = put(400, "000000", "-pinned-manual")
 
     fresh = db.backup_db(src, bdir, keep=1)
     names = {p.name for p in bdir.iterdir() if p.is_file()}
@@ -318,7 +316,62 @@ def test_backup_db_mirrors_to_offsite_dir(tmp_path, monkeypatch):
     mirror = tmp_path / "cloud"
     monkeypatch.setenv("KB_BACKUP_MIRROR_DIR", str(mirror))
     backup = db.backup_db(src, tmp_path / "backups", keep=1)
-    assert backup.is_file() and (mirror / backup.name).is_file()
+    target = mirror / backup.name
+    assert backup.is_file() and target.is_file()
+    assert target.read_bytes() == backup.read_bytes()
+    assert not list(mirror.glob("*.tmp*"))          # 原子写：不留半成品
+
+
+def test_backup_db_mirror_failure_blocks_by_default(tmp_path, monkeypatch):
+    src = tmp_path / "kb.sqlite"
+    conn = db.connect(src)
+    conn.close()
+    mirror = tmp_path / "cloud"
+    monkeypatch.setenv("KB_BACKUP_MIRROR_DIR", str(mirror))
+
+    def boom(_src, dst):
+        from pathlib import Path as _P
+        _P(dst).write_bytes(b"partial")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(db.shutil, "copy2", boom)
+    with pytest.raises(RuntimeError, match="异机备份复制失败"):
+        db.backup_db(src, tmp_path / "backups", keep=1)
+    assert not list(mirror.glob("*.db"))            # 残缺镜像不会被当成有效备份
+    assert not list(mirror.glob("*.tmp*"))
+
+
+def test_backup_db_mirror_warn_mode_continues(tmp_path, monkeypatch, capsys):
+    src = tmp_path / "kb.sqlite"
+    conn = db.connect(src)
+    conn.close()
+    mirror = tmp_path / "cloud"
+    monkeypatch.setenv("KB_BACKUP_MIRROR_DIR", str(mirror))
+    monkeypatch.setenv("KB_BACKUP_MIRROR_MODE", "warn")
+    monkeypatch.setattr(db.shutil, "copy2",
+                        lambda _s, _d: (_ for _ in ()).throw(OSError("offline")))
+    backup = db.backup_db(src, tmp_path / "backups", keep=1)
+    assert backup.is_file()
+    assert "异机备份复制失败" in capsys.readouterr().err
+
+
+def test_backup_db_mirror_dir_also_retains_layered(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    src = tmp_path / "kb.sqlite"
+    conn = db.connect(src)
+    conn.close()
+    mirror = tmp_path / "cloud"
+    mirror.mkdir()
+    old_day = (datetime.now() - timedelta(days=70)).strftime("%Y%m%d")
+    old_file = mirror / f"kb-{old_day}-010101-000000.db"
+    old_file.write_bytes(b"old")
+    pinned = mirror / "kb-20200101-000000-000000-pinned-manual.db"
+    pinned.write_bytes(b"pin")
+    monkeypatch.setenv("KB_BACKUP_MIRROR_DIR", str(mirror))
+    backup = db.backup_db(src, tmp_path / "backups", keep=1)
+    assert (mirror / backup.name).is_file()
+    assert pinned.is_file()                         # pinned 永远保留
+    assert not old_file.exists()                    # 超窗口旧镜像被清理
 
 
 def test_fresh_and_upgraded_schema_identical(tmp_path):

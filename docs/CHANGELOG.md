@@ -6,6 +6,16 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-19（外部评审报告与补丁复核处理）
+
+- **补丁接入**：外部评审补丁的 `golden_regress.py`（G9 相对上次发布回归门）与 `scripts/audit_stem_repair.py`（题干前缀修复只读抽检）整理入仓；回归条数阈值改为严格「>12% 且 ≥3 条」（最小触发条数 = floor(12%·n)+1），补合成数据单测。
+- **G9 回归门接线（P1-4）**：`refresh.g9_golden_queries` 在绝对兜底线 0.40 之外加载 `build/golden_baseline.json` 做逐条 paired 对比：可比查询均值降幅 >5pp 或逐条变差 >12% 且 ≥3 条 → FAIL，通道降级直接 FAIL，金标集大改/通道升级/无基线跳过并说明；发布成功（published）后在 `_stamp_verify_report` 之前更新基线；新增 `--accept-golden-regression "<原因>"` 显式放行并写入门禁 `detail.regression_accepted`。注明 0.6023（12-15）与 0.5341（12-19）口径不同（12-18/19 重锚与可见性收紧），回归一律以基线文件为准。
+- **前缀修复安全加固（P1-1/P1-2）**：`repair_answer_stem` 与 `refresh._is_stem_repair` 共用 `quality_rules.answer_stem_repair`（冒号分隔仅在题干像问句或长度 ≥8 时剥离，避免 `HashMap：…` 误删答案首词）；`q_key` 命中 `answer_overlay` 时同步修覆盖表 `a_text`/`a_text_sha256`，不同源则跳过并点名冲突；`--apply` 按文档写 `document_events(kind=answer_stem_repair)` 留痕。生产只读核对：pinned 备份 vs 当前库 265 题（239 条前缀全为换行分隔，无冒号短题干误伤），覆盖表 polluted=0、sha 自洽。
+- **G9 文档口径统一（P1-3）**：修正 `docs/73` §5（补「重抽后金标期望 stale/hidden 需先重锚 expect_q_keys 再发布」）、`docs/71`、`docs/19`、`docs/33`、`docs/34`、`docs/15`/`32` 与 `refresh.py` 注释；`consistency_check --docs-only` 新增 REQUIRED_GATES/ENFORCED_GATES 同源、G9 硬门 + 门禁表比对、现行规格文档旧话术扫描（历史实施记录豁免）。
+- **其他 P3 加固**：`shrink_guard` 对非修复导致的「答案变空」单独设上限（样本 ≥50 时 >0 条即 FAIL）；`backup_db` 异机镜像改为 `.tmp` + 大小/sha256 校验 + `os.replace`，支持 `KB_BACKUP_MIRROR_MODE=warn`，镜像目录同口径分层清理，保留策略排序与分层优先解析文件名时间戳；`spot_audit` 只抽 `record_status='active'`、按 `(answer_source, answer_state)` 分层轮转、输出标注冒烟检查（±13pp）、原文定位优先 span 并用答案开头消歧。
+- **SOP**：`docs/04` §11 同步抽检口径、修复联动与镜像语义（失败默认阻断，warn 模式可继续）。
+- **CI 一致性**：`bge-integration.yml` 的 `actions/checkout`/`actions/setup-python` 升到 v7（node24），与 `ci.yml` 对齐，避免 Node.js 20 弃用警告。
+
 ## 2026-12-19（生产存量题干污染修复、抽检工具、备份镜像与文档自动状态）
 
 - **生产存量 `a_text` 修复**：新增 `repair_answer_stem`（默认只读，`--apply` 先 pinned 热备）：生产库 44 篇文档共 265 题（26 幽灵答案清空并重算 `answer_state`、239 条题干重复前缀剥离）修复，复跑候选为 0；备份同步到异盘镜像目录 `<OFFSITE_BACKUP_DIR>`。

@@ -138,3 +138,18 @@ def test_shrink_guard_small_sample_does_not_fail(tmp_path):
     res = rf.shrink_guard(old, new, kb)
     assert res["ok"] is True      # 低于 SHRINK_MIN_SAMPLE，只报不判
     assert res["reconcile"]["removed_from_online"]["total"] == 1
+
+
+def test_shrink_guard_fails_on_non_repair_answer_lost(tmp_path):
+    """评审 P3：答案直接变空（非题干修复）单独设更严上限，样本足够时 1 条即 FAIL。"""
+    old, new = tmp_path / "old.db", tmp_path / "new.db"
+    rows = _rows(100)
+    _rel_db(old, rows)
+    new_rows = list(rows)
+    new_rows[0] = (new_rows[0][0], "")       # 非题干修复，答案变空
+    _rel_db(new, new_rows)
+    kb = tmp_path / "kb.sqlite"
+    _kb_db(kb, [(k, "ok", k.split(":")[0], "classified") for k, _ in rows])
+    res = rf.shrink_guard(old, new, kb)
+    assert res["ok"] is False
+    assert any("答案变空" in f for f in res["fails"])
