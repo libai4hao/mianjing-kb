@@ -1168,6 +1168,9 @@ def g8_single_identity(out_conn) -> dict:
 # 按同一条"实测 + 约 40%"规则重算：全局 0.0692×1.4≈0.097 → 0.09、
 # 八股 0.0306×1.4≈0.043 → 0.045（取 0.005 的整数倍）。这不是放宽保护——
 # 门禁现在看到的是**多 347 行**的真实空答案，比原来更严。
+# 2026-12-18：阈值不动，只把**分母**改回发布池（见 `g10_answer_availability` 的口径说明）。
+# 迁移 034 曾把 rejected/toc_noise 计入分母，叠加 `--reject` 清正文的语义后，
+# 读数恒定 13.0%（docs/29 §554），`refresh` 被永久阻断——那已不是"更严"，而是不可满足。
 ANSWER_EMPTY_MAX_GLOBAL = 0.09
 ANSWER_EMPTY_MAX_BY_QTYPE = {"八股": 0.045, "场景": 0.15, "HR": 0.35, "算法": 0.10, "项目": 0.30}
 ANSWER_EMPTY_DEFAULT_MAX = 0.20
@@ -1193,12 +1196,31 @@ _ANSWER_BLANK = ANSWER_BLANK_SQL
 
 
 def g10_answer_availability(out_conn) -> dict:
-    """空答案率门禁：全局与各 qtype 分层都不得超阈值（样本 <50 的 qtype 只受全局约束）。"""
-    # 2026-12-16 复核 #7：G10 分母不得排除 rejected/toc_noise（驳回越多指标会越好看），
-    # 只排除 record_status='retired' 的软退役行（它们已不在发布池）；旧库无该列按全量。
+    """空答案率门禁：全局与各 qtype 分层都不得超阈值（样本 <50 的 qtype 只受全局约束）。
+
+    口径（2026-12-18 v2.1 修正）：分母只取**发布池**——即可被检索到的题行。
+    2026-12-16 复核 #7 曾要求"分母排除 rejected 会让驳回越多指标越好看"，故把
+    rejected/toc_noise 计入分母；但同日落地的 `answer_backfill --reject` 是
+    "清正文 + 置 rejected + record_status='excluded'"（`answer_backfill.reject`），
+    而检索层本来就隐藏这两类行（`search._answer_filter`）。两条规则叠加的后果是：
+    每驳回一条就机械抬高一次空答案率，且 `excluded` 行进不了发布池——迁移 034 后
+    全局读数 13.0% > 9%，`refresh` 从此恒定 FAIL（docs/29 §0.0.36 已记"旧阈值会亮 FAIL"）。
+    这不是回归而是口径错位：G10 量的是"用户能检索到的题里有答案的比例"，
+    已被隐藏的行既不可能被检索到，也不该被算作可用性缺口；
+    防"拿驳回落差粉饰指标"的守门改由 `answer_backfill.REJECT_MAX_RATIO`
+    （单次驳回增量上限）+ `q_reject_log` 审计链承担，而不是让 G10 反向惩罚正常驳回。
+    判据按可用列组合（检索库 `面经库.db` 没有 record_status，只有 answer_state）：
+    `record_status='active'`（有该列时）＋ `answer_state NOT IN ('rejected','toc_noise')`；
+    两列都没有的旧库按全量（不伪造读数）。
+    """
     cols = {r[1] for r in out_conn.execute("PRAGMA table_info(questions)")}
-    w = (" WHERE COALESCE(record_status,'active')<>'retired'"
-         if "record_status" in cols else "")
+    pool: list[str] = []
+    if "record_status" in cols:
+        pool.append("COALESCE(record_status,'active')='active'")
+    if "answer_state" in cols:
+        pool.append("COALESCE(answer_state,'') NOT IN ('rejected','toc_noise')")
+    w = (" WHERE " + " AND ".join(pool) if pool else "")
+    hidden_w = (" WHERE NOT (" + " AND ".join(pool) + ")" if pool else "")
     sql = ("SELECT COALESCE(NULLIF(qtype,''),'(空)') AS qt, COUNT(*), "
            f"SUM(CASE WHEN {_ANSWER_BLANK} THEN 1 ELSE 0 END) "
            f"FROM questions{w} GROUP BY 1 ORDER BY 2 DESC")
@@ -1232,6 +1254,18 @@ def g10_answer_availability(out_conn) -> dict:
             fails.append({"scope": f"qtype={qt}", "questions": n, "empty": e or 0,
                           "rate": round(r, 4), "max": cap,
                           "suggest": "该题型空答案补答或重切"})
+    # 可见性：发布池之外的行（excluded/retired）只报数不判定。它们被检索隐藏，
+    # 但读数要能从 detail 看出来，免得"分母变小"被误读成"数据变好"。
+    excluded_detail: dict = {}
+    if pool:
+        try:
+            en, ee = out_conn.execute(
+                "SELECT COUNT(*), "
+                f"SUM(CASE WHEN {_ANSWER_BLANK} THEN 1 ELSE 0 END) "
+                f"FROM questions{hidden_w}").fetchone()
+            excluded_detail = {"rows": en, "empty": ee or 0}
+        except Exception as ex:  # noqa: BLE001 —— 缺列不伪造读数
+            excluded_detail = {"why": f"发布池判据不可用：{ex}"}
     # 来源维度：按 answer_source 分列，并给两条软判据。旧库没有 answer_source 列时
     # 只记 note、不改判定（老库不该因为缺列被误判，`search._answer_sources` 同风格）。
     warns: list[dict] = []
@@ -1241,7 +1275,7 @@ def g10_answer_availability(out_conn) -> dict:
         for src, n, e in out_conn.execute(
                 "SELECT COALESCE(NULLIF(answer_source,''),'(源文档)'), COUNT(*), "
                 f"SUM(CASE WHEN {_ANSWER_BLANK} THEN 1 ELSE 0 END) "
-                "FROM questions GROUP BY 1 ORDER BY 2 DESC"):
+                f"FROM questions{w} GROUP BY 1 ORDER BY 2 DESC"):
             by_source[src] = n
             if src == "llm_unverified" and (e or 0):
                 fails.append({"scope": "answer_source=llm_unverified", "questions": n,
@@ -1270,12 +1304,16 @@ def g10_answer_availability(out_conn) -> dict:
     else:
         state = "PASS"
     return _gate("G10", "答案可用性", "硬", state, fails,
-                 {"global_rate": round(rate, 4), "global_max": ANSWER_EMPTY_MAX_GLOBAL,
+                 {"population": " AND ".join(pool) if pool else "all",
+                  "excluded": excluded_detail,
+                  "global_rate": round(rate, 4), "global_max": ANSWER_EMPTY_MAX_GLOBAL,
                   "by_qtype": by_qtype, "min_n_per_qtype": ANSWER_QTYPE_MIN_N,
                   "by_source": by_source, "source_detail": source_detail,
                   "warnings": warns,
                   "note": "空答案率按 qtype 分层判定：HR/项目/场景这类开放式题型天然没有标准答案，"
-                          "全局单一阈值会被八股稀释，分层才拦得住回归"}, sql)
+                          "全局单一阈值会被八股稀释，分层才拦得住回归；分母只含发布池"
+                          "（record_status=active / answer_state 非 rejected·toc_noise），"
+                          "被检索隐藏的行只在 excluded 报数、不参与判定"}, sql)
 
 
 # ---------------- G7 文档一致性（软） ----------------

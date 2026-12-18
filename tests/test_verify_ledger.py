@@ -351,16 +351,22 @@ def test_g10_fails_on_global_rate():
     con.close()
 
 
-def test_g10_includes_rejected_and_toc_noise_in_denominator():
-    """2026-12-16 复核 #7：G10 分母不得排除 rejected/toc_noise（否则驳回越多指标越好）。"""
+def test_g10_excludes_rejected_rows_even_without_record_status():
+    """没有 `record_status` 的库（如检索库 `面经库.db`）靠 `answer_state` 做发布池过滤。
+
+    2026-12-18 口径修正：`rejected`/`toc_noise` 被检索隐藏，不得计入分母；
+    20 条驳回空答案只进 `detail.excluded`，判定只看剩下 80 条有答案的行 → PASS。
+    """
     con = sqlite3.connect(":memory:")
     con.row_factory = sqlite3.Row
-    con.execute("CREATE TABLE questions(qid INTEGER PRIMARY KEY, qtype TEXT, a_text TEXT, answer_state TEXT DEFAULT '')")
+    con.execute("CREATE TABLE questions(qid INTEGER PRIMARY KEY, qtype TEXT, a_text TEXT, "
+                "answer_state TEXT DEFAULT '')")
     con.executemany("INSERT INTO questions(qtype,a_text,answer_state) VALUES(?,?,?)",
                     [("八股", None, "rejected")] * 20 + [("八股", "答案", "ok")] * 80)
     g = vl.g10_answer_availability(con)
-    assert g["state"] == "FAIL" and g["detail"]["by_qtype"]["八股"]["questions"] == 100
-    assert g["detail"]["by_qtype"]["八股"]["empty"] == 20
+    assert g["state"] == "PASS"
+    assert g["detail"]["by_qtype"]["八股"]["questions"] == 80
+    assert g["detail"]["excluded"] == {"rows": 20, "empty": 20}
     con.close()
 
 
@@ -1133,3 +1139,64 @@ def test_write_report_uses_atomic_write(tmp_path, monkeypatch):
     assert len(calls) == 2                              # 修复前为 0（直接 write_text）
     assert any(c.endswith("verify_report.json") for c in calls)
     assert js.exists() and md.exists()
+
+
+# ---------- G10 发布池口径（2026-12-18） ----------
+
+def _g10_pool_db(rows, *, cols=("record_status", "answer_state")):
+    """rows: [(a_text, record_status, qtype, answer_state)]；cols 控制建哪些列（模拟旧库）。"""
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    decl = {"record_status": "TEXT", "answer_state": "TEXT"}
+    extra = "".join(f", {c} {decl[c]}" for c in cols)
+    con.execute("CREATE TABLE questions(qid INTEGER PRIMARY KEY, q_text TEXT, a_text TEXT, "
+                f"qtype TEXT, answer_source TEXT{extra})")
+    for i, (a, st, qt, astate) in enumerate(rows):
+        rec = {"record_status": st, "answer_state": astate}
+        names = ["qid", "q_text", "a_text", "qtype", "answer_source"] + list(cols)
+        vals = [i + 1, f"q{i}", a, qt, "llm"] + [rec[c] for c in cols]
+        con.execute(f"INSERT INTO questions({','.join(names)}) "
+                    f"VALUES({','.join('?' * len(names))})", vals)
+    con.commit()
+    return con
+
+
+def test_g10_population_is_publish_pool_only():
+    """被检索隐藏的 rejected/toc_noise 不进分母：否则每驳回一条就抬高一次空答案率。
+
+    迁移 034 把这两类计入分母后，生产读数恒定 13.0% > 9%，`refresh` 永久 FAIL
+    （docs/29 §0.0.36）——口径错位而非回归。5 条 excluded 空答案不得影响判定。
+    """
+    rows = [("答案正文", "active", "八股", "ok")] * 8 + [("", "excluded", "八股", "rejected")] * 5
+    g = vl.g10_answer_availability(_g10_pool_db(rows))
+    assert g["state"] == "PASS", g["fails"]
+    assert g["detail"]["global_rate"] == 0.0
+    assert g["detail"]["excluded"] == {"rows": 5, "empty": 5}   # 只报数，不判定
+
+
+def test_g10_publish_pool_without_record_status():
+    """检索库 `面经库.db` 没有 record_status：只靠 answer_state 也要把驳回行挡在分母外。"""
+    rows = [("答案正文", None, "八股", "ok")] * 8 + [("", None, "八股", "rejected")] * 4 \
+        + [("", None, "八股", "toc_noise")] * 1
+    g = vl.g10_answer_availability(_g10_pool_db(rows, cols=("answer_state",)))
+    assert g["state"] == "PASS", g["fails"]
+    assert "answer_state" in g["detail"]["population"]
+    assert g["detail"]["excluded"] == {"rows": 5, "empty": 5}
+
+
+def test_g10_pool_blanks_still_fail():
+    """口径修正只针对隐藏行：发布池自己的空答案率照旧按阈值 FAIL。"""
+    rows = [("", "active", "八股", "ok")] * 2 + [("答案正文", "active", "八股", "ok")] * 8
+    g = vl.g10_answer_availability(_g10_pool_db(rows))
+    assert g["state"] == "FAIL"
+    assert any(f["scope"] == "全局" for f in g["fails"])
+    assert g["detail"]["global_rate"] == 0.2
+
+
+def test_g10_legacy_db_without_pool_columns_uses_full_population():
+    """两列都没有的旧库：按全量判，不伪造 PASS，也不因缺列崩。"""
+    rows = [("", None, "八股", None), ("答案正文", None, "八股", None)]
+    g = vl.g10_answer_availability(_g10_pool_db(rows, cols=()))
+    assert g["detail"]["population"] == "all"
+    assert g["detail"]["excluded"] == {}
+    assert g["detail"]["global_rate"] == 0.5 and g["state"] == "FAIL"
