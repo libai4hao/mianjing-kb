@@ -14,9 +14,17 @@ def test_guess_doc_shape_rules():
     assert chunk_seed.guess_doc_shape(base, "", "面经")[0] == "面经清单"
     assert chunk_seed.guess_doc_shape({**base, "n_heading_questions": 20})[0] == "标题问答"
     assert chunk_seed.guess_doc_shape({**base, "n_numbered_questions": 20})[0] == "编号题库"
+    assert chunk_seed.guess_doc_shape(base)[0] == "编号题库"  # 问号密度 0.04 且 ≥5 个
     assert chunk_seed.guess_doc_shape(
         {"n_nonempty": 1000, "n_pred": 5, "n_question_marks": 10,
          "n_heading_questions": 0, "n_numbered_questions": 0})[0] == "教程叙述"
+
+
+def test_guess_doc_shape_ignores_prediction_count():
+    base = {"n_nonempty": 500, "n_heading_questions": 0, "n_numbered_questions": 10,
+            "n_question_marks": 30, "n_narrative_hits": 0}
+    assert (chunk_seed.guess_doc_shape({**base, "n_pred": 0})
+            == chunk_seed.guess_doc_shape({**base, "n_pred": 999}))
 
 
 def test_profile_seed_docs_hashes_and_unresolved(tmp_path):

@@ -2,6 +2,7 @@
 """refresh 测试：全链路 PASS→原子切换 / 门禁 FAIL→影子删除线上不动 / 向量回填失败→中止。"""
 import hashlib
 import json
+import multiprocessing
 import os
 import sqlite3
 import time as _time
@@ -10,10 +11,16 @@ from pathlib import Path
 
 import pytest
 from mianjing_kb import refresh as rf  # noqa: E402
-from mianjing_kb.kb import config, db as kbdb  # noqa: E402
+from mianjing_kb.kb import config, db as kbdb, wlock  # noqa: E402
 
 REAL_META = config.META_DIR
 H1 = "a" * 16
+
+
+def _hold_kb_lock_for_kill(build_dir, ready, release):
+    with wlock.write_lock("kb", tool="refresh", build_dir=build_dir):
+        ready.set()
+        release.wait(30)
 
 
 @pytest.fixture()
@@ -302,10 +309,44 @@ def test_missing_gate_fails(mini_env, monkeypatch):
     assert rf.main([]) == 1
 
 
-def test_refresh_lock_refuses_concurrent_run(mini_env, capsys):
-    (mini_env["build"] / rf.LOCK_NAME).write_text("99999", encoding="utf-8")
-    assert rf.main([]) == 2
-    assert "refresh.lock" in capsys.readouterr().out
+def test_concurrent_refresh_blocked_by_kb_advisory_lock(mini_env, monkeypatch, capsys, held_lock):
+    """并发 refresh 由同一把 kb advisory lock 拦住，不再依赖 O_EXCL refresh.lock。"""
+    monkeypatch.setattr(rf, "KB_LOCK_WAIT_SEC", 0)
+    with held_lock(mini_env["build"], tool="refresh"):
+        assert rf.main([]) == 2
+    out = capsys.readouterr().out
+    assert "ABORT" in out and "refresh" in out
+    assert not (mini_env["build"] / rf.SHADOW_NAME).exists()
+
+
+def test_legacy_refresh_lock_file_does_not_block(mini_env):
+    """旧版异常退出残留的 refresh.lock 只是普通文件，不再阻塞新一轮 refresh。"""
+    (mini_env["build"] / "refresh.lock").write_text("99999", encoding="utf-8")
+    assert rf.main([]) == 0
+
+
+def test_killed_process_lock_releases_and_refresh_retries(mini_env, monkeypatch):
+    """refresh 持锁进程被强杀后，OS 释放 advisory lock，下一次 refresh 可自动重试成功。"""
+    monkeypatch.setattr(rf, "KB_LOCK_WAIT_SEC", 0.1)
+    ctx = multiprocessing.get_context("spawn")
+    ready, release = ctx.Event(), ctx.Event()
+    proc = ctx.Process(target=_hold_kb_lock_for_kill,
+                       args=(str(mini_env["build"]), ready, release))
+    proc.start()
+    try:
+        assert ready.wait(8), "child did not acquire kb lock in time"
+        assert rf.main([]) == 2          # 持锁期间 refresh 被拒
+        proc.kill()                      # 模拟任务管理器强制结束
+        proc.join(8)
+    finally:
+        if proc.is_alive():
+            release.set()                # 已 terminate 的进程无需再 set（Windows 会卡在 Event）
+            proc.join(3)
+        if proc.is_alive():
+            proc.terminate()
+            proc.join(3)
+    assert rf.main([]) == 0              # 无残留锁，自动重试成功
+    assert not (mini_env["build"] / "refresh.lock").exists()
 
 
 def test_swap_failure_keeps_shadow_for_retry(mini_env, monkeypatch, capsys):
@@ -322,7 +363,6 @@ def test_swap_failure_keeps_shadow_for_retry(mini_env, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "--swap-only" in out and "未动" in out
     assert (mini_env["build"] / rf.SHADOW_NAME).exists()      # 影子留着，重试不用重建
-    assert not (mini_env["build"] / rf.LOCK_NAME).exists()    # 锁已释放
 
 
 @pytest.mark.parametrize("failing_check", ["_counts", "_quick_check"])
@@ -489,7 +529,6 @@ def test_refuses_when_kb_lock_held_by_other_writer(mini_env, monkeypatch, capsys
         assert rf.main([]) == 2
     out = capsys.readouterr().out
     assert "ABORT" in out and "intake" in out
-    assert not (mini_env["build"] / rf.LOCK_NAME).exists()   # 自己的锁也要放掉
     assert not (mini_env["build"] / rf.SHADOW_NAME).exists()  # 没动影子库
 
 
@@ -553,6 +592,38 @@ def test_manifest_records_gate_states_and_inputs(mini_env):
     assert set(m["gate_states"]) == set(rf.REQUIRED_GATES)
     assert all(v == "PASS" for v in m["gate_states"].values())
     assert set(m["gate_inputs"]) == {"skip_log", "retire_log", "kb_db"}
+    for name, item in m["gate_inputs"].items():
+        assert item.get("algorithm") == "sha256", name
+        if not item.get("missing"):
+            assert len(item["sha256"]) == 64, name
+
+
+def test_swap_only_rejects_same_size_mtime_content_change(mini_env):
+    """门禁输入内容变了但 size/mtime 保持不变，旧 PASS 也必须拒绝复用。"""
+    import shutil
+    shadow = mini_env["build"] / rf.SHADOW_NAME
+    shutil.copy2(mini_env["online"], shadow)
+    skip = Path(config.META_DIR) / "skip_log.json"
+    before = skip.read_bytes() if skip.exists() else None
+    payload1 = json.dumps({"items": [
+        {"rel": "02-Java进阶/甲.pdf", "reason": "duplicate_of", "target": "x"}]},
+        ensure_ascii=False).encode("utf-8")
+    payload2 = payload1.replace(b'"x"', b'"y"')  # 同长度，但内部内容不同
+    assert len(payload1) == len(payload2) and payload1 != payload2
+    try:
+        skip.parent.mkdir(parents=True, exist_ok=True)
+        skip.write_bytes(payload1)
+        st = skip.stat()
+        rf._write_publish_manifest(mini_env["build"], shadow, _all_pass(None))
+        skip.write_bytes(payload2)
+        os.utime(skip, ns=(st.st_atime_ns, st.st_mtime_ns))
+        assert rf.main(["--swap-only"]) == 2
+        assert shadow.exists()
+    finally:
+        if before is None:
+            skip.unlink(missing_ok=True)
+        else:
+            skip.write_bytes(before)
 
 
 def test_wal_only_change_marks_report_stale(tmp_path, monkeypatch):

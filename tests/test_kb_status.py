@@ -168,13 +168,11 @@ def test_lock_summary_ignores_released_permanent_advisory_lock_file(mini_env):
     assert "kb.lock" not in ks._lock_summary(build)
 
 
-def test_lock_summary_keeps_refresh_exclusive_file_visible(mini_env):
-    """refresh.lock 采用 O_EXCL 文件互斥，残留文件仍阻止 refresh，状态页须显示。"""
+def test_lock_summary_ignores_removed_refresh_lock_file(mini_env):
+    """refresh 已改用 kb/online advisory lock，旧 refresh.lock 残件不再阻塞或展示。"""
     build = mini_env
     (build / "refresh.lock").write_text("12345", encoding="utf-8")
-    item = ks._lock_summary(build)["refresh.lock"]
-    assert item["state"] == "BLOCKING"
-    assert item["raw"] == "12345"
+    assert "refresh.lock" not in ks._lock_summary(build)
 
 
 def test_answer_state_line_label_matches_content(mini_env):

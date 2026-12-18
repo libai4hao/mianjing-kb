@@ -22,14 +22,51 @@ def test_load_dev_hashes_rejects_missing_and_bad_quotas(tmp_path):
 
 def test_window_for_short_and_long():
     lines = [f"line {i}" for i in range(1, 301)]
-    ws, we, rule = chunk_holdout._window_for(lines, [], 120)
-    assert rule == "prefix" and (ws, we) == (1, 120)
-    ws, we, rule = chunk_holdout._window_for(lines, [50, 90], 120)
-    assert rule == "first_prediction_minus2" and (ws, we) == (48, 167)
-    ws, we, rule = chunk_holdout._window_for(lines[:30], [5], 120)
-    assert rule == "full_doc" and (ws, we) == (1, 30)
+    w1 = chunk_holdout._window_for(lines, "dh1", "sha-a", 120)
+    w2 = chunk_holdout._window_for(lines, "dh1", "sha-a", 120)
+    assert w1 == w2  # 同文档身份/内容哈希永远得到同一窗口
+    ws, we, rule = w1
+    assert rule == "hash_seeded" and 1 <= ws <= we <= 300 and we - ws + 1 == 120
+    assert chunk_holdout._window_for(lines[:30], "dh1", "sha-a", 120) == (
+        1, 30, "full_doc")
     # 空文本不得返回 [1,1] 占位窗口。
-    assert chunk_holdout._window_for([], [3], 120) == (None, None, "empty_text")
+    assert chunk_holdout._window_for([], "dh1", "sha-a", 120) == (
+        None, None, "empty_text")
+
+
+def test_window_and_profile_do_not_depend_on_chunker_predictions(tmp_path, monkeypatch):
+    from mianjing_kb import chunker
+
+    md_dir = tmp_path / "20-题库MD"
+    md_dir.mkdir()
+    lines = ["# 题库", ""]
+    for i in range(1, 21):
+        lines += [f"## {i}. 问题{i}？", f"这是第 {i} 题的答案正文，长度足够。", ""]
+    (md_dir / "a.md").write_text("\n".join(lines), encoding="utf-8")
+    db = tmp_path / "kb.sqlite"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE source_documents "
+                 "(doc_hash TEXT, category TEXT, collection TEXT, status TEXT)")
+    conn.execute("CREATE TABLE document_products (doc_hash TEXT, md_rel TEXT)")
+    conn.execute("INSERT INTO source_documents VALUES ('dh1', '题库', 'c', 'processed')")
+    conn.execute("INSERT INTO document_products VALUES ('dh1', 'a.md')")
+    conn.commit()
+    row = {"doc_hash": "dh1", "category": "题库", "md_rel": "a.md"}
+    try:
+        monkeypatch.setattr(chunker, "chunk_v2", lambda _t: {"items": []})
+        r0, _ = chunk_holdout.profile_candidates(conn, tmp_path, [row], window_lines=5)
+        fake = [{"span": (i * 3, i * 3 + 1)} for i in range(1, 6)]
+        monkeypatch.setattr(chunker, "chunk_v2", lambda _t: {"items": fake})
+        r1, _ = chunk_holdout.profile_candidates(conn, tmp_path, [row], window_lines=5)
+    finally:
+        conn.close()
+    a, b = r0[0], r1[0]
+    assert a["window_start_line"] == b["window_start_line"]
+    assert a["window_end_line"] == b["window_end_line"]
+    assert a["window_rule"] == b["window_rule"] == "hash_seeded"
+    assert a["doc_shape_guess"] == b["doc_shape_guess"]
+    assert a["features"]["n_pred"] != b["features"]["n_pred"]  # 预测仅作诊断
+
 
 
 def test_empty_text_has_null_window_and_no_worksheet_lines(tmp_path):

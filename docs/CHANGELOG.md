@@ -6,6 +6,15 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-18（外部评审复核：发布门禁输入哈希、锁收口、脱敏与 holdout 解耦）
+
+- **`refresh.py` 门禁输入改内容哈希**：`gate_inputs` 由 `size_bytes/mtime_ns` 改为 `sha256`+`algorithm: sha256`（含 SQLite 主库与 WAL），`--swap-only` 复验时同尺寸同 mtime 的改写也会拒绝复用旧 PASS；补回归测试。
+- **`refresh.py` / `status.py` 移除独立 `refresh.lock`**：并发 refresh 统一由 `kb.lock` advisory lock 拦住，进程强杀由 OS 自动释放，旧 `refresh.lock` 残件不再阻塞或展示；更新测试与 SOP。
+- **`llm_client.py` / `kb/mdmap.py`**：POSIX 本地路径脱敏覆盖 `/tmp`、`/var`、`/opt`、`/workspace`、`/root` 等常见目录并更新测试；mdmap 显式剪枝链接目录并计入 `outside_root`，跨平台路径边界一致。
+- **`chunk_holdout.py` / `chunk_seed.py` / `chunk_llm_shadow.py`**：holdout 窗口改为 `sha256(doc_hash:text_sha256:holdout-v1)` 确定性抽取，形态启发式与候选分层不再读取 `n_pred`（仅作诊断），切题器改动不再漂移标注样本；补解耦测试。
+- **冻结评测数据集清单**：新增 `eval/datasets/manifest.json` 与 `tests/test_eval_dataset_manifest.py`，记录当前评测/种子产物的版本、哈希与冻结状态，原地改动会在 CI 失败。
+- **文档同步**：`docs/71` 去掉易漂移的测试模块硬编码计数，`docs/73` 统一 Gate 1「更好或持平」口径，`docs/33`/`docs/40` 更新新窗口与解耦口径。
+
 ## 2026-12-18（评审后收紧 gold 标注契约）
 
 - **`chunk_gold.py` 标注字段必填（评审 F-A）**：`unit_type`/`is_question` 由「缺省视为真题」改为必填，缺失任一字段直接报错并指出文档与行号；两字段语义冲突照旧拒绝。此前缺少这两个字段的旧/手写标注集会把 noise 行静默计为 gold，与 `docs/40` 的必填契约不一致；测试统一改用 `_gold_row` 构造齐全字段，并补「缺字段报错」用例。

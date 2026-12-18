@@ -624,8 +624,8 @@ def score_gold(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) ->
         n_pred, n_gold = len(preds), len(gold_rows)
         precision = matched / n_pred if n_pred else None
         recall = matched / n_gold if n_gold else None
-        f1 = (2 * precision * recall / (precision + recall)
-              if precision is not None and recall is not None and (precision + recall) else None)
+        # 全漏/全错/负样本切出伪题都应记 0，只有金标与预测同时为空才不计入
+        f1 = 2 * matched / (n_pred + n_gold) if (n_pred + n_gold) else None
         pmap = {}
         for p in preds:
             pmap.setdefault(p["line_start"], p["line_end"])

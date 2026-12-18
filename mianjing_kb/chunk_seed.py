@@ -83,10 +83,12 @@ def guess_doc_shape(feat: dict, legacy_source_kind: str = "", category: str = ""
     if category == "面经":
         return "面经清单", "high"
     ne = feat.get("n_nonempty") or 0
-    pred = feat.get("n_pred") or 0
-    if ne < 20 and pred == 0:
+    qmarks = feat.get("n_question_marks") or 0
+    # 只依据原文档结构特征分层；n_pred 仅作诊断字段，不参与形态判定，避免切题器改动
+    # 间接改变金标候选的分层结果。
+    if ne < 20 and qmarks == 0:
         return "教程叙述", "medium"
-    if ne and pred / ne < 0.025 and (feat.get("n_question_marks") or 0) / ne < 0.04:
+    if ne and qmarks / ne < 0.04:
         return "教程叙述", "medium"
     hq = feat.get("n_heading_questions") or 0
     numq = feat.get("n_numbered_questions") or 0
@@ -101,7 +103,7 @@ def guess_doc_shape(feat: dict, legacy_source_kind: str = "", category: str = ""
         return "面经清单", "low"
     if hq >= 10 and hq >= numq * 0.8:
         return "标题问答", "high"
-    if numq >= 5 or pred > 0:
+    if numq >= 5 or qmarks >= 5:
         return "编号题库", "medium"
     if narr >= 10:
         return "面经清单", "medium"

@@ -2549,6 +2549,30 @@ def _toc_ghost_answer(a: str) -> bool:
                for x in lines)
 
 
+def _body_after_stem(seg: str, consumed: int, tail: str = "") -> str:
+    """剥掉拆除题干实际消耗的前 consumed 个非空行，并把同行摘下的答案尾巴放回开头。"""
+    lines = seg.splitlines(keepends=True)
+    seen = 0
+    for i, ln in enumerate(lines):
+        if not ln.strip():
+            continue
+        seen += 1
+        if seen == consumed:
+            body = "".join(lines[i + 1:])
+            if tail:
+                if ln.endswith("\r\n"):
+                    ending = "\r\n"
+                elif ln.endswith("\n"):
+                    ending = "\n"
+                elif ln.endswith("\r"):
+                    ending = "\r"
+                else:
+                    ending = ""
+                body = tail + ending + body
+            return body
+    return seg
+
+
 def _split_answers(a_text: str, a_base: int, a_segs: list | None = None):
     """v2 后置切分：a_text 内"空行前置的独立问句/考点行"另起新题（R2' 守卫）。
 
@@ -2599,13 +2623,16 @@ def _split_answers(a_text: str, a_base: int, a_segs: list | None = None):
     for (idxs, s, e), seg in zip(segs[1:], out[1:]):
         seg_lines = [x.strip() for x in seg.splitlines() if x.strip()]
         first_line = strip_bold(seg_lines[0])   # 题干剥粗体壳
+        consumed = 1
         # D1：答案区内拆出的题同样做换行续接（与主通道同口径）
         if len(seg_lines) > 1 and _is_stem_continuation(first_line, seg_lines[1]):
             first_line = _join_stem(first_line, strip_bold(seg_lines[1]))
+            consumed = 2
         # 一行里“问句 + 紧跟的答案引导”只取问句部分作题干（与主通道同一函数）。
-        first_line = _trim_question_text(first_line)[0]
+        first_line, tail = _trim_question_text(first_line)
         m = RE_KPOINT.match(first_line)
-        new_items.append({"q": (m.group(1) if m else first_line)[:200], "a": seg,
+        new_items.append({"q": (m.group(1) if m else first_line)[:200],
+                          "a": _body_after_stem(seg, consumed, tail),
                           "style": "考点" if m else "问句", "_idxs": idxs})
     for it in new_items:
         idxs = it.pop("_idxs")

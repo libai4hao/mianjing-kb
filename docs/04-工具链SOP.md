@@ -282,7 +282,8 @@ root 落在语料根内时（如默认的 `31-收件箱`）仍写全 `31-收件�
   pid + tool + **target（本次操作目标库）** + started_at。拿不到就打印
   `{"verdict":"ABORT","why":"写锁被占用：kb.lock（pid=… tool=… 目标库=…）"}` 并退 2，**不会**等到
   `database is locked` 栈；持有者进程已死则自动改名 `.stale-<pid>` 接管并打 `[warn]`。
-  `refresh.lock` 保留，只管"同一时间一个 refresh"。
+  `refresh` 不再维护独立 `refresh.lock`（旧版 O_EXCL 锁在强杀后会残留阻塞）；并发 refresh 由
+  同一把 `kb.lock` 拦住，进程崩溃后 OS 自动释放，无需人工删锁。
 - **build_db 禁止直跑**：会 DROP `vec_questions` 并重写线上库，默认拒绝；正常走 `refresh`（自动 reembed）。
   排障确需直跑时加 `--direct`，跑完必须 `embed`，否则 `search` 降级 kw、G4 只报 WARN。
 - **intake 分块提交**：每 500 件（`CHUNK_SIZE`，按"文档 + 新增题"计件）提交一次，批次行

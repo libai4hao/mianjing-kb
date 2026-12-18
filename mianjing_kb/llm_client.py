@@ -320,7 +320,7 @@ _RE_LOCAL_PATH = re.compile(
     r"""(?<![A-Za-z0-9_/\\:])"""
     r"""(?:[A-Za-z]:[\\/][^\s<>"'，,。；;、）)】]+"""
     r"""|\\\\[^\s\\/]+\\[^\s\\/]+\\[^\s<>"'，,。；;、）)】]+"""
-    r"""|/(?:home|Users|mnt/[a-z]/Users)/[^\s<>"'，,。；;、）)】]+)""")
+    r"""|/(?:home|Users|root|tmp|var|opt|workspace|etc|usr|srv|data|mnt|media|private|Volumes|run|dev|proc|sys|boot)/[^\s<>"'，,。；;、）)】]+)""")
 # 技术文档 URL 是题干上下文，保留 host/path；只清洗 userinfo、敏感 query 与 fragment。
 _RE_URL = re.compile(r"https?://[^\s，。；）)】]+", re.I)
 _RE_SENSITIVE_QUERY = re.compile(

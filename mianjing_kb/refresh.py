@@ -2,7 +2,8 @@
 """refresh：检索库影子重建 + G1-G5/G8/G10 门禁 + 原子切换（docs/15 §2.1 / K1，2026-11-17 落地）。
 
 流程：
-  1. 运行锁：build/refresh.lock（O_CREAT|O_EXCL 写 PID）；启动清理发现残留文件即中止
+  1. 运行锁：统一使用 OS advisory lock（kb + online，由 kb/wlock 管理）；进程崩溃自动释放，
+     不再维护独立的 refresh.lock 文件
   2. 影子重建：build_db.build(out_db=BUILD/面经库_shadow.db)
   3. 向量：默认 auto——先校验 vec0 结构、题目/元数据对齐、孤儿向量与
      `vec_meta.question_set_hash`；匹配才 copy_vec，`vec_schema_old / vec_meta_missing /
@@ -43,7 +44,6 @@ SHADOW_NAME = "面经库_shadow.db"
 ONLINE_NAME = "面经库.db"
 ROLLBACK_DIR = "rollback"      # 切换前把线上库留一份，给回滚窗口
 ROLLBACK_KEEP = 3              # 只留最近 3 份，避免把盘塞满
-LOCK_NAME = "refresh.lock"
 KB_LOCK_WAIT_SEC = 10          # 等别的写库工具让路的上限；超时就放弃，不硬抢
 LOG_NAME = "refresh_log.jsonl"
 ERROR_LOG_DIR = "logs"         # T4：完整 traceback 落 build/logs/errors-YYYY-MM-DD.log
@@ -119,24 +119,6 @@ def _counts(p: Path) -> dict:
         return out
     finally:
         con.close()
-
-
-def _acquire_lock(build_dir: Path) -> Path:
-    """排他锁：并发 refresh / refresh 撞 merge 时，第二个进程直接失败。"""
-    p = build_dir / LOCK_NAME
-    fd = os.open(str(p), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    try:
-        os.write(fd, str(os.getpid()).encode("utf-8"))
-    finally:
-        os.close(fd)
-    return p
-
-
-def _release_lock(p: Path) -> None:
-    try:
-        p.unlink(missing_ok=True)
-    except OSError:
-        pass
 
 
 def _cleanup(shadow: Path) -> list[str]:
@@ -326,39 +308,50 @@ def _vec_meta(p: Path) -> dict[str, str]:
         con.close()
 
 
+def _file_content_identity(p: Path) -> dict:
+    """文件内容指纹：SHA-256 + 字节数；不依赖 mtime/size 是否被同步工具保留。"""
+    h = hashlib.sha256()
+    size = 0
+    with p.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+            size += len(chunk)
+    return {"sha256": h.hexdigest(), "size_bytes": size, "algorithm": "sha256"}
+
+
 def _sidecar_state(p: Path) -> dict:
     out = {}
     for suffix in ("-wal",):
         sp = Path(str(p) + suffix)
         try:
-            size = sp.stat().st_size
+            if sp.stat().st_size <= 0:
+                continue
+            out[suffix] = _file_content_identity(sp)
         except OSError:
             continue
-        if size > 0:
-            out[suffix] = {"size_bytes": size}
     return out
 
 
 def _gate_input_identities(build_dir: Path) -> dict:
-    """门禁的非库输入指纹（候选 #54）：skip_log / retire_log / 台账源库。
+    """门禁的非库输入指纹（评审 2026-12-18）：skip_log / retire_log / 台账源库。
 
-    这些输入可变且直接决定 G1/G5 的豁免与留痕判定；发布凭证必须绑定它们，
-    --swap-only 复验时任一变化即拒绝复用旧 PASS。
+    这些输入可变且直接决定 G1/G5 的豁免与留痕判定；发布凭证必须绑定内容哈希，
+    --swap-only 复验时任一内容变化即拒绝复用旧 PASS（只看 size/mtime 会被保留时间戳的
+    替换或同尺寸改写绕过）。SQLite 记主库 + WAL 内容哈希。
     """
     inputs = {}
     for name, p in (("skip_log", Path(config.META_DIR) / "skip_log.json"),
                     ("retire_log", Path(build_dir) / "retire_log.csv"),
                     ("kb_db", Path(config.DB_PATH))):
         try:
-            st = p.stat()
-            item = {"size_bytes": st.st_size, "mtime_ns": st.st_mtime_ns}
+            item = _file_content_identity(p)
             if name == "kb_db":
                 sidecars = _sidecar_state(p)
                 if sidecars:
                     item["sidecars"] = sidecars
             inputs[name] = item
         except OSError:
-            inputs[name] = {"missing": True}
+            inputs[name] = {"missing": True, "algorithm": "sha256"}
     return inputs
 
 
@@ -965,30 +958,16 @@ def main(argv=None) -> int:
     shadow = build_dir / SHADOW_NAME
     online = build_dir / ONLINE_NAME
 
-    try:
-        lock = _acquire_lock(build_dir)
-    except FileExistsError:
-        holder = ""
-        try:
-            holder = (build_dir / LOCK_NAME).read_text(encoding="utf-8").strip()
-        except OSError:
-            pass
-        print(json.dumps({"verdict": "ABORT",
-                          "why": f"已有 refresh 在跑（lock pid={holder or '?'}）；"
-                                 "若是异常退出残留，确认后删除 refresh.lock 重试"},
-                         ensure_ascii=False, indent=1))
-        return 2
-
     # T15：refresh 也是写库工具，与 intake / batch_label / doc_convert 共用同一把写锁，
     # 否则 refresh 重建影子库期间别人往线上库写字，切换后这些写入会凭空消失。
+    # 同一个 kb advisory lock 同时挡住并发 refresh；进程被强杀时由 OS 自动释放，无残留锁。
     kb_lock = wlock.write_lock("kb", tool="refresh", build_dir=build_dir,
                                wait_sec=KB_LOCK_WAIT_SEC, target=config.DB_PATH)
     try:
         kb_lock.__enter__()
     except wlock.LockHeld as ex:
-        _release_lock(lock)
         print(json.dumps({"verdict": "ABORT", "why": str(ex),
-                          "note": "已有写库工具在写 kb/线上库，refresh 不与之并行；稍后重试"},
+                          "note": "已有写库工具/refresh 在写 kb/线上库，refresh 不与之并行；稍后重试"},
                          ensure_ascii=False, indent=1))
         return 2
 
@@ -1000,7 +979,6 @@ def main(argv=None) -> int:
         online_lock.__enter__()
     except wlock.LockHeld as ex:
         kb_lock.__exit__(None, None, None)
-        _release_lock(lock)
         print(json.dumps({"verdict": "ABORT", "why": str(ex),
                           "note": "线上 面经库.db 正被其他工具写；refresh 拒绝在窗口外切换"},
                          ensure_ascii=False, indent=1))
@@ -1304,7 +1282,6 @@ def main(argv=None) -> int:
     finally:
         online_lock.__exit__(None, None, None)
         kb_lock.__exit__(None, None, None)
-        _release_lock(lock)
 
 
 if __name__ == "__main__":

@@ -23,10 +23,12 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import sqlite3
 from pathlib import Path
 
+from mianjing_kb.kb import paths as paths_mod
 from mianjing_kb.kb import status
 
 HASH_SUFFIX = re.compile(r"(?:__|_)([0-9a-f]{8})$")
@@ -101,15 +103,31 @@ def build(conn, md_root: Path) -> Mapping:
     outside_root = 0
     skipped_backups = 0
     if root.exists():
-        for p in sorted(root.rglob("*.md")):
-            # md 是产物目录：软链/junction 指向语料外时，正文与身份都不该进库（越界读取）
-            try:
-                if not p.resolve().is_relative_to(root_r):
+        # 显式遍历并在入口剪枝链接目录：不同平台上 rglob 是否进入目录 symlink 行为不一致，
+        # 不能依赖它做边界；剪掉的链接目录/越界文件统一计入 outside_root 供诊断。
+        found: list[Path] = []
+        for dirpath, dirnames, filenames in os.walk(root):
+            keep_dirs = []
+            for d in sorted(dirnames):
+                dp = Path(dirpath) / d
+                if paths_mod.is_link(dp):
                     outside_root += 1
                     continue
-            except OSError:
-                outside_root += 1
-                continue
+                keep_dirs.append(d)
+            dirnames[:] = keep_dirs
+            for fn in sorted(filenames):
+                p = Path(dirpath) / fn
+                if p.suffix.lower() != ".md":
+                    continue
+                try:
+                    if paths_mod.is_link(p) or not p.resolve().is_relative_to(root_r):
+                        outside_root += 1
+                        continue
+                except OSError:
+                    outside_root += 1
+                    continue
+                found.append(p)
+        for p in found:
             if PRE_BACKUP_RE.search(p.stem):
                 skipped_backups += 1
                 continue

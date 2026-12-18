@@ -5,8 +5,9 @@
 - 只读遍历 `source_documents.status='processed'` 且有 `document_products` 的文档；
 - 排除 `eval/chunk_gold/dev_seed.json` 已冻结的 dev 文档，按 `chunk_seed.guess_doc_shape`
   的形态候选分层抽样（默认：编号题库 6 / 标题问答 5 / 笔试卷 5 / 面经清单 5 / 教程叙述 4，共 25 篇）；
-- 为每篇分配固定标注窗口：短文档整篇；长文档取第一个预测题起点前 2 行起的固定行数窗口
-  （默认 120 行，窗口规则写入清单，分数计算用同一窗口）；空文本窗口端点写 null
+- 为每篇分配固定标注窗口：短文档整篇；长文档按
+  `sha256(doc_hash:text_sha256:holdout-v1)` 确定性抽取固定行数窗口（默认 120 行），
+  **不读取切题器预测结果**，保证窗口不随切题算法改动而漂移；空文本窗口端点写 null
   （零题负样本，工作纸不产出行，汇总计入 `docs_empty`）；
 - 输出两份文件：
   1) `--out`：仓库可跟踪的哈希/特征/窗口清单（不含原文或路径，`split=holdout`，
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import json
 import random
 import sqlite3
@@ -46,6 +48,7 @@ DEFAULT_QUOTAS = {
 }
 DEFAULT_WINDOW_LINES = 120
 DEFAULT_SAMPLE_SEED = 20261217
+WINDOW_RULE_VERSION = "holdout-v1"
 
 
 def load_dev_hashes(path: Path = DEV_SEED_FILE) -> set[str]:
@@ -75,20 +78,24 @@ def candidate_doc_rows(conn: sqlite3.Connection, exclude: set[str]) -> list[dict
     return rows
 
 
-def _window_for(lines: list[str], pred_starts: list[int], window_lines: int
-                ) -> tuple[int | None, int | None, str]:
-    """固定窗口：空文本用 null 端点；短文档整篇；长文档从首个预测题前 2 行起取 window_lines 行。"""
+def _window_for(lines: list[str], doc_hash: str, text_sha256: str,
+                window_lines: int) -> tuple[int | None, int | None, str]:
+    """确定性窗口：只用原文档身份/内容哈希，不依赖任何切题预测结果。
+
+    空文本用 null 端点；短文档整篇；长文档按
+    `sha256(doc_hash:text_sha256:WINDOW_RULE_VERSION)` 在合法起点内固定取一段，
+    同一版本下文档内容不变则窗口永远不变，切题器算法怎么改都不影响标注样本。
+    """
     n = len(lines)
     if n == 0:
         return None, None, "empty_text"
     if n <= window_lines:
         return 1, n, "full_doc"
-    starts = sorted(x for x in pred_starts if 1 <= x <= n)
-    if starts:
-        start = max(1, starts[0] - 2)
-        end = min(n, start + window_lines - 1)
-        return start, end, "first_prediction_minus2"
-    return 1, min(n, window_lines), "prefix"
+    seed_src = f"{doc_hash}:{text_sha256}:{WINDOW_RULE_VERSION}".encode("utf-8")
+    digest = hashlib.sha256(seed_src).hexdigest()
+    rng = random.Random(int(digest[:16], 16))
+    start = rng.randint(1, n - window_lines + 1)
+    return start, start + window_lines - 1, "hash_seeded"
 
 
 def profile_candidates(conn: sqlite3.Connection, corpus_root: Path,
@@ -110,14 +117,12 @@ def profile_candidates(conn: sqlite3.Connection, corpus_root: Path,
         if prod_text is None:
             continue
         lines = prod_text.splitlines()
+        text_sha = chunk_gold._digest_text(prod_text)
+        # n_pred 仅作为诊断特征落清单；候选分层与窗口都不读取预测结果。
         items = chunker.chunk_v2(prod_text).get("items") or []
         feat = chunk_seed.text_features(prod_text, len(items))
         shape, conf = chunk_seed.guess_doc_shape(feat, "", row["category"])
-        pred_starts = []
-        for it in items:
-            s, _e = chunk_gold.item_bounds(prod_text, lines, it.get("span") or (0, 0))
-            pred_starts.append(s)
-        ws, we, rule = _window_for(lines, pred_starts, window_lines)
+        ws, we, rule = _window_for(lines, dh, text_sha, window_lines)
         rec = {
             "doc_hash": dh,
             "category": row["category"],
@@ -127,7 +132,7 @@ def profile_candidates(conn: sqlite3.Connection, corpus_root: Path,
             "doc_shape_guess": shape,
             "doc_shape_confidence": conf,
             "md_sha256": md_hash,
-            "text_sha256": chunk_gold._digest_text(prod_text),
+            "text_sha256": text_sha,
             "features": feat,
             "n_lines": len(lines),
             "window_start_line": ws,
@@ -173,7 +178,10 @@ def make_manifest(records: list[dict], *, quotas: dict[str, int], seed: int,
             "seed": seed,
             "quotas": {k: quotas[k] for k in sorted(quotas)},
             "window_lines": window_lines,
-            "window_rule": "short:full_doc; long:first_prediction_minus2; empty:null",
+            "window_version": WINDOW_RULE_VERSION,
+            "window_rule": "short:full_doc; long:hash_seeded; empty:null",
+            "window_seed": "sha256(doc_hash:text_sha256:holdout-v1)",
+            "prediction_dependency": "diagnostics_only",
             "excluded_dev_seed": str(dev_seed.name),
         },
         "summary": {

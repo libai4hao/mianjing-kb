@@ -140,7 +140,8 @@ def run_shadow(conn: sqlite3.Connection, corpus_root: Path, targets: list[dict],
             continue
         preds = chunk_gold.predict_lines(prod_text)
         pred_starts = [p["line_start"] for p in preds]
-        ws, we, rule = chunk_holdout._window_for(lines, pred_starts, window_lines)
+        text_sha = chunk_gold._digest_text(prod_text)
+        ws, we, rule = chunk_holdout._window_for(lines, dh, text_sha, window_lines)
         rule_starts = sorted({s for s in pred_starts if ws <= s <= we})
         rec = {
             "doc_hash": dh,
