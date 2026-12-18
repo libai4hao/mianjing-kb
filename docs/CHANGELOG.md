@@ -6,6 +6,16 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-19（生产存量题干污染修复、抽检工具、备份镜像与文档自动状态）
+
+- **生产存量 `a_text` 修复**：新增 `repair_answer_stem`（默认只读，`--apply` 先 pinned 热备）：生产库 44 篇文档共 265 题（26 幽灵答案清空并重算 `answer_state`、239 条题干重复前缀剥离）修复，复跑候选为 0；备份同步到异盘镜像目录 `<OFFSITE_BACKUP_DIR>`。
+- **发布护栏适配**：`refresh.shrink_guard` 识别“旧答案重复题干→新答案干净/幽灵清空”为 `answer_repaired`，不误判为缩量回归，并补测试。
+- **切题基线重建**：`eval/chunk_regress/baseline.json` 按修复后的 chunker 重建（9220 题 / 空答案 1317 / prod 8695），`--check` PASS、`structure_loss 0`。
+- **refresh 前独立随机抽检**：新增 `spot_audit` 工具，每次随机抽 N 题并附原文摘录与标签工作表（seed 可复现），流程写入 `docs/04` §11。
+- **异机备份配置**：已配置用户级环境变量 `KB_BACKUP_MIRROR_DIR=<OFFSITE_BACKUP_DIR>`，备份自动双写本地与异盘。
+- **文档归档与数字自动生成**：`status --write-doc docs/CURRENT_STATUS.md` 自动生成当前状态页（禁止手改）；22 份历史/一次性文档移入 `docs/archive/` 并更新 README 索引与操作手册指向。
+- **CI 修复**：`.gitattributes` 为冻结评测数据集（`eval/chunk_gold/*.json`、`eval/rag_eval_dataset_v3.yaml`、`eval/golden_queries.yaml`、`eval/answer_baseline_v1.jsonl`、`eval/datasets/manifest.json`）强制 `eol=lf`，按 LF 规范字节重算 `manifest.json` 的 `sha256`/`size_bytes`，修复 Windows CI detached checkout 下 `answer_baseline_v1` 大小不一致。
+
 ## 2026-12-19（G9 升级硬门 + 备份分层/永久快照/异机镜像）
 
 - **`refresh.py` G9 Golden Query 升级为硬门**：50 条金标已 50/50 `reviewed=true`（线上 hybrid Recall@5 0.5341、kw 0.4886）；`level` 由「软」改「硬」，加入 `REQUIRED_GATES` 与 `ENFORCED_GATES`。未全审、stale/hidden 期望项、Recall@5 <0.40 均 FAIL 阻断 `refresh` 切换；G9 补 `detail`/`sql` 字段并随发布后 `verify_report` 落盘。同步更新 `docs/15`/`19`/`32`/`33`/`71`/`README` 与 `tests/test_golden_gate.py`。

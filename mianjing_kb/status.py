@@ -451,12 +451,63 @@ def render_text(data: dict) -> str:
     return "\n".join(lines)
 
 
+def render_markdown(data: dict) -> str:
+    """自动生成状态页（docs/CURRENT_STATUS.md），数字只来自本次 collect()，禁止手改。"""
+    kb = data["kb"]
+    src = kb.get("source") or {}
+    prod = kb.get("products") or {}
+    pipe = kb.get("pipeline") or {}
+    qs = kb.get("questions") or {}
+    labels = kb.get("labels") or {}
+    ret = data["retrieval"]
+    gates = data["gates"]
+    gen_date = (data.get("generated_at") or "")[:10] or "2026-12-19"
+    lines = [
+        "# 当前状态（自动生成）", "",
+        f"> 状态：现行（自动生成） · 最后更新：{gen_date} · 适用版本：v2-R3",
+        f"> 生成时间：{data['generated_at']}",
+        "> 本页由 `python -m mianjing_kb.status --write-doc docs/CURRENT_STATUS.md` 生成，**禁止手改数字**。",
+        "> 统计口径与历史事件见 `docs/archive/` 与 `docs/32`、`docs/29`；历史快照不再冒充现值。", "",
+        "## 数量", "",
+        f"- 源文档：总数 {_fmt(src.get('total'))}；内容池 {_fmt(src.get('ingested'))}；"
+        f"待分类 {_fmt(src.get('pending_classify'))}；退役 {_fmt(src.get('superseded'))}；"
+        f"拒绝 {_fmt(src.get('rejected'))}",
+        f"- 题目：总数 {_fmt(qs.get('total'))}；有主题 {_fmt(qs.get('with_topic'))}；"
+        f"待打标 {_fmt(qs.get('missing_topic'))}；有难度 {_fmt(qs.get('with_difficulty'))}；"
+        f"有标签 {_fmt(qs.get('with_tags'))}；有稳定键 {_fmt(qs.get('with_q_key'))}",
+        f"- 产物：总数 {_fmt(prod.get('total'))}；未抽题 {_fmt(pipe.get('pending_extract'))}；"
+        f"0 题 {_fmt(prod.get('zero_questions'))}；未入索引 {_fmt(prod.get('not_indexed'))}",
+        f"- 打标：staging {_fmt(labels.get('staging'))}；待复核 {_fmt(labels.get('review_pending'))}；"
+        f"金标 {_fmt(labels.get('golden'))}",
+        f"- 检索库：题 {_fmt(ret.get('questions'))}；向量 {_fmt(ret.get('vec_questions'))}；"
+        f"标签行 {_fmt(ret.get('question_tags'))}", "",
+        "## 门禁与待处理", "",
+        f"- 门禁：state={gates.get('state')}；verdict={gates.get('effective_verdict') or gates.get('verdict')}；"
+        f"at={gates.get('at')}；stale={gates.get('stale')}",
+        f"- 待处理：{'；'.join(data.get('attention') or []) or '无'}",
+        f"- 写锁：{'、'.join(data.get('locks') or []) or '无'}", "",
+        "## 路径", "",
+        f"- 语料根：`{data['paths']['corpus']}`",
+        f"- 构建目录：`{data['paths']['build']}`",
+        f"- 主库：`{data['paths']['kb']}`",
+        f"- 检索库：`{data['paths']['retrieval']}`", "",
+    ]
+    return "\n".join(lines)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="只读汇总：源/产物/题/打标/门禁/锁")
     ap.add_argument("--json", action="store_true", help="输出机器可读 JSON")
+    ap.add_argument("--write-doc", default="", help="把自动状态页写入指定 Markdown 路径")
     args = ap.parse_args(argv)
     data = collect()
-    if args.json:
+    if args.write_doc:
+        out = Path(args.write_doc)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(render_markdown(data), encoding="utf-8")
+        print(json.dumps({"written": str(out), "generated_at": data["generated_at"]},
+                         ensure_ascii=False))
+    elif args.json:
         print(json.dumps(data, ensure_ascii=False, indent=1))
     else:
         print(render_text(data))

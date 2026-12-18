@@ -1,4 +1,5 @@
 """状态常量（T13）：常量与 schema CHECK 枚举不许漂移，分组语义有守护。"""
+import json
 import re
 import sqlite3
 
@@ -57,3 +58,43 @@ def test_groups_semantics():
     assert status.CLASSIFIED in status.SUCCESSOR_OK
     # 预留态必须都真实存在于枚举里（doctor 检查用）
     assert all(v in status.ALL for v in status.RESERVED)
+
+
+def _fake_status_data():
+    return {
+        "generated_at": "2026-12-19T01:00:00",
+        "paths": {"corpus": "C", "build": "B", "kb": "K", "retrieval": "R"},
+        "kb": {
+            "source": {"total": 10, "ingested": 8, "pending_classify": 1,
+                       "superseded": 1, "rejected": 0},
+            "products": {"total": 7, "zero_questions": 1, "not_indexed": 0},
+            "pipeline": {"pending_extract": 1, "pending_product": 0},
+            "questions": {"total": 100, "with_topic": 90, "missing_topic": 10,
+                          "with_difficulty": 80, "with_tags": 70, "with_q_key": 100},
+            "labels": {"staging": 2, "review_pending": 1, "golden": 5},
+        },
+        "retrieval": {"questions": 95, "vec_questions": 95, "question_tags": 70},
+        "gates": {"state": "PASS", "verdict": "PASS", "at": "2026-12-19T00:59:00", "stale": False},
+        "attention": [],
+        "locks": [],
+    }
+
+
+def test_render_markdown_contains_auto_warning_and_numbers(tmp_path):
+    from mianjing_kb import status as st
+    md = st.render_markdown(_fake_status_data())
+    assert "禁止手改" in md and "题目：总数 100" in md and "检索库：题 95" in md
+    assert "> 状态：现行（自动生成）" in md
+    out = tmp_path / "CURRENT_STATUS.md"
+    out.write_text(md, encoding="utf-8")
+    assert out.is_file() and "2026-12-19T01:00:00" in out.read_text(encoding="utf-8")
+
+
+def test_write_doc_cli(monkeypatch, tmp_path, capsys):
+    from mianjing_kb import status as st
+    monkeypatch.setattr(st, "collect", _fake_status_data)
+    out = tmp_path / "S.md"
+    assert st.main(["--write-doc", str(out)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["written"] == str(out)
+    assert "当前状态（自动生成）" in out.read_text(encoding="utf-8")

@@ -622,7 +622,8 @@ def test_g7_delegates_to_doc_audit_on_real_repo():
     g = vl.g7_docs(repo, actual_tests=0)
     assert g["state"] == "PASS"
     assert g["detail"]["doc_audit_issues"] == 0
-    assert g["detail"]["doc_audit_docs"] >= 60
+    # 历史/一次性文档归档到 docs/archive/ 后，docs/*.md 基线约 56 份
+    assert g["detail"]["doc_audit_docs"] >= 50
 
 
 # ---- 批次二 G3：G6b 金标抽检门禁（docs/15 G6 规格"抽检准确率 ≥0.8"自动化）----

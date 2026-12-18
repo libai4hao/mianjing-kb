@@ -1,7 +1,7 @@
 # 工具链 SOP
 
 > **状态**：现行（操作手册） · **最后实质更新**：2026-11-19 · **适用方案版本**：v2-R3
-> 文档索引与版本规则见 `docs/README.md`；流程以 `docs/19` 为准，数字以 `docs/29` 为准。
+> 文档索引与版本规则见 `docs/README.md`；流程以 `docs/19` 为准，当前数字以自动生成的 `docs/CURRENT_STATUS.md` 为准（`docs/29` 仅为历史快照，不再手写进度数字）。
 
 面向"下一轮直接照着跑"，每个脚本都给出命令、参数语义、输出解读和排障。
 
@@ -293,3 +293,21 @@ root 落在语料根内时（如默认的 `31-收件箱`）仍写全 `31-收件�
 - **事件表**：`document_events(doc_hash, kind, payload, at)` 是 note 的结构化镜像，
   写方双写、读方事件优先。历史 note 已在迁移 011 回填；`converted_to` 的读方不再依赖子串。
 | 分类判错 | 规则词典（`meta/*.yaml`）而非数据 | 改 yaml → `classify --redo`，**不碰 md、不重跑 OCR** |
+
+## 11. refresh 前独立随机抽检与存量题干修复
+
+- **独立随机抽检**（独立于基线，避免只对固定抽检集调优）：
+  ```powershell
+  python -m mianjing_kb.spot_audit --n 20 --md "$env:KB_BUILD_DIR\spot_audit_$(Get-Date -Format yyyyMMdd).md" --json-out "$env:KB_BUILD_DIR\spot_audit_last.json"
+  ```
+  样本随机种子写入 JSON/Markdown，逐条对照原文核对「切题 / 答案 / 标签」；失败项记录 qid 与原因，
+  回流 `kb feedback <query> --qid <qid> --reason ...` 与台账；发现新增回归/系统性问题修复后再 `refresh`。
+  工作表默认落在 `build/`，不进仓库。
+- **存量 `a_text` 题干污染修复**：`python -m mianjing_kb.repair_answer_stem --db <kb.sqlite>` 默认只报告，
+  `--apply` 会先打 `pre-answer-stem-repair` pinned 热备并在事务内更新（幂等）；只处理「答案仅重复题干」与
+  「答案以题干+分隔符开头」两类，清空幽灵答案后按 `answer_state` 规则重算状态。
+- **备份分层与异机镜像**：`backup_db` 保留最近 `keep` 份 + 最近 14 天每日最新 + 最近 8 周每周最新，
+  `label` 生成 `-pinned-*` 永久快照；设置环境变量 `KB_BACKUP_MIRROR_DIR=<OFFSITE_BACKUP_DIR>`
+  后每次备份会同步复制到异盘/云盘目录（当前机器已配置用户级变量）。
+- **状态数字自动生成**：`python -m mianjing_kb.status --write-doc docs/CURRENT_STATUS.md`；
+  进度/数量以该页为准，不再手写。

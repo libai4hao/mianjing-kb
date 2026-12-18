@@ -3,3 +3,9 @@
 # 指纹必然对不上——CI 的 test_fixtures_regression_passes 从 2026-12-11 起就是这么红的。
 # 这里强制 LF：跨平台 checkout 字节一致，且仍按文本处理、diff 可读。
 eval/chunk_regress/fixtures/*.md text eol=lf
+# 冻结评测数据集清单按原始字节计 sha256：跨平台 checkout 一律 LF（2026-12-19 CI 修复）
+eval/chunk_gold/*.json text eol=lf
+eval/rag_eval_dataset_v3.yaml text eol=lf
+eval/golden_queries.yaml text eol=lf
+eval/answer_baseline_v1.jsonl text eol=lf
+eval/datasets/manifest.json text eol=lf

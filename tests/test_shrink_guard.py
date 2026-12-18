@@ -88,6 +88,32 @@ def test_shrink_guard_fails_on_answer_shrink(tmp_path):
     assert len(res["reconcile"]["samples"]["answer_shrunk"]) == 10
 
 
+def test_shrink_guard_ignores_answer_stem_repair(tmp_path):
+    old, new = tmp_path / "old.db", tmp_path / "new.db"
+    q = "接口是否可继承的？"
+    rows = [(f"d1:{i:04x}", q + "\n真实答案内容足够长") for i in range(100)]
+    rows[0] = (rows[0][0], q)                # 幽灵答案：旧答案只有重复题干
+    _rel_db(old, rows)
+    new_rows = [(k, "真实答案内容足够长") for k, _a in rows]
+    new_rows[0] = (new_rows[0][0], "")      # 幽灵答案被清空
+    _rel_db(new, new_rows)
+    kb = tmp_path / "kb.sqlite"
+    con = sqlite3.connect(kb)
+    con.executescript(
+        "CREATE TABLE source_documents(doc_hash TEXT PRIMARY KEY, status TEXT);"
+        "CREATE TABLE questions(q_key TEXT, doc_hash TEXT, q_norm_hash TEXT, "
+        "a_text TEXT, q_text TEXT, answer_state TEXT);")
+    con.execute("INSERT INTO source_documents VALUES ('d1','classified')")
+    con.executemany(
+        "INSERT INTO questions VALUES (?,?,?,?,?,?)",
+        [(k, "d1", k.split(":")[1], "真实答案内容足够长", q, "ok") for k, _a in rows])
+    con.commit()
+    con.close()
+    res = rf.shrink_guard(old, new, kb)
+    assert res["ok"] is True and res["fails"] == []
+    assert "answer_repaired=100" in res["details"]
+
+
 def test_shrink_guard_reconciles_kb_minus_shadow_without_drop(tmp_path):
     old, new = tmp_path / "old.db", tmp_path / "new.db"
     rows = _rows(60)

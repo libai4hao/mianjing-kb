@@ -760,6 +760,41 @@ def _release_questions_map(path: Path) -> dict[str, str]:
         con.close()
 
 
+def _kb_qtext_map(kb_path: Path) -> dict[str, str]:
+    """主库 questions {稳定键: q_text}，用于识别“答案变短”是否只是去掉重复题干。"""
+    if not kb_path.exists():
+        return {}
+    con = sqlite3.connect(_ro_uri(kb_path), uri=True)
+    try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(questions)")}
+        if not {"q_key", "q_text", "doc_hash", "q_norm_hash"} <= cols:
+            return {}
+        rows = con.execute(
+            "SELECT COALESCE(NULLIF(q_key,''), doc_hash||':'||q_norm_hash), q_text "
+            "FROM questions"
+        ).fetchall()
+        return {r[0]: (r[1] or "") for r in rows if r[0]}
+    except sqlite3.Error:
+        return {}
+    finally:
+        con.close()
+
+
+def _is_stem_repair(old_a: str, new_a: str, q_text: str) -> bool:
+    """旧答案重复题干、新答案去掉重复题干（或幽灵答案清空）时不算缩量回归。"""
+    q = (q_text or "").strip()
+    o = (old_a or "").strip()
+    n = (new_a or "").strip()
+    if not q or not o:
+        return False
+    if o == q:
+        return not n
+    if o.startswith(q) and o[len(q):len(q) + 1] in "\n\r:：":
+        rest = o[len(q):].lstrip(" \t\r\n:：").strip()
+        return n == rest
+    return False
+
+
 def _kb_reason_map(kb_path: Path) -> dict[str, tuple[str | None, str | None]]:
     """主库 questions {稳定键: (answer_state, 源文档 status)}，供对账解释差异题为何不在新库。"""
     if not kb_path.exists():
@@ -817,12 +852,17 @@ def shrink_guard(online: Path, shadow: Path, kb_path: Path) -> dict:
     out["details"] += [f"online_questions={len(old)}", f"shadow_questions={len(new)}",
                        f"removed={len(removed)}", f"added={len(added)}",
                        f"drop_ratio={drop_ratio:.4f}"]
+    qmap = _kb_qtext_map(kb_path)
+    repaired = {k for k in common if _is_stem_repair(old[k], new[k], qmap.get(k, ""))}
     shrunk = [k for k in common
-              if old[k].strip() and (not new[k].strip()
-                                     or len(new[k]) < len(old[k]) * SHRINK_ANSWER_KEEP_RATIO)]
-    lost = [k for k in common if old[k].strip() and not new[k].strip()]
+              if k not in repaired and old[k].strip()
+              and (not new[k].strip()
+                   or len(new[k]) < len(old[k]) * SHRINK_ANSWER_KEEP_RATIO)]
+    lost = [k for k in common
+            if k not in repaired and old[k].strip() and not new[k].strip()]
     shrink_ratio = len(shrunk) / len(common) if common else 0.0
     out["details"] += [f"answer_shrunk={len(shrunk)}", f"answer_lost={len(lost)}",
+                       f"answer_repaired={len(repaired)}",
                        f"answer_shrink_ratio={shrink_ratio:.4f}",
                        f"min_sample={SHRINK_MIN_SAMPLE}"]
     if len(old) >= SHRINK_MIN_SAMPLE and drop_ratio > SHRINK_MAX_DROP_RATIO:
