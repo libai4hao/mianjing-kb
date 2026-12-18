@@ -35,6 +35,11 @@ def mini_env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "BUILD_DIR", build)
     monkeypatch.setattr(config, "DB_PATH", build / "kb.sqlite")
     monkeypatch.setattr(config, "QUESTION_MD_DIR", corpus / "20-题库MD")
+    # 迷你库只有 1 题，跑真实 Golden Query 会因 50 条期望项全缺失而按硬门 FAIL；
+    # refresh 链路测试只验证门禁接线，G9 自身行为由 test_golden_gate 单独覆盖。
+    monkeypatch.setattr(rf, "g9_golden_queries", lambda _shadow: {
+        "id": "G9", "name": "Golden Query 检索质量", "level": "硬", "state": "PASS",
+        "details": ["stub"], "detail": {}, "sql": "", "fails": []})
 
     (src_dir / "甲.pdf").write_bytes(b"jia")
     (md_dir / "甲.md").write_text("# 甲\n\n什么是 JVM？", encoding="utf-8")

@@ -1,10 +1,17 @@
 # 工程变更日志（CHANGELOG）
 
-> 状态：现行 · 最后更新：2026-12-18 · 适用版本：v2-R3
+> 状态：现行 · 最后更新：2026-12-19 · 适用版本：v2-R3
 >
 > 只记**工程变更**（代码、门禁、依赖、文档结构），不记数据快照——题数、库大小会随重建漂移，
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
+
+## 2026-12-19（G9 升级硬门 + 备份分层/永久快照/异机镜像）
+
+- **`refresh.py` G9 Golden Query 升级为硬门**：50 条金标已 50/50 `reviewed=true`（线上 hybrid Recall@5 0.5341、kw 0.4886）；`level` 由「软」改「硬」，加入 `REQUIRED_GATES` 与 `ENFORCED_GATES`。未全审、stale/hidden 期望项、Recall@5 <0.40 均 FAIL 阻断 `refresh` 切换；G9 补 `detail`/`sql` 字段并随发布后 `verify_report` 落盘。同步更新 `docs/15`/`19`/`32`/`33`/`71`/`README` 与 `tests/test_golden_gate.py`。
+- **`kb/db.py` 备份保留策略分层**：`backup_db()` 保留最近 `keep` 份 + 最近 14 天每天最新一份 + 最近 8 个自然周每周最新一份；新增 `label` 参数生成 `*-pinned-<label>.db` 永久快照（`purge_origin --apply` 使用 `pre-purge` 标签）；设置 `KB_BACKUP_MIRROR_DIR` 时自动复制到异机/云盘目录。补分层保留、永久快照与镜像测试。
+- **`answer_review.py` 抽检默认随机轮换**：`--seed` 缺省由固定 0 改为随机种子（输出 JSON 带 `seed` 便于复现），仍支持显式 `--seed` 保持可重复；`--state llm` 的文档区间回扫能力保持不变。
+- **复核确认未改项**：`rag_contexts`/契约 2 已携带 `answer_source`（`llm` 来源可被下游降权/标注）；`--prefer-qtype/--prefer-difficulty` 已作为硬过滤替代。生产数据存量 `a_text` 重抽、切题基线重建、异机备份目标目录配置与 50 条金标后续扩样仍待人工/运维执行。
 
 ## 2026-12-18（外部评审复核：发布门禁输入哈希、锁收口、脱敏与 holdout 解耦）
 

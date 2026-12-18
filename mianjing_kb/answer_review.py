@@ -164,7 +164,8 @@ def main(argv=None) -> int:
                     help="只核这些 answer_source（默认 llm_unverified；回扫用 llm）")
     ap.add_argument("--sample", type=int, default=_DEFAULT_SAMPLE,
                     help="无事实点的概念题抽多少条（0 = 不抽）")
-    ap.add_argument("--seed", type=int, default=0, help="抽样种子，同种子同结果")
+    ap.add_argument("--seed", type=int, default=None,
+                    help="抽样种子；缺省每次随机轮换（输出 seed 便于复现），同种子同结果")
     ap.add_argument("--limit", type=int, default=0, help="清单最多多少行（0 = 不限）")
     ap.add_argument("--confirmer", default="", help="配合 --apply：记谁背的书")
     ap.add_argument("--source", default="review", help="配合 --apply：只作用于被驳回的行，写进 q_reject_log.source")
@@ -200,9 +201,10 @@ def main(argv=None) -> int:
 
     conn = db.connect(path, create=False, readonly=True)
     stats: dict = {}
+    used_seed = args.seed if args.seed is not None else random.SystemRandom().randrange(1 << 30)
     try:
         states = tuple(args.state) if args.state else ("llm_unverified",)
-        rows = collect(conn, states=states, sample=args.sample, seed=args.seed,
+        rows = collect(conn, states=states, sample=args.sample, seed=used_seed,
                        limit=args.limit, stats=stats)
     finally:
         conn.close()
@@ -211,6 +213,7 @@ def main(argv=None) -> int:
     print(json.dumps({"csv": str(out), "rows": len(rows),
                       "fact": sum(1 for r in rows if r["kind"] == "fact"),
                       "sample": sum(1 for r in rows if r["kind"] == "sample"),
+                      "seed": used_seed,
                       "candidates": stats.get("total"),
                       "truncated": stats.get("truncated", False),
                       "states": list(states),

@@ -271,6 +271,56 @@ def test_backup_db_retention_sorts_by_write_time(tmp_path):
     assert not older.exists() and not mid.exists()
 
 
+def test_backup_db_layered_retention_and_pinned_labels(tmp_path):
+    """每日/每周各留最新一份；带 pinned 标签的永久快照不参与自动清理。"""
+    import os
+    from datetime import datetime, timedelta
+
+    src = tmp_path / "kb.sqlite"
+    conn = db.connect(src)
+    conn.close()
+    bdir = tmp_path / "backups"
+    bdir.mkdir()
+    now = datetime.now()
+
+    def put(name, days_ago):
+        p = bdir / name
+        p.write_bytes(b"x")
+        ts = (now - timedelta(days=days_ago)).timestamp()
+        os.utime(p, (ts, ts))
+        return p
+
+    # 同一自然日两份：只保护较新的那份（同一天早先的由最近 keep 之外的层清理）
+    daily_old = put("kb-20261219-010101-000000.db", 3)
+    daily_new = put("kb-20261219-020202-000000.db", 3)
+    # 20 天前：不在每日窗口，但落在近 8 周窗口内，应被每周层保留
+    weekly_keep = put("kb-20261219-030303-000000.db", 20)
+    # 70 天前且无标签：超出每日/每周窗口，应被清理
+    too_old = put("kb-20261219-040404-000000.db", 70)
+    pinned = put("kb-20200101-000000-pinned-manual.db", 400)
+
+    fresh = db.backup_db(src, bdir, keep=1)
+    names = {p.name for p in bdir.iterdir() if p.is_file()}
+    assert fresh.name in names and pinned.name in names
+    assert daily_new.name in names and weekly_keep.name in names
+    assert daily_old.name not in names and too_old.name not in names
+
+    # label 参数生成 pinned 永久快照
+    labeled = db.backup_db(src, bdir, keep=1, label="pre purge")
+    assert "-pinned-pre_purge" in labeled.name
+    assert labeled.is_file()
+
+
+def test_backup_db_mirrors_to_offsite_dir(tmp_path, monkeypatch):
+    src = tmp_path / "kb.sqlite"
+    conn = db.connect(src)
+    conn.close()
+    mirror = tmp_path / "cloud"
+    monkeypatch.setenv("KB_BACKUP_MIRROR_DIR", str(mirror))
+    backup = db.backup_db(src, tmp_path / "backups", keep=1)
+    assert backup.is_file() and (mirror / backup.name).is_file()
+
+
 def test_fresh_and_upgraded_schema_identical(tmp_path):
     """全新库 vs 从 001~008 增量升级的库，sqlite_master 必须完全一致。"""
     import sqlite3

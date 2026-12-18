@@ -216,7 +216,7 @@ def _main_locked(args) -> int:
         skipped_dirs.append((getattr(err, "filename", "") or "?", "读失败目录"))
 
     if args.apply and not args.no_backup:
-        backup = db.backup_db(args.db)
+        backup = db.backup_db(args.db, label="pre-purge")
         print(f"[backup] 删除前已备份账本：{backup}", file=sys.stderr)
 
     conn = db.connect(args.db, create=False, readonly=True)

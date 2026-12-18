@@ -1,15 +1,15 @@
 # -*- coding: utf-8 -*-
-"""D-34：refresh 的 G9 Golden Query 软门状态。"""
+"""D-34：refresh 的 G9 Golden Query 硬门状态。"""
 from mianjing_kb import eval_retrieval as ER
 from mianjing_kb import refresh as rf
 
 
-def test_g9_warns_until_golden_queries_are_reviewed(tmp_path, monkeypatch):
+def test_g9_fails_until_golden_queries_are_reviewed(tmp_path, monkeypatch):
     monkeypatch.setattr(ER, "evaluate_golden", lambda *a, **k: {
         "queries": 50, "recall_at_5": 0.58, "reviewed_count": 2})
     gate = rf.g9_golden_queries(tmp_path / "shadow.db")
-    assert gate["id"] == "G9" and gate["state"] == "WARN"
-    assert gate["level"] == "软"
+    assert gate["id"] == "G9" and gate["state"] == "FAIL"
+    assert gate["level"] == "硬"
 
 
 def test_g9_fails_when_reviewed_recall_drops(tmp_path, monkeypatch):
@@ -28,22 +28,22 @@ def test_g9_passes_when_reviewed_recall_meets_baseline(tmp_path, monkeypatch):
     assert gate["state"] == "PASS"
 
 
-def test_g9_warns_on_stale_expectations(tmp_path, monkeypatch):
-    """期望项失效＝指标口径漂移，不能当"跑通了"：降级 WARN 并点名。"""
+def test_g9_fails_on_stale_expectations(tmp_path, monkeypatch):
+    """期望项失效＝指标口径漂移，不能当"跑通了"：硬门 FAIL 并点名。"""
     monkeypatch.setattr(ER, "evaluate_golden", lambda *a, **k: {
         "queries": 50, "recall_at_5": 0.58, "reviewed_count": 50,
         "stale_expectations": [{"query": "HashMap", "q_norm_hash": "deadbeef"}]})
     gate = rf.g9_golden_queries(tmp_path / "shadow.db")
-    assert gate["state"] == "WARN" and "stale_expectations=1" in gate["details"]
+    assert gate["state"] == "FAIL" and "stale_expectations=1" in gate["details"]
 
 
-def test_g9_warns_on_hidden_expectations(tmp_path, monkeypatch):
-    """2026-12-18：期望项在库内但被可见性过滤隐藏（rejected/空答案）→ 同 stale 降级 WARN 并点名。"""
+def test_g9_fails_on_hidden_expectations(tmp_path, monkeypatch):
+    """2026-12-18：期望项在库内但被可见性过滤隐藏（rejected/空答案）→ 硬门 FAIL 并点名。"""
     monkeypatch.setattr(ER, "evaluate_golden", lambda *a, **k: {
         "queries": 50, "recall_at_5": 0.58, "reviewed_count": 50,
         "hidden_expectations": [{"query": "Redis 数据类型", "q_norm_hash": "f1f33286d0dfcfd5"}]})
     gate = rf.g9_golden_queries(tmp_path / "shadow.db")
-    assert gate["state"] == "WARN" and "hidden_expectations=1" in gate["details"]
+    assert gate["state"] == "FAIL" and "hidden_expectations=1" in gate["details"]
 
 
 def test_g9_fails_when_evaluator_raises(tmp_path, monkeypatch):

@@ -23,10 +23,12 @@
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import sqlite3
 import time
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import config, events, status
@@ -34,6 +36,8 @@ from . import config, events, status
 SCHEMA_FILE = Path(config.META_DIR) / "schema" / "001_init.sql"
 NOW_FMT = "%Y-%m-%dT%H:%M:%S"
 BACKUP_KEEP = 5
+BACKUP_DAILY_KEEP = 14
+BACKUP_WEEKLY_KEEP = 8
 BEGIN_RETRIES = 5
 COUNT_FIELDS = {"status", "category", "collection", "source_trust", "topic",
                 "sub_topic", "ext", "parent_dir", "batch_id", "gate_result"}
@@ -1294,19 +1298,28 @@ def count_by(conn: sqlite3.Connection, field: str) -> dict[str, int]:
 
 
 def backup_db(db_path: Path | str, backup_dir: Path | str | None = None,
-              keep: int = BACKUP_KEEP) -> Path:
+              keep: int = BACKUP_KEEP, label: str = "") -> Path:
     """用 SQLite backup API 给事实源做热备份（含 WAL 里已提交未 checkpoint 的数据）。
 
     kb.sqlite 存账本、label_facts、golden_labels 与 purge 依赖的元数据，不可重建；
     purge --apply / batch_label --merge / intake 写库前都应先调一次。
     `shutil.copy2` 只拷主文件，会漏 -wal，不能用于备份。
+
+    保留策略分层：最近 `keep` 份 + 最近 BACKUP_DAILY_KEEP 天每天最新一份 +
+    最近 BACKUP_WEEKLY_KEEP 个自然周每周最新一份；`label` 非空时生成
+    `*-pinned-<label>.db` 永久快照，不参与自动清理（供重大操作前打标签）。
+    如设置环境变量 `KB_BACKUP_MIRROR_DIR`，额外把本次备份复制到该异机/云盘目录。
     """
     src_path = Path(db_path)
     if not src_path.exists():
         raise FileNotFoundError(f"数据库不存在：{src_path}")
     bdir = Path(backup_dir) if backup_dir else src_path.parent / "backups"
     bdir.mkdir(parents=True, exist_ok=True)
-    dst = bdir / f"{src_path.stem}-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}.db"
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    safe_label = re.sub(r"[^0-9A-Za-z_.\-\u4e00-\u9fff]+", "_", (label or "").strip())
+    safe_label = safe_label.strip("_")[:40]
+    suffix = f"-pinned-{safe_label}" if safe_label else ""
+    dst = bdir / f"{src_path.stem}-{ts}{suffix}.db"
     src = sqlite3.connect(ro_uri(src_path), uri=True)
     try:
         out = sqlite3.connect(str(dst))
@@ -1323,13 +1336,41 @@ def backup_db(db_path: Path | str, backup_dir: Path | str | None = None,
     finally:
         src.close()
     # 保留策略只清"文件"：目录（历史上有人误把备份建成同名目录）一律跳过，
-# 否则 unlink 抛 PermissionError（WinError 5）把整条写库链路带崩。
+    # 否则 unlink 抛 PermissionError（WinError 5）把整条写库链路带崩。
     survivors = [p for p in bdir.glob(f"{src_path.stem}-*.db") if p.is_file()]
     # 保留策略按写入时间排序，不能按文件名：备份既有 kb-YYYYmmdd-HHMMSS-ffffff.db，
     # 也有自定义标签 kb-YYYYmmdd-<label>.db。字典序里字母名排在数字名之后，实测按名排序
     # 会把 18:44 的最新备份当"旧文件"删掉、留下 04:19 的旧标签备份（2026-12-16 复核）。
     survivors.sort(key=lambda p: (p.stat().st_mtime_ns, p.name))
     if keep > 0:
-        for old in survivors[:-keep]:
-            old.unlink(missing_ok=True)
+        protected = set(survivors[-keep:])
+        protected |= {p for p in survivors if "-pinned-" in p.name}
+        now = datetime.now()
+        daily_cutoff = now - timedelta(days=BACKUP_DAILY_KEEP)
+        weekly_cutoff = now - timedelta(weeks=BACKUP_WEEKLY_KEEP)
+        seen_days: set = set()
+        seen_weeks: set = set()
+        for p in reversed(survivors):
+            mt = datetime.fromtimestamp(p.stat().st_mtime)
+            if mt >= daily_cutoff:
+                day = mt.date()
+                if day not in seen_days:
+                    seen_days.add(day)
+                    protected.add(p)
+            if mt >= weekly_cutoff:
+                week = mt.isocalendar()[:2]
+                if week not in seen_weeks:
+                    seen_weeks.add(week)
+                    protected.add(p)
+        for old in survivors:
+            if old not in protected:
+                old.unlink(missing_ok=True)
+    mirror_dir = os.environ.get("KB_BACKUP_MIRROR_DIR", "").strip()
+    if mirror_dir:
+        mdir = Path(mirror_dir)
+        mdir.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copy2(dst, mdir / dst.name)
+        except OSError as ex:
+            raise RuntimeError(f"异机备份复制失败：{mdir / dst.name}（{ex}）") from ex
     return dst

@@ -48,7 +48,7 @@ KB_LOCK_WAIT_SEC = 10          # 等别的写库工具让路的上限；超时�
 LOG_NAME = "refresh_log.jsonl"
 ERROR_LOG_DIR = "logs"         # T4：完整 traceback 落 build/logs/errors-YYYY-MM-DD.log
 ERROR_LOG_KEEP_DAYS = 30       # 只留 30 天
-REQUIRED_GATES = ("G1", "G2", "G3", "G4", "G5", "G8", "G10")
+REQUIRED_GATES = ("G1", "G2", "G3", "G4", "G5", "G8", "G9", "G10")
 KNOWN_STATES = ("PASS", "WARN", "FAIL", "SKIP")
 PUBLISH_MANIFEST = "shadow_publish.json"
 PUBLISH_HISTORY_DIR = Path("manifests") / "refresh"
@@ -613,15 +613,17 @@ def check_reembed(shadow: Path, emb: dict) -> str | None:
 
 
 def g9_golden_queries(shadow: Path) -> dict:
-    """D-34：全量 Golden Query 检索质量门禁（软门，首版候选未人工审核时只告警）。
+    """D-34：全量 Golden Query 检索质量门禁（硬门；50 条金标已全量人工审核）。
 
     2026-12-15（评审 P0-1）：门禁口径与产品默认通道对齐——影子库有向量表就跑 hybrid，
-    否则退 kw（旧实现恒跑 kw，量的不是用户实际用的那条路）。期望项失效不再静默，
-    stale 一律写进 details 并降级为 WARN，避免"指标塌了但门禁还是绿的"。
+    否则退 kw（旧实现恒跑 kw，量的不是用户实际用的那条路）。
+    2026-12-19：50 条金标已完成人工复核，升级为硬门；stale/hidden/未全审一律 FAIL，
+    Recall@5 低于 GOLDEN_MIN_RECALL 也 FAIL，不再以 WARN/软门放行。
     """
     path = REPO_ROOT / "eval" / "golden_queries.yaml"
-    base = {"id": "G9", "name": "Golden Query 检索质量", "level": "软",
-            "details": [], "fails": []}
+    base = {"id": "G9", "name": "Golden Query 检索质量", "level": "硬",
+            "details": [], "detail": {}, "sql": f"Recall@5 >= {GOLDEN_MIN_RECALL}",
+            "fails": []}
     if not path.exists():
         return {**base, "state": "FAIL", "fails": [f"Golden Query 缺失：{path}"]}
     try:
@@ -648,34 +650,39 @@ def g9_golden_queries(shadow: Path) -> dict:
     reanchored = res.get("reanchored_expectations") or []
     details = [f"recall@5={recall}", f"mode={mode}", f"reviewed={reviewed}/{res.get('queries')}",
                f"scored={res.get('scored_queries')}"]
+    detail = {"recall_at_5": recall, "mode": mode, "reviewed": reviewed,
+              "queries": res.get("queries"), "scored_queries": res.get("scored_queries")}
     if reanchored:
         # 完整键漂移不影响指标（recall 按 q_norm_hash 匹配），只写进 details 供人工复核，
         # 不改门禁状态——金标指向已退役文档是台账问题，不是检索质量问题。
         details.append(f"reanchored_expectations={len(reanchored)}")
+        detail["reanchored_expectations"] = len(reanchored)
     if stale:
         details.append(f"stale_expectations={len(stale)}")
-        return {**base, "state": "WARN", "details": details,
+        detail["stale_expectations"] = len(stale)
+        return {**base, "state": "FAIL", "details": details, "detail": detail,
                 "fails": [f"{len(stale)} 个金标期望项已不在库内（归一器换版或定向重切），"
                           "指标口径已漂移，需重新锚定 expect_q_keys"]}
     hidden = res.get("hidden_expectations") or []
     if hidden:
         # 2026-12-18：行在库内但被检索可见性过滤隐藏（空答案 / rejected / toc_noise），
-        # 检索永远拿不到、期望恒 0 分——与 stale 同样降级 WARN 并点名，不能当"跑通了"。
+        # 检索永远拿不到、期望恒 0 分——硬门下与 stale 同等处理，不能当"跑通了"。
         details.append(f"hidden_expectations={len(hidden)}")
-        return {**base, "state": "WARN", "details": details,
+        detail["hidden_expectations"] = len(hidden)
+        return {**base, "state": "FAIL", "details": details, "detail": detail,
                 "fails": [f"{len(hidden)} 个金标期望项被检索可见性过滤隐藏（空答案/rejected），"
                           "检索拿不到，需人工复核后重锚 expect_q_keys"]}
     if reviewed < (res.get("queries") or 0):
-        return {**base, "state": "WARN", "details": details,
-                "fails": ["Golden Query 尚未全量人工审核，不阻断发布"]}
+        return {**base, "state": "FAIL", "details": details, "detail": detail,
+                "fails": ["Golden Query 尚未全量人工审核，阻断发布"]}
     if recall is None or recall < GOLDEN_MIN_RECALL:
-        return {**base, "state": "FAIL", "details": details,
+        return {**base, "state": "FAIL", "details": details, "detail": detail,
                 "fails": [f"Recall@5 {recall} < {GOLDEN_MIN_RECALL}"]}
-    return {**base, "state": "PASS", "details": details}
+    return {**base, "state": "PASS", "details": details, "detail": detail}
 
 
 def run_gates(shadow: Path) -> list[dict]:
-    """G1-G5 + G8 + G10 对影子库实跑（G6 打标、G7 文档一致性不在此跑）；G9 为软门。"""
+    """G1-G5 + G8-G10 对影子库实跑（G6 打标、G7 文档一致性不在此跑）。"""
     from mianjing_kb.verify_ledger import (g1_coverage, g2_chain, g3_topic, g4_index, g5_disk,
                                g8_single_identity, g10_answer_availability, load_skip_entries)
     kb_conn = sqlite3.connect(_ro_uri(Path(config.DB_PATH)), uri=True)
@@ -711,7 +718,7 @@ def run_gates(shadow: Path) -> list[dict]:
 
 
 def check_gates(gates: list[dict]) -> list[str]:
-    """白名单校验：`REQUIRED_GATES`（G1-G5 + G8 + G10）必须齐全；未知状态直接失败；硬门的 FAIL/SKIP 阻止切换。
+    """白名单校验：`REQUIRED_GATES`（G1-G5 + G8-G10）必须齐全；未知状态直接失败；硬门的 FAIL/SKIP 阻止切换。
 
     硬门 WARN 不阻止（与 G6b 小样本 WARN 同一口径：只提示，不替人拍板）；
     SKIP 说明关卡根本没跑，按失败处理，不能当成通过。
@@ -893,12 +900,11 @@ def _stamp_verify_report(build_dir: Path, online: Path) -> dict:
     status 每跑一次都判 STALE（生产 425 MB 库 2026-11-19 那版报告绑 425,476,096 B，
     线上已 425,480,192 B，一直红着）。必须在 os.replace + _mark_indexed 之后写，
     顺序反了就等于给旧指纹盖章。生产 2 万题实测这套门禁 15s 量级，代价可接受。
-    G9 是软门且字段口径（details 而非 detail/sql）与 verify_report 不同，留在 refresh
-    自己的 summary 里，不混进报告。
+    G9 已升级为硬门并带 detail/sql 字段，与其余门禁一起写入 verify_report。
     """
     from mianjing_kb import verify_ledger as vl
     t0 = time.perf_counter()
-    gates = [g for g in run_gates(online) if g.get("id") != "G9"]
+    gates = run_gates(online)
     identity = {"kb": vl._db_identity(Path(config.DB_PATH)),
                 "out": vl._db_identity(online)}
     js, _md = vl.write_report(build_dir, gates, time.perf_counter() - t0, identity)

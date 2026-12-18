@@ -56,9 +56,9 @@ SKIP_REASONS = ("no_text_layer", "garbled", "converted_only", "duplicate_of",
 LEVEL_HARD = "硬"
 LEVEL_SOFT = "软"
 # 强制门禁：与 refresh.REQUIRED_GATES 同源（tests/test_verify_ledger.py 断言两者一致）。
-# 只有这 7 道的 FAIL/SKIP 决定 verdict 与退出码；G6/G6b 是硬门但不拦切换（docs/32 §2），
+# 只有这 8 道的 FAIL/SKIP 决定 verdict 与退出码；G6/G6b 是硬门但不拦切换（docs/32 §2），
 # staging 空 → SKIP 是文档化的正常态，不能因此把 verdict 打成 FAIL。
-ENFORCED_GATES = ("G1", "G2", "G3", "G4", "G5", "G8", "G10")
+ENFORCED_GATES = ("G1", "G2", "G3", "G4", "G5", "G8", "G9", "G10")
 BLOCKING_STATES = ("FAIL", "SKIP")
 
 
@@ -1442,7 +1442,7 @@ def write_report(build_dir: Path, gates: list[dict], elapsed: float,
              f"- 强制门禁：{'、'.join(ENFORCED_GATES)}（SKIP 按失败处理，与 refresh.check_gates 同口径）",
              f"- 未跑成的门（SKIP）：{'、'.join(hard_skip) if hard_skip else '无'}",
              f"- 数据库指纹：`{json.dumps(summary['db_identity'], ensure_ascii=False)}`",
-             "- 口径：G1-G5、G8、G10 刷新后必跑；G6/G6b 打标后；G7 pre-commit（--docs）；G9 在 refresh 内（软门）", ""]
+             "- 口径：G1-G5、G8-G10 刷新后必跑（G9 Golden Query 为硬门）；G6/G6b 打标后；G7 pre-commit（--docs）", ""]
     for g in gates:
         n = len(g["fails"])
         lines.append(f"## {g['id']} {g['name']} — {g['state']}（{g['level']}，问题 {n} 项）")
