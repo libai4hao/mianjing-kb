@@ -6,6 +6,10 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-19（抽检补 doc_shape 形态候选）
+
+- **`spot_audit` 补形态画像**：每条抽检记录附 `doc_shape_guess`/`doc_shape_confidence`（复用 `chunk_seed.guess_doc_shape` 启发式，仅作参考、非 gold 标签，不参与分层抽样以免遍历全量原文），JSON/Markdown 汇总增加 `strata_by_shape`；补测试。`docs/04` §11 同步。
+
 ## 2026-12-19（外部评审报告与补丁复核处理）
 
 - **补丁接入**：外部评审补丁的 `golden_regress.py`（G9 相对上次发布回归门）与 `scripts/audit_stem_repair.py`（题干前缀修复只读抽检）整理入仓；回归条数阈值改为严格「>12% 且 ≥3 条」（最小触发条数 = floor(12%·n)+1），补合成数据单测。

@@ -78,6 +78,66 @@ def _locate(text: str, q_text: str, a_text: str = "",
     return positions[-1]
 
 
+def _doc_meta(db_path: Path, doc_hashes: set[str]) -> dict[str, dict]:
+    """取样本涉及文档的 md_rel/category（只读，供形态候选画像用）。"""
+    if not doc_hashes:
+        return {}
+    con = sqlite3.connect(kbdb.ro_uri(db_path), uri=True)
+    con.row_factory = sqlite3.Row
+    meta: dict[str, dict] = {h: {"md_rel": "", "category": ""} for h in doc_hashes}
+    try:
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "document_products" in tables:
+            cols = {r[1] for r in con.execute("PRAGMA table_info(document_products)")}
+            rel_col = "md_rel" if "md_rel" in cols else None
+            if rel_col:
+                marks = ",".join("?" for _ in doc_hashes)
+                for r in con.execute(
+                        f"SELECT doc_hash, {rel_col} FROM document_products "
+                        f"WHERE doc_hash IN ({marks})", tuple(doc_hashes)):
+                    meta[str(r[0])]["md_rel"] = r[1] or ""
+        if "source_documents" in tables:
+            cols = {r[1] for r in con.execute("PRAGMA table_info(source_documents)")}
+            if "category" in cols:
+                marks = ",".join("?" for _ in doc_hashes)
+                for r in con.execute(
+                        f"SELECT doc_hash, category FROM source_documents "
+                        f"WHERE doc_hash IN ({marks})", tuple(doc_hashes)):
+                    meta[str(r[0])]["category"] = r[1] or ""
+    except sqlite3.Error:
+        pass
+    finally:
+        con.close()
+    return meta
+
+
+def _guess_shapes(db_path: Path, doc_hashes: set[str],
+                  source_root: Path | None = None) -> dict[str, tuple[str, str]]:
+    """对样本文档跑 `chunk_seed.guess_doc_shape` 启发式形态候选（仅标注参考，非 gold 标签）。"""
+    from mianjing_kb import chunk_seed, extract  # 延迟导入：避免纯抽检开头就加载 chunker/extract
+
+    meta = _doc_meta(db_path, doc_hashes)
+    roots = [source_root] if source_root else [Path(config.QUESTION_MD_DIR), Path(config.CORPUS_ROOT)]
+    out: dict[str, tuple[str, str]] = {}
+    for dh in doc_hashes:
+        rel = (meta.get(dh) or {}).get("md_rel") or ""
+        category = (meta.get(dh) or {}).get("category") or ""
+        p = next((r / rel for r in roots if rel and (r / rel).is_file()), None)
+        if p is None:
+            out[dh] = ("未知", "low")
+            continue
+        try:
+            text = extract.text_of(p)
+        except Exception:  # noqa: BLE001
+            text = None
+        if not text:
+            out[dh] = ("未知", "low")
+            continue
+        feat = chunk_seed.text_features(text, 0)
+        out[dh] = chunk_seed.guess_doc_shape(feat, "", category)
+    return out
+
+
 def _source_excerpt(db_path: Path, doc_hash: str, q_text: str,
                     source_root: Path | None = None, a_text: str = "",
                     span_start: int | None = None) -> str:
@@ -162,9 +222,13 @@ def sample(db_path: Path | str | None = None, n: int = DEFAULT_N,
         con.close()
     n = max(0, min(int(n), len(rows)))
     picked = _pick_stratified(rows, n, rng)
+    shapes = _guess_shapes(path, {str(r["doc_hash"] or "") for r in picked}, source_root)
     records = []
     for r in picked:
         rec = dict(r)
+        shape, conf = shapes.get(str(r["doc_hash"] or ""), ("未知", "low"))
+        rec["doc_shape_guess"] = shape
+        rec["doc_shape_confidence"] = conf
         rec["source_excerpt"] = _source_excerpt(
             path, r["doc_hash"], r["q_text"] or "", source_root,
             a_text=rec.get("a_text") or "",
@@ -174,9 +238,14 @@ def sample(db_path: Path | str | None = None, n: int = DEFAULT_N,
     for rec in records:
         key = f"{rec.get('answer_source') or 'source'}/{rec.get('answer_state') or 'unknown'}"
         strata[key] = strata.get(key, 0) + 1
+    by_shape: dict[str, int] = {}
+    for rec in records:
+        s = rec.get("doc_shape_guess") or "未知"
+        by_shape[s] = by_shape.get(s, 0) + 1
     return {"generated_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
             "db": str(path), "n": n, "seed": used_seed, "kind": "smoke",
-            "smoke_note": SMOKE_NOTE.format(n=n), "strata": strata, "records": records}
+            "smoke_note": SMOKE_NOTE.format(n=n), "strata": strata,
+            "strata_by_shape": by_shape, "records": records}
 
 
 def render_markdown(data: dict) -> str:
@@ -185,7 +254,9 @@ def render_markdown(data: dict) -> str:
         "# refresh 前独立随机抽检工作表（冒烟检查）", "",
         f"- 口径：{data.get('smoke_note') or SMOKE_NOTE.format(n=n)}",
         f"- 抽样：仅 `record_status=active`；按 (answer_source, answer_state) 分层轮转；"
-        f"本次分层：{json.dumps(data.get('strata') or {}, ensure_ascii=False)}",
+        f"本次分层：{json.dumps(data.get('strata') or {}, ensure_ascii=False)}；"
+        f"形态候选（启发式 `doc_shape_guess`，非 gold 标签）："
+        f"{json.dumps(data.get('strata_by_shape') or {}, ensure_ascii=False)}",
         f"- 生成时间：{data['generated_at']}",
         f"- 来源库：`{data['db']}`",
         f"- 样本数：{data['n']}，随机种子：{data['seed']}（复跑：`--n {data['n']} --seed {data['seed']}`）",
@@ -200,7 +271,9 @@ def render_markdown(data: dict) -> str:
             f"- 标签：qtype={r.get('qtype') or '-'}；difficulty={r.get('difficulty') or '-'}；"
             f"topic={r.get('topic') or '-'}；tags={r.get('tags') or '-'}",
             f"- 状态：answer_state={r.get('answer_state') or '-'}；"
-            f"answer_source={r.get('answer_source') or '-'}", "",
+            f"answer_source={r.get('answer_source') or '-'}；"
+            f"doc_shape_guess={r.get('doc_shape_guess') or '-'}"
+            f"({r.get('doc_shape_confidence') or '-'})", "",
             f"- 原文摘录：{r.get('source_excerpt') or '（无）'}", "",
             "- 复核：[ ] 切题正确　[ ] 答案正确　[ ] 标签正确　备注：", "",
         ]
@@ -231,6 +304,7 @@ def main(argv=None) -> int:
         outj.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps({"db": data["db"], "n": data["n"], "seed": data["seed"],
                       "kind": "smoke", "strata": data["strata"],
+                      "strata_by_shape": data["strata_by_shape"],
                       "md": args.md or None, "json": args.json_out or None,
                       "sample_qids": [r["qid"] for r in data["records"]]}, ensure_ascii=False))
     return 0

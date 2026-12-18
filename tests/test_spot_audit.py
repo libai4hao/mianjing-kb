@@ -75,3 +75,38 @@ def test_source_excerpt_locates_by_answer_beyond_toc(tmp_path):
     pos = sa._locate(md.read_text(encoding="utf-8"), "问题一？", "这是答案开头：正文内容")
     assert pos > md.read_text(encoding="utf-8").find("目录")
     assert "这是答案开头" in md.read_text(encoding="utf-8")[pos:pos + 60]
+
+
+def test_sample_reports_doc_shape_guess(tmp_path):
+    """P2-7 续：样本文档附启发式 doc_shape_guess（非 gold），Markdown 可见。"""
+    md_dir = tmp_path / "20-题库MD"
+    md_dir.mkdir()
+    (md_dir / "a.md").write_text("## 1. 什么是 JVM？\n\n答案\n\n## 2. 什么是 GC？\n\n答案\n",
+                                 encoding="utf-8")
+    p = tmp_path / "kb3.sqlite"
+    con = sqlite3.connect(p)
+    con.executescript("""
+    CREATE TABLE questions(qid INTEGER PRIMARY KEY, doc_hash TEXT, seq INTEGER, q_text TEXT,
+      a_text TEXT, qtype TEXT, difficulty TEXT, topic TEXT, tags TEXT, answer_state TEXT,
+      answer_source TEXT, record_status TEXT);
+    CREATE TABLE document_products(doc_hash TEXT PRIMARY KEY, md_rel TEXT);
+    CREATE TABLE source_documents(doc_hash TEXT PRIMARY KEY, category TEXT);
+    """)
+    con.execute("INSERT INTO questions VALUES (1,'d1',1,'什么是 JVM？','答','八股','中','JVM','',"
+                "'ok','source','active')")
+    con.execute("INSERT INTO document_products VALUES ('d1','a.md')")
+    con.execute("INSERT INTO source_documents VALUES ('d1','题库')")
+    con.commit()
+    con.close()
+    from mianjing_kb.kb import config
+    old = config.QUESTION_MD_DIR
+    config.QUESTION_MD_DIR = md_dir
+    try:
+        data = sa.sample(p, n=1, seed=1, source_root=md_dir)
+    finally:
+        config.QUESTION_MD_DIR = old
+    rec = data["records"][0]
+    assert rec["doc_shape_guess"] in ("标题问答", "编号题库", "未知")
+    assert rec["doc_shape_confidence"] in ("high", "medium", "low")
+    assert data["strata_by_shape"][rec["doc_shape_guess"]] == 1
+    assert "doc_shape_guess=" in sa.render_markdown(data)
