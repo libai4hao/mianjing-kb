@@ -15,6 +15,7 @@ import json
 import re
 import sqlite3
 import sys
+from datetime import datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -856,6 +857,31 @@ def _apply_context_budget(contexts: list[dict], budget: int) -> tuple[list[dict]
     return selected, sum(c["chars"] for c in selected)
 
 
+def _append_query_log(path: Path, query: str, mode: str, fmt: str, out: dict) -> None:
+    """本地查询日志（JSONL）：记录真实检索请求与命中 qid，供金标回流/失败分析；写失败不影响检索输出。"""
+    if fmt == "rag":
+        qids = [c.get("qid") for c in (out.get("contexts") or []) if c.get("qid") is not None]
+        hits = len(out.get("contexts") or [])
+    else:
+        qids = [r.get("qid") for r in (out.get("rows") or []) if r.get("qid") is not None]
+        hits = int(out.get("hits", len(qids)))
+    rec = {"ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+           "query": query, "mode": mode, "format": fmt, "hits": hits, "qids": qids}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def _log_query(args, query: str, out: dict) -> None:
+    if args.no_query_log:
+        return
+    log_path = Path(args.query_log) if args.query_log else Path(args.db).parent / "query_log.jsonl"
+    _append_query_log(log_path, query, args.mode, args.format, out)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="面经混合检索")
     ap.add_argument("query", nargs="+")
@@ -887,6 +913,9 @@ def main(argv=None) -> int:
     ap.add_argument("--no-relevance-floor", action="store_true",
                     help="关闭弃答（域外问题也会返回结果）")
     ap.add_argument("--db", default=str(OUT_DB))
+    ap.add_argument("--query-log", default=None,
+                    help="本地查询日志 JSONL（缺省写到 --db 同目录 query_log.jsonl）")
+    ap.add_argument("--no-query-log", action="store_true", help="关闭本地查询日志")
     args = ap.parse_args(argv)
     query = " ".join(args.query)
     con = _con(Path(args.db))
@@ -919,6 +948,7 @@ def main(argv=None) -> int:
                                relevance_floor=floor, a_max=args.max_answer_chars,
                                max_context_chars=budget, **extra, **prefer)
             con.close()
+            _log_query(args, query, out)
             print(json.dumps(out, ensure_ascii=False, indent=1))
             return 0
         diag: dict = {}
@@ -962,6 +992,7 @@ def main(argv=None) -> int:
     elif args.mode == "kw":
         # 纯 kw 没有任何相关性下限（bm25 跨查询不可比），如实标注"没判过"
         out["relevance_checked"] = False
+    _log_query(args, query, out)
     print(json.dumps(out, ensure_ascii=False, indent=1))
     return 0
 

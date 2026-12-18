@@ -287,6 +287,53 @@ def test_score_gold_rejects_coordinates_outside_frozen_text(tmp_path):
         conn.close()
 
 
+def test_score_gold_column_coordinates_allow_same_line_questions(tmp_path, monkeypatch):
+    conn, root, _p, prod, items = _setup(tmp_path)
+    try:
+        meta = {"status": "ok", "text_sha256": cg._digest_text(prod),
+                "doc_shape": "编号题库", "split": "dev"}
+        qs = cg.predict_lines(prod)[0]["line_start"]
+        fake_preds = [
+            {"seq": 1, "line_start": qs, "col_start": 1, "line_end": qs + 1,
+             "q": "第一问", "a_nonempty": True},
+            {"seq": 2, "line_start": qs, "col_start": 12, "line_end": qs + 1,
+             "q": "第二问", "a_nonempty": True},
+        ]
+        monkeypatch.setattr(cg, "predict_lines", lambda _text: fake_preds)
+        gold = [
+            _gold_row(qs, qs + 1, q_col_start=1),
+            _gold_row(qs, qs + 1, q_col_start=12),
+        ]
+        res = cg.score_gold({"docs": {"dh1": meta}, "items": gold}, conn, root)
+        assert res["summary"]["matched"] == 2
+        assert res["summary"]["boundary_exact"] == 2 and res["summary"]["ghost_answer"] == 0
+
+        import pytest
+        with pytest.raises(ValueError, match="重复"):
+            cg.score_gold({"docs": {"dh1": meta},
+                           "items": [_gold_row(qs, qs + 1, q_col_start=1),
+                                     _gold_row(qs, qs + 1, q_col_start=1)]},
+                          conn, root)
+    finally:
+        conn.close()
+
+
+def test_score_gold_counts_ghost_answer_when_gold_has_no_answer(tmp_path):
+    conn, root, _p, prod, _items = _setup(tmp_path)
+    try:
+        preds = cg.predict_lines(prod)
+        meta = {"status": "ok", "text_sha256": cg._digest_text(prod),
+                "doc_shape": "编号题库", "split": "dev"}
+        gold = [_gold_row(preds[0]["line_start"], None)]
+        res = cg.score_gold({"docs": {"dh1": meta}, "items": gold}, conn, root)
+        row = res["per_doc"]["dh1"]
+        assert row["ghost_answer"] == 1
+        assert row["boundary_checked"] == 1 and row["boundary_exact"] == 0
+        assert res["summary"]["ghost_answer"] == 1
+    finally:
+        conn.close()
+
+
 def test_score_gold_empty_text_has_explicit_zero_window(tmp_path):
     assert cg._gold_window_bounds({}, "dh-empty", 0) == (0, 0)
     import pytest

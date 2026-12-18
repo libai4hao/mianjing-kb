@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """P3-① search 测试：RRF 融合 + kw 双路由 + hybrid 降级。"""
+import json
 import sqlite3
 
 import pytest
@@ -837,18 +838,39 @@ def test_rag_none_budget_validates_contract2(mini_db):
     assert errors == [], errors
 
 
+def test_append_query_log_records_hits_and_swallows_errors(tmp_path):
+    p = tmp_path / "query_log.jsonl"
+    S._append_query_log(p, "HashMap 扩容", "hybrid", "json",
+                        {"hits": 1, "rows": [{"qid": 7}]})
+    rec = json.loads(p.read_text(encoding="utf-8").splitlines()[0])
+    assert rec["query"] == "HashMap 扩容" and rec["hits"] == 1 and rec["qids"] == [7]
+    S._append_query_log(tmp_path, "bad", "kw", "json", {"hits": 0, "rows": []})
+    assert not (tmp_path / "bad").exists()
+
+
 def test_cli_rag_budget_params(mini_db, capsys):
     db_path = mini_db.execute("PRAGMA database_list").fetchone()[2]
     mini_db.execute("UPDATE questions SET a_text=? WHERE qid=4", ("长" * 3000,))
     mini_db.commit()
     rc = S.main(["手写LRU", "--format", "rag", "--db", db_path,
-                 "--max-context-chars", "none", "--max-answer-chars", "0"])
+                 "--max-context-chars", "none", "--max-answer-chars", "0",
+                 "--no-query-log"])
     assert rc == 0
     import json as _json
     out = _json.loads(capsys.readouterr().out)
     assert out["schema_version"] == "1"
     assert out["max_context_chars"] is None
     assert len(out["contexts"][0]["answer"]) == 3000
+
+
+def test_cli_search_writes_query_log_next_to_db(mini_db, capsys):
+    db_path = mini_db.execute("PRAGMA database_list").fetchone()[2]
+    log = __import__("pathlib").Path(db_path).parent / "query_log.jsonl"
+    rc = S.main(["手写LRU", "--db", db_path, "--format", "rag"])
+    assert rc == 0
+    capsys.readouterr()
+    rec = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
+    assert rec["query"] == "手写LRU" and "qids" in rec
 
 
 def test_cli_rag_invalid_budget_fails(mini_db, capsys):

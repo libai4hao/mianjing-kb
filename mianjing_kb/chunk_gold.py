@@ -91,15 +91,39 @@ def item_bounds(text: str, lines: list[str], span) -> tuple[int, int]:
     return start, end
 
 
+def _line_col(text: str, pos: int) -> tuple[int, int]:
+    """字符偏移 → (1-based 行号, 1-based 列号)。"""
+    pos = max(0, int(pos))
+    line_start = text.rfind("\n", 0, pos) + 1
+    return text.count("\n", 0, pos) + 1, pos - line_start + 1
+
+
 def predict_lines(prod_text: str) -> list[dict]:
-    """现行切题器在管线文本上的预测（行号坐标）。"""
+    """现行切题器在管线文本上的预测（行号 + 起列坐标）。"""
     lines = prod_text.splitlines()
     items = chunker.chunk_v2(prod_text).get("items") or []
     out = []
     for it in items:
-        start, end = item_bounds(prod_text, lines, it.get("span") or (0, 0))
-        out.append({"seq": it.get("seq"), "line_start": start, "line_end": end,
-                    "q": it.get("q") or "", "a_nonempty": bool((it.get("a") or "").strip())})
+        span = it.get("span") or (0, 0)
+        start, end = item_bounds(prod_text, lines, span)
+        try:
+            raw_s = int(span[0])
+        except (TypeError, ValueError, IndexError):
+            raw_s = 0
+        raw_line, raw_col = _line_col(prod_text, raw_s)
+        if raw_line == start and 1 <= start <= len(lines):
+            line_text = lines[start - 1]
+            col = raw_col
+            while col <= len(line_text) and line_text[col - 1].isspace():
+                col += 1
+        elif 1 <= start <= len(lines):
+            line_text = lines[start - 1]
+            col = len(line_text) - len(line_text.lstrip()) + 1
+        else:
+            col = 1
+        out.append({"seq": it.get("seq"), "line_start": start, "col_start": col,
+                    "line_end": end, "q": it.get("q") or "",
+                    "a_nonempty": bool((it.get("a") or "").strip())})
     return out
 
 
@@ -493,6 +517,17 @@ def _gold_window_bounds(meta: dict, dh: str, n_lines: int | None = None) -> tupl
     return ws, we
 
 
+def _gold_col_opt(rec: dict, dh: str) -> int | None:
+    """解析可选的 q_col_start；缺省返回 None，非法/小于 1 直接报错。"""
+    raw = rec.get("q_col_start")
+    if raw is None:
+        return None
+    col = _gold_line_int(raw, "q_col_start", dh)
+    if col < 1:
+        raise ValueError(f"gold 标注集 q_col_start < 1: {dh}:{col}")
+    return col
+
+
 def _is_gold_question_record(rec: dict) -> bool:
     """判断标注行是否为应进入 P/R 的真题；unit_type/is_question 均为必填。
 
@@ -549,16 +584,25 @@ def _validate_gold_annotation(docs: dict, by_doc: dict,
             qs = _gold_line_int(r["q_line_start"], "q_line_start", dh)
             ae_raw = r.get("a_end_line")
             ae_i = None if ae_raw is None else _gold_line_int(ae_raw, "a_end_line", dh)
+            _gold_col_opt(r, dh)
             if qs < 1:
                 raise ValueError(f"gold 标注集 q_line_start < 1: {dh}")
             if ae_i is not None and ae_i < qs:
                 raise ValueError(f"gold 标注集 a_end_line < q_line_start: {dh}:{qs}")
-        seen: set[int] = set()
+        seen_plain: set[int] = set()
+        seen_cols: set[tuple[int, int]] = set()
         for r in by_doc.get(dh) or []:
             qs = _gold_line_int(r["q_line_start"], "q_line_start", dh)
-            if qs in seen:
-                raise ValueError(f"gold 标注集同一文档 q_line_start 重复: {dh}:{qs}")
-            seen.add(qs)
+            col = _gold_col_opt(r, dh)
+            if col is None:
+                if qs in seen_plain or any(q == qs for q, _c in seen_cols):
+                    raise ValueError(f"gold 标注集同一文档 q_line_start 重复: {dh}:{qs}")
+                seen_plain.add(qs)
+            else:
+                if qs in seen_plain or (qs, col) in seen_cols:
+                    raise ValueError(
+                        f"gold 标注集同一文档起点重复: {dh}:{qs}:{col}")
+                seen_cols.add((qs, col))
 
 
 def score_gold(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) -> dict:
@@ -602,45 +646,76 @@ def score_gold(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) ->
         n_lines = len(lines)
         doc_golds = by_doc.get(dh) or []
         ws, we = _gold_window_bounds(meta, dh, n_lines)
-        indexed_golds: list[tuple[dict, int, int | None]] = []
+        indexed_golds: list[tuple[dict, int, int | None, int | None]] = []
         for r in doc_golds:
             qs = _gold_line_int(r["q_line_start"], "q_line_start", dh)
             ae_raw = r.get("a_end_line")
             ae = None if ae_raw is None else _gold_line_int(ae_raw, "a_end_line", dh)
+            qcol = _gold_col_opt(r, dh)
             if qs > n_lines:
                 raise ValueError(
                     f"gold 标注集 q_line_start 超出冻结文本行数 {n_lines}: {dh}:{qs}")
             if ae is not None and ae > n_lines:
                 raise ValueError(
                     f"gold 标注集 a_end_line 超出冻结文本行数 {n_lines}: {dh}:{ae}")
-            indexed_golds.append((r, qs, ae))
+            indexed_golds.append((r, qs, ae, qcol))
         preds_all = predict_lines(prod_text) if n_lines else []
         preds = [p for p in preds_all if ws <= p["line_start"] <= we]
-        gold_rows = [(r, qs, ae) for r, qs, ae in indexed_golds if ws <= qs <= we]
+        gold_rows = [(r, qs, ae, qcol) for r, qs, ae, qcol in indexed_golds
+                     if ws <= qs <= we]
         n_gold_outside_window = len(indexed_golds) - len(gold_rows)
-        qs_counter = collections.Counter(qs for _r, qs, _ae in gold_rows)
-        ps_counter = collections.Counter(p["line_start"] for p in preds)
-        matched = sum((qs_counter & ps_counter).values())
+        pred_by_line: dict[int, list[tuple[int, dict]]] = collections.defaultdict(list)
+        for idx, p in enumerate(preds):
+            pred_by_line[p["line_start"]].append((idx, p))
+        used_preds: set[int] = set()
+        matched_pairs: list[tuple[dict, int, int | None, int | None, dict]] = []
+
+        def _take_pred(gold_item, require_col: bool):
+            _r, qs, _ae, qcol = gold_item
+            for idx, p in pred_by_line.get(qs, []):
+                if idx in used_preds:
+                    continue
+                if require_col and p.get("col_start") != qcol:
+                    continue
+                used_preds.add(idx)
+                return p
+            return None
+
+        for gold_item in gold_rows:
+            if gold_item[3] is None:
+                continue
+            p = _take_pred(gold_item, True)
+            if p is not None:
+                matched_pairs.append((*gold_item, p))
+        for gold_item in gold_rows:
+            if gold_item[3] is not None:
+                continue
+            p = _take_pred(gold_item, False)
+            if p is not None:
+                matched_pairs.append((*gold_item, p))
+        matched = len(matched_pairs)
         n_pred, n_gold = len(preds), len(gold_rows)
         precision = matched / n_pred if n_pred else None
         recall = matched / n_gold if n_gold else None
         # 全漏/全错/负样本切出伪题都应记 0，只有金标与预测同时为空才不计入
         f1 = 2 * matched / (n_pred + n_gold) if (n_pred + n_gold) else None
-        pmap = {}
-        for p in preds:
-            pmap.setdefault(p["line_start"], p["line_end"])
-        checked = exact = 0
-        for _r, qs, ae in gold_rows:
-            if ae is None or qs not in pmap:
-                continue
+        checked = exact = ghost = 0
+        for _r, qs, ae, _qcol, p in matched_pairs:
             checked += 1
-            if pmap[qs] == ae:
+            if ae is None:
+                # 金标无答案：预测也必须无答案；补出幽灵答案计为边界不匹配并单独计数
+                if p.get("a_nonempty"):
+                    ghost += 1
+                else:
+                    exact += 1
+            elif p.get("a_nonempty") and p["line_end"] == ae:
                 exact += 1
         row = {**base, "status": "ok", "window": [ws, we], "n_gold": n_gold, "n_pred": n_pred,
                "matched": matched, "n_gold_outside_window": n_gold_outside_window,
                "precision": round(precision, 4) if precision is not None else None,
                "recall": round(recall, 4) if recall is not None else None,
                "f1": round(f1, 4) if f1 is not None else None,
+               "ghost_answer": ghost,
                "boundary_checked": checked, "boundary_exact": exact,
                "boundary_accuracy": round(exact / checked, 4) if checked else None}
         if n_lines == 0:
@@ -649,7 +724,8 @@ def score_gold(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) ->
         per_doc[dh] = row
         tot["docs_scored"] += 1
         tot["gold_outside_window"] += n_gold_outside_window
-        for k in ("n_gold", "n_pred", "matched", "boundary_checked", "boundary_exact"):
+        for k in ("n_gold", "n_pred", "matched", "ghost_answer",
+                  "boundary_checked", "boundary_exact"):
             tot[k] += row[k]
         if precision is not None:
             macro_p.append(precision)
@@ -659,7 +735,8 @@ def score_gold(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) ->
             macro_f1s.append(f1)
         sk = row["doc_shape"] or "unknown"
         shape_acc[sk]["docs"] += 1
-        for k in ("n_gold", "n_pred", "matched", "boundary_checked", "boundary_exact"):
+        for k in ("n_gold", "n_pred", "matched", "ghost_answer",
+                  "boundary_checked", "boundary_exact"):
             shape_acc[sk][k] += row[k]
 
     def _pr(m: int, p: int, g: int) -> dict:
@@ -670,7 +747,7 @@ def score_gold(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) ->
     by_shape = {}
     for sk, c in sorted(shape_acc.items()):
         d = _pr(c["matched"], c["n_pred"], c["n_gold"])
-        d.update({"docs": c["docs"],
+        d.update({"docs": c["docs"], "ghost_answer": c["ghost_answer"],
                   "boundary_checked": c["boundary_checked"], "boundary_exact": c["boundary_exact"],
                   "boundary_accuracy": (round(c["boundary_exact"] / c["boundary_checked"], 4)
                                         if c["boundary_checked"] else None)})
@@ -683,6 +760,7 @@ def score_gold(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) ->
             "docs_total": len(docs), "docs_scored": tot["docs_scored"],
             "docs_stale": tot["docs_stale"], "docs_empty": tot["docs_empty"],
             "gold_outside_window": tot["gold_outside_window"], **micro,
+            "ghost_answer": tot["ghost_answer"],
             "macro_precision": round(sum(macro_p) / len(macro_p), 4) if macro_p else None,
             "macro_recall": round(sum(macro_r) / len(macro_r), 4) if macro_r else None,
             "macro_f1": round(sum(macro_f1s) / len(macro_f1s), 4) if macro_f1s else None,

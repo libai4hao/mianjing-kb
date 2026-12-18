@@ -44,6 +44,7 @@ COMMANDS = {
     "build-db": "build_db",
     "embed": "embed_questions",
     "search": "search",
+    "feedback": "feedback",
     "llm-smoke": "llm_smoke",
     "label": "batch_label",
     "taxonomy": "kb.taxonomy",
