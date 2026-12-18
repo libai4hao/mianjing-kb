@@ -300,7 +300,8 @@ root 落在语料根内时（如默认的 `31-收件箱`）仍写全 `31-收件�
   ```powershell
   python -m mianjing_kb.spot_audit --n 20 --md "$env:KB_BUILD_DIR\spot_audit_$(Get-Date -Format yyyyMMdd).md" --json-out "$env:KB_BUILD_DIR\spot_audit_last.json"
   ```
-  只从 `record_status='active'` 抽，按 `(answer_source, answer_state)` 分层轮转；样本随机种子写入 JSON/Markdown，
+  只从 `record_status='active'` 抽，优先按已回填的 `source_documents.doc_shape_guess`（035 迁移 +
+  `scripts/backfill_doc_shape.py`）与 `(answer_source, answer_state)` 分层轮转（形态未回填时退化为后两维）；样本随机种子写入 JSON/Markdown，
   逐条对照原文核对「切题 / 答案 / 标签」；每条附 `doc_shape_guess` 启发式形态候选（仅参考，非 gold 标签），
   输出标注为**冒烟检查**（20 题 95% 置信区间约 ±13%，不是质量结论）。
   失败项记录 qid 与原因，回流 `kb feedback <query> --qid <qid> --reason ...` 与台账；发现新增回归/系统性问题修复后再 `refresh`。

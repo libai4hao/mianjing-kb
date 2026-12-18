@@ -957,6 +957,18 @@ def _ensure_record_status_and_dependents_view(conn: sqlite3.Connection) -> None:
     )
 
 
+def _ensure_doc_shape_columns(conn: sqlite3.Connection) -> None:
+    """035：source_documents 补文档形态启发式列（`doc_shape_guess`/`doc_shape_confidence`）。
+
+    仅存 `chunk_seed.guess_doc_shape` 的可解释候选（非人工 gold 标签）；空串 = 尚未回填。
+    回填用 `scripts/backfill_doc_shape.py`，`spot_audit` 据此按形态辅助分层。
+    """
+    for col, decl in (("doc_shape_guess", "TEXT NOT NULL DEFAULT ''"),
+                      ("doc_shape_confidence", "TEXT NOT NULL DEFAULT ''")):
+        if not _column_exists(conn, "source_documents", col):
+            conn.execute(f"ALTER TABLE source_documents ADD COLUMN {col} {decl}")
+
+
 MIGRATIONS = [
     ("001_init", _init_schema),
     ("002_parent_dir", _ensure_parent_dir),
@@ -992,6 +1004,7 @@ MIGRATIONS = [
     ("032_answer_overlay", _ensure_answer_overlay),
     ("033_audit_chain", _ensure_audit_chain),
     ("034_record_status_and_dependents_view", _ensure_record_status_and_dependents_view),
+    ("035_doc_shape_columns", _ensure_doc_shape_columns),
 ]
 
 

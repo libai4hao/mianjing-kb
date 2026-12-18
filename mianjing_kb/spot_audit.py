@@ -78,6 +78,33 @@ def _locate(text: str, q_text: str, a_text: str = "",
     return positions[-1]
 
 
+def _stored_shapes(db_path: Path, doc_hashes: set[str]) -> dict[str, tuple[str, str]]:
+    """取 source_documents 已回填的形态列（035 迁移；列不存在/空串返回空，调用方再启发式兜底）。"""
+    if not doc_hashes:
+        return {}
+    con = sqlite3.connect(kbdb.ro_uri(db_path), uri=True)
+    try:
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "source_documents" not in tables:
+            return {}
+        cols = {r[1] for r in con.execute("PRAGMA table_info(source_documents)")}
+        if "doc_shape_guess" not in cols:
+            return {}
+        conf_col = "doc_shape_confidence" if "doc_shape_confidence" in cols else "''"
+        marks = ",".join("?" for _ in doc_hashes)
+        out = {}
+        for dh, shape, conf in con.execute(
+                f"SELECT doc_hash, COALESCE(doc_shape_guess,''), COALESCE({conf_col},'') "
+                f"FROM source_documents WHERE doc_hash IN ({marks})", tuple(doc_hashes)):
+            if shape:
+                out[str(dh)] = (str(shape), str(conf or "low"))
+        return out
+    except sqlite3.Error:
+        return {}
+    finally:
+        con.close()
+
+
 def _doc_meta(db_path: Path, doc_hashes: set[str]) -> dict[str, dict]:
     """取样本涉及文档的 md_rel/category（只读，供形态候选画像用）。"""
     if not doc_hashes:
@@ -168,14 +195,20 @@ def _source_excerpt(db_path: Path, doc_hash: str, q_text: str,
     return f"（原文：{rel}）\n{text[start:pos + 420]}"
 
 
-def _pick_stratified(rows: list[sqlite3.Row], n: int, rng: random.Random) -> list:
-    """按 (answer_source, answer_state) 分层轮转抽样，层内顺序由 rng 决定（可复现）。"""
+def _pick_stratified(rows: list, n: int, rng: random.Random) -> list:
+    """按 (形态候选, answer_source, answer_state) 分层轮转抽样；形态未回填时退化为后两维。
+
+    层内顺序由 rng 决定（可复现）。行的形态来自 `source_documents.doc_shape_guess`（035 回填列），
+    没有该列/空串时不参与分层，保持旧抽样行为。
+    """
     if n <= 0 or not rows:
         return []
-    strata: dict[tuple[str, str], list] = {}
+    strata: dict[tuple[str, ...], list] = {}
     for r in rows:
-        key = ((r["answer_source"] if "answer_source" in r.keys() else "") or "source",
-               (r["answer_state"] if "answer_state" in r.keys() else "") or "unknown")
+        shape = (r.get("doc_shape_persisted") if isinstance(r, dict) else "") or ""
+        key_part = (shape,) if shape else ()
+        key = key_part + ((r["answer_source"] if "answer_source" in r.keys() else "") or "source",
+                          (r["answer_state"] if "answer_state" in r.keys() else "") or "unknown")
         strata.setdefault(key, []).append(r)
     keys = sorted(strata)
     rng.shuffle(keys)
@@ -220,13 +253,25 @@ def sample(db_path: Path | str | None = None, n: int = DEFAULT_N,
         ).fetchall()
     finally:
         con.close()
+    stored = _stored_shapes(path, {str(r["doc_hash"] or "") for r in rows})
+    rows = [dict(r) for r in rows]
+    for r in rows:
+        r["doc_shape_persisted"] = stored.get(str(r["doc_hash"] or ""), ("", ""))[0]
     n = max(0, min(int(n), len(rows)))
     picked = _pick_stratified(rows, n, rng)
-    shapes = _guess_shapes(path, {str(r["doc_hash"] or "") for r in picked}, source_root)
+    missing = {str(r["doc_hash"] or "") for r in picked
+               if not stored.get(str(r["doc_hash"] or ""))}
+    shapes = _guess_shapes(path, missing, source_root)
     records = []
     for r in picked:
         rec = dict(r)
-        shape, conf = shapes.get(str(r["doc_hash"] or ""), ("未知", "low"))
+        dh = str(r["doc_hash"] or "")
+        if stored.get(dh):
+            shape, conf = stored[dh]
+            rec["doc_shape_source"] = "db"
+        else:
+            shape, conf = shapes.get(dh, ("未知", "low"))
+            rec["doc_shape_source"] = "heuristic"
         rec["doc_shape_guess"] = shape
         rec["doc_shape_confidence"] = conf
         rec["source_excerpt"] = _source_excerpt(
@@ -253,7 +298,8 @@ def render_markdown(data: dict) -> str:
     lines = [
         "# refresh 前独立随机抽检工作表（冒烟检查）", "",
         f"- 口径：{data.get('smoke_note') or SMOKE_NOTE.format(n=n)}",
-        f"- 抽样：仅 `record_status=active`；按 (answer_source, answer_state) 分层轮转；"
+        f"- 抽样：仅 `record_status=active`；按 (doc_shape_guess, answer_source, answer_state) "
+        f"分层轮转（形态未回填时退化为后两维）；"
         f"本次分层：{json.dumps(data.get('strata') or {}, ensure_ascii=False)}；"
         f"形态候选（启发式 `doc_shape_guess`，非 gold 标签）："
         f"{json.dumps(data.get('strata_by_shape') or {}, ensure_ascii=False)}",

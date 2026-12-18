@@ -6,6 +6,10 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-19（文档形态持久化 + 迁移 035）
+
+- **新增迁移 `035_doc_shape_columns`**：`source_documents` 增加 `doc_shape_guess`/`doc_shape_confidence`（启发式候选，非人工 gold 标签）。新增 `scripts/backfill_doc_shape.py`（dry-run 默认，`--apply` 先备份再回填）；`spot_audit` 优先读该列并按 `(doc_shape_guess, answer_source, answer_state)` 分层，输出 `doc_shape_source`。现网 `kb.sqlite` 已迁移/回填 1,295 篇（integrity ok），补迁移/回填/分层测试与 docs/04/29/32/33。
+
 ## 2026-12-19（G9 基线初始化脚本）
 
 - **新增 `scripts/seed_golden_baseline.py`**：对已发布库只读重跑 Golden Query（按 `vec_questions` 自动选 hybrid/kw），校验全审、无 stale/hidden、Recall@5≥0.40 后原子写入 `build/golden_baseline.json`；已有基线默认拒绝覆盖（`--force` 才重建）。已在现网 `面经库.db` 生成基线：hybrid，44 条可记分，Recall@5 0.5341，与 `verify_report.json` 一致。补单测与 `docs/73` 说明。

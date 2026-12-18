@@ -110,3 +110,29 @@ def test_sample_reports_doc_shape_guess(tmp_path):
     assert rec["doc_shape_confidence"] in ("high", "medium", "low")
     assert data["strata_by_shape"][rec["doc_shape_guess"]] == 1
     assert "doc_shape_guess=" in sa.render_markdown(data)
+
+
+def test_pick_stratified_uses_persisted_doc_shape(tmp_path):
+    """035 回填列存在时，分层键含 doc_shape_guess；结果标 doc_shape_source=db。"""
+    p = tmp_path / "kb4.sqlite"
+    con = sqlite3.connect(p)
+    con.executescript("""
+    CREATE TABLE questions(qid INTEGER PRIMARY KEY, doc_hash TEXT, seq INTEGER, q_text TEXT,
+      a_text TEXT, qtype TEXT, difficulty TEXT, topic TEXT, tags TEXT, answer_state TEXT,
+      answer_source TEXT, record_status TEXT);
+    CREATE TABLE document_products(doc_hash TEXT PRIMARY KEY, md_rel TEXT);
+    CREATE TABLE source_documents(doc_hash TEXT PRIMARY KEY, category TEXT,
+      doc_shape_guess TEXT DEFAULT '', doc_shape_confidence TEXT DEFAULT '');
+    """)
+    for i, (dh, shape) in enumerate([("d1", "编号题库"), ("d2", "编号题库"),
+                                      ("d3", "标题问答"), ("d4", "标题问答")], 1):
+        con.execute("INSERT INTO questions VALUES (?,?,1,'题干？','答','八股','中','Java','',"
+                    "'ok','source','active')", (i, dh))
+        con.execute("INSERT INTO document_products VALUES (?,NULL)", (dh,))
+        con.execute("INSERT INTO source_documents VALUES (?, '题库', ?, 'high')", (dh, shape))
+    con.commit()
+    con.close()
+    data = sa.sample(p, n=2, seed=5, source_root=tmp_path)
+    assert {r["doc_shape_guess"] for r in data["records"]} == {"编号题库", "标题问答"}
+    assert all(r["doc_shape_source"] == "db" for r in data["records"])
+    assert data["strata_by_shape"] == {"编号题库": 1, "标题问答": 1}
