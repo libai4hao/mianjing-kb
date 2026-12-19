@@ -158,7 +158,8 @@ RE_COLON_NUM = re.compile(r'^\s*(?:#{1,6}\s+)?(\d{1,3})\s*[:：]\s*(\S.*?)\s*$')
 RE_ROUND_HEADER = re.compile(
     r'^(?:HR|hr|HR面|hr面|一面|二面|三面|四面|终面|总监面|交叉面|主管面|技术面|业务面|综合面|'
     r'电话面|视频面|现场面|笔试|初面|复面|leader面|Leader面|经理面|项目面|基础面|算法面)$')
-RE_BULLET_NARRATIVE = re.compile(r'^(?:全程|记不太清|记不清|不太清楚|不太懂)')
+RE_BULLET_NARRATIVE = re.compile(
+    r'^(?:全程|记不太清|记不清|不太清楚|不太懂|基本上|以下应该|一面等|面LZ)')
 RE_BULLET_SKILL = re.compile(
     r'^(?:熟悉|掌握|精通|了解|负责|参与|具备|熟练|善于|擅长|主要工作|工作经历|项目经历|教育背景|'
     r'个人评价|自我评价|技能清单)')
@@ -1256,16 +1257,36 @@ def _is_narrative_bullet(s: str) -> bool:
     """面经清单里的叙述性自述条目（“全程自己讲了很多”“记不太清楚了…”）不是题。"""
     if RE_BULLET_NARRATIVE.match(s):
         return True
-    if (re.search(r'我|自己|LZ|lz|楼主|本人', s)
-            and not re.search(
-                r'[?？]|什么|如何|怎么|为什么|哪些|哪几|区别|实现|原理|作用|介绍|讲讲|讲一下|说一下|谈谈|说说|了解',
-                s)):
+    qcue = r'[?？]|什么|如何|怎么|为什么|哪些|哪几|区别|实现|原理|作用|介绍|讲讲|讲一下|说一下|谈谈|说说'
+    if re.search(r'我|自己|LZ|lz|楼主|本人', s) and not re.search(qcue, s):
+        return True
+    if re.match(r'^(?:面试官|楼主|没有.{0,12}(?:背景|竞赛))', s) and not re.search(qcue, s):
         return True
     return False
 
 
 def _is_round_header(s: str) -> bool:
     return bool(RE_ROUND_HEADER.match(s))
+
+
+def _qlist_para_gap(lines: List[str]) -> int:
+    """题单文档的段落边界空行阈值：取最常见的行间空行数；若正文每行之间本来就有
+    2 个空行（PDF 转文本常见），则把阈值抬到主导间距 +1，避免把正常折行拆开。"""
+    gaps: List[int] = []
+    blanks = 0
+    first = True
+    for ln in lines:
+        if ln.strip():
+            if not first:
+                gaps.append(blanks)
+            first = False
+            blanks = 0
+        else:
+            blanks += 1
+    if not gaps:
+        return 2
+    dominant = Counter(gaps).most_common(1)[0][0]
+    return 2 if dominant <= 1 else dominant + 1
 
 
 def _is_qlist_fig_or_rule(s: str) -> bool:
@@ -1803,7 +1824,9 @@ def _rejoin_stem_continuations(lines: List[str], kinds: List[str], watermark: se
 def _assemble_blocks(md_text: str, lines: List[str], starts: List[int], kinds: List[str],
                      watermark: set, bounds: List[dict], consumed: set,
                      hier_section_lines: set,
-                     inline_tails: Dict[int, str]) -> Tuple[List[dict], List[dict], List[Tuple[str, int]]]:
+                     inline_tails: Dict[int, str], *,
+                     qlist_mode: bool = False,
+                     ) -> Tuple[List[dict], List[dict], List[Tuple[str, int]]]:
     """答案切分 + 组块（纯函数，2026-12-15 从 chunk() 抽出）。
 
     按 bounds 把文档切成块：答案区剔除页码/目录/水印/章节标题（→ leftovers），
@@ -1878,7 +1901,9 @@ def _assemble_blocks(md_text: str, lines: List[str], starts: List[int], kinds: L
             elif kinds[j] == "text" and lines[j].strip() in watermark:
                 why = "水印"
             if why:
-                if j == first_content:
+                # 纯题单文档（无答案）里，题与题之间的轮次/小节标题不是“答案被吞”，
+                # 不计入 head_drops（仍进 leftovers 扣除区）。
+                if j == first_content and not (qlist_mode and why == "章节标题"):
                     head_drops.append((why, j))
                 if exc_runs and exc_runs[-1][0] == why and exc_runs[-1][2] == j:
                     exc_runs[-1] = (why, exc_runs[-1][1], j + 1)
@@ -1932,6 +1957,7 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
     # 12-19 复核：两种整篇题单门控（`- ` 列表题 / `1：` 冒号编号），只对命中文档启用
     bullet_qlist_doc = _is_bullet_qlist_doc(lines)
     colon_qlist_doc = bool(not bullet_qlist_doc and _is_colon_qlist_doc(lines))
+    qlist_para_gap = _qlist_para_gap(lines) if (bullet_qlist_doc or colon_qlist_doc) else 2
     # 句中问号行被摘掉的尾巴（行号 → 文本），组块时放回答案区首行。
     inline_tails: Dict[int, str] = {}
     # head_drops（题干后首行被当成水印/页码吞掉的记录）由 _assemble_blocks 产出。
@@ -1961,13 +1987,17 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
     next_nonblank = 0               # #82：连续空行 run 的下一个非空行缓存（只扫一次）
     bullet_cont_ok = False          # 列表题单：上一题还能接续行（折行题干）
     colon_cont_ok = False           # 冒号题单：同上
+    qlist_consumed: set = set()     # 题单折行续段：已并入题干，组装时不再进答案区/算丢行
+    blank_run = 0
     for i, ln in enumerate(lines):
         s0 = ln.strip()
-        if (not s0 and (bullet_qlist_doc or colon_qlist_doc)
-                and i > 0 and not lines[i - 1].strip()):
-            # 连续空行（≥2）视为段落边界：折行题干只在单空行分隔的同一段内接续。
-            bullet_cont_ok = False
-            colon_cont_ok = False
+        if not s0:
+            blank_run += 1
+            if (bullet_qlist_doc or colon_qlist_doc) and blank_run >= qlist_para_gap:
+                bullet_cont_ok = False
+                colon_cont_ok = False
+        else:
+            blank_run = 0
         if s0 and bullet_qlist_doc:
             bm = RE_BULLET_LINE.match(ln)
             if bm:
@@ -1984,13 +2014,13 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
                 prev_blank = False
                 last_problem_mark = False
                 continue
-            if _is_round_header(s0) or _looks_section_line(s0) or _is_qlist_fig_or_rule(s0):
+            if _is_round_header(s0) or _looks_section_line(s0) or _is_qlist_fig_or_rule(s0) or RE_BOLD_LINE.match(s0):
                 kinds[i] = "section"
                 bullet_cont_ok = False
                 last_qid = None
                 prev_blank = False
                 continue
-            if bullet_cont_ok and bounds and kinds[i] == "text":
+            if bullet_cont_ok and bounds and kinds[i] in ("text", "code"):
                 qid, prev = bounds[-1]["parts"][-1]
                 prev_s = prev.rstrip()
                 # 上一条已是完整问句（问号收尾）或两条都是短标签（如“自我介绍”后接
@@ -2003,6 +2033,7 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
                     continue
                 bounds[-1]["parts"][-1] = (qid, _join_stem(prev, s0))
                 kinds[i] = "section"            # 已并入题干：不再进答案区
+                qlist_consumed.add(i)
                 prev_blank = False
                 continue
             kinds[i] = "section"
@@ -2021,15 +2052,16 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
                 prev_blank = False
                 last_problem_mark = False
                 continue
-            if _is_round_header(s0) or _looks_section_line(s0) or _is_qlist_fig_or_rule(s0):
+            if _is_round_header(s0) or _looks_section_line(s0) or _is_qlist_fig_or_rule(s0) or RE_BOLD_LINE.match(s0):
                 kinds[i] = "section"
                 colon_cont_ok = False
                 prev_blank = False
                 continue
-            if colon_cont_ok and bounds and kinds[i] == "text":
+            if colon_cont_ok and bounds and kinds[i] in ("text", "code"):
                 qid, prev = bounds[-1]["parts"][-1]
                 bounds[-1]["parts"][-1] = (qid, _join_stem(prev, s0))
                 kinds[i] = "section"
+                qlist_consumed.add(i)
                 prev_blank = False
                 continue
             kinds[i] = "section"
@@ -2514,11 +2546,13 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
 
     # ---- D1 题干续行回接：悬空题干 + 问句形态短续行 → 并入题干 ----
     bounds, consumed = _rejoin_stem_continuations(lines, kinds, watermark, bounds)
+    consumed |= qlist_consumed
 
     # ---- 组块 + leftovers（答案切分）----
     blocks, leftovers, head_drops = _assemble_blocks(
         md_text, lines, starts, kinds, watermark, bounds, consumed,
-        hier_section_lines, inline_tails)
+        hier_section_lines, inline_tails,
+        qlist_mode=bullet_qlist_doc or colon_qlist_doc)
 
     # 诊断（不改切题结果）：`_match_question` 命中却最终没有成为任何 bound、也没被
     # D1 续行回接消费掉的编号行。规模大但成因杂（章节说明 / 答案列举 / hier_section

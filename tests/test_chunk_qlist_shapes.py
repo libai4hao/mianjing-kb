@@ -89,6 +89,55 @@ def test_bullet_qlist_keeps_arrow_algorithm_stem():
     assert any("3->2->1" in q for q in qs)
 
 
+def test_bullet_qlist_bold_section_and_narrative_bullets():
+    """粗体小节不进题干；叙述性 bullet（基本上/面LZ/等了通知/没有竞赛背景）不成题。"""
+    md = (
+        "一面\n"
+        "- 自我介绍\n"
+        "- 聊聊项目经历\n"
+        "**C++基础**\n"
+        "- C++11?移动语义?\n"
+        "- 多态?虚函数?\n"
+        "二面\n"
+        "- 一面等了10 分钟后通知二面\n"
+        "- 简单自我介绍\n"
+        "- 基本上简历上的项目问了个遍,比较个性化仅供参考。\n"
+        "- 面LZ 的面试官在之后了解到是负责人,问了挺多CV 的东西。\n"
+        "- 为什么不做安卓?\n"
+        "- 职业规划?\n"
+    )
+    qs = _qs(md)
+    assert qs == ["自我介绍", "聊聊项目经历", "C++11?移动语义?", "多态?虚函数?", "简单自我介绍", "为什么不做安卓?", "职业规划?"]
+
+
+def test_bullet_qlist_pdf_double_blank_still_joins_continuation():
+    """PDF 转文本每行之间本来就有 2 个空行时，折行题干仍要接续（不被当段落边界）。"""
+    md = "\n\n".join([
+        "一面", "- 手撕算法:输入3->2->1", "输出1->2->3", "二面",
+        "- 自我介绍", "- 为什么跳槽", "- 期望薪资", "- 职业规划", "- 有什么问题",
+    ]) + "\n"
+    qs = _qs(md)
+    assert any("3->2->1输出1->2->3" in q for q in qs)
+
+
+def test_bullet_qlist_double_blank_paragraph_boundary_not_joined():
+    """单空行文档里，2 个连续空行后的段落不属于折行题干。"""
+    md = (
+        "一面\n"
+        "- 自我介绍\n"
+        "- 为什么跳槽\n"
+        "- 期望薪资\n"
+        "- 职业规划\n"
+        "- 有什么问题\n"
+        "- 对面试官有什么想问的\n"
+        "\n\n"
+        "经历两轮技术面,简单分享一下面试过程。\n"
+        "二面\n"
+    )
+    qs = _qs(md)
+    assert qs[-1] == "对面试官有什么想问的"
+
+
 def test_non_qlist_arrow_question_still_dropped_by_code_fragment():
     """非题单文档不享受跳过：只有一道带 `->` 的编号行仍按代码碎片处理。"""
     md = "1. 请看下面的例子:3->2->1\n"
