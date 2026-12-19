@@ -6,6 +6,14 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-19（外部评审补丁 4：G9 接线补强与阈值回放）
+
+- **G9 回归比较改为显式 `baseline_path` 开关**：`g9_golden_queries` 不传 `baseline_path` 不做回归比较、不返回 `per_query`（发布后 `_stamp_verify_report` 的 `run_gates(online)` 因此不再拿新基线和自己比，也不把 50 条逐条明细塞进 `verify_report`）；主路径与 `--swap-only` 显式传 `build/golden_baseline.json`。
+- **放行开关留痕**：`--accept-golden-regression` 原因至少 8 个字符（不足在拿锁前返回 ABORT/2）；回归 FAIL 提示带放行用法；原因写入发布清单 `golden` 摘要与 `refresh_log.jsonl`（`golden_regression_accepted`），`--swap-only` 复核时以本次实跑结果更新清单摘要。
+- **基线历史**：发布成功且 G9 PASS 后由 `_save_golden_baseline` 写 `build/golden_baseline.json` 并在 `build/golden_baselines/` 留历史（最近 10 份，清理最旧）；写失败只进 warnings，不回滚已完成切换。
+- **阈值回放实测**：`INTEGRATION.md` 原回放脚本 `ER.load_queries("eval/golden_queries.yaml")` 传字符串会抛 `AttributeError`（需 `Path(...)`）；修正后在现网只读回放 `rollback/` 4 份库（12-16/12-18/12-19/online）均 hybrid 0.5341、44 条可记分、逐条 0 变化（无回归、无误报），旧快照无需手工加载向量扩展（`search._con` 已自动加载）。12-15 快照不在 `rollback/` 且金标口径已变，无法回放 0.6023→0.5341。
+- **文档核对**：评审提到的 `docs/73`/`docs/71`/`docs/33` G9 WARN 措辞与矛盾已在上一轮统一（`consistency_check --docs-only` 兜底），本轮只补原因长度/历史基线/verify_report 口径。
+
 ## 2026-12-19（本会话提交复核修复）
 
 - `db._mirror_backup`：`mdir.mkdir` 移入异常保护内，`KB_BACKUP_MIRROR_MODE=warn` 时镜像根目录不可创建也只告警不阻断（补测试）。

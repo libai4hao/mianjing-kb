@@ -37,7 +37,7 @@ def mini_env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "QUESTION_MD_DIR", corpus / "20-题库MD")
     # 迷你库只有 1 题，跑真实 Golden Query 会因 50 条期望项全缺失而按硬门 FAIL；
     # refresh 链路测试只验证门禁接线，G9 自身行为由 test_golden_gate 单独覆盖。
-    monkeypatch.setattr(rf, "g9_golden_queries", lambda _shadow: {
+    monkeypatch.setattr(rf, "g9_golden_queries", lambda _shadow, **_kw: {
         "id": "G9", "name": "Golden Query 检索质量", "level": "硬", "state": "PASS",
         "details": ["stub"], "detail": {}, "sql": "", "fails": []})
 
@@ -78,7 +78,7 @@ def mini_env(tmp_path, monkeypatch):
     kb.close()
 
 
-def _fail_gates(_shadow):
+def _fail_gates(_shadow, **_kw):
     return [{"id": "G1", "name": "源-库全覆盖", "level": "硬", "state": "FAIL",
              "fails": [1], "detail": {}, "sql": ""}]
 
@@ -88,11 +88,42 @@ def test_full_path_swap(mini_env):
     build = mini_env["build"]
     assert not (build / "面经库_shadow.db").exists()          # 影子已换名
     assert mini_env["online"].exists()
+    manifest = json.loads((build / rf.PUBLISH_MANIFEST).read_text(encoding="utf-8"))
+    assert "golden" in manifest and "per_query" not in manifest["golden"]
     con = sqlite3.connect(str(mini_env["online"]))
     assert con.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 1
     con.close()
     # 旧库侧车已清（fixture 里 online 从未带侧车，切换后也不应出现）
     assert not Path(str(mini_env["online"]) + "-wal").exists()
+
+
+def test_main_wires_golden_baseline_history_and_accept_reason(mini_env, monkeypatch):
+    """主路径显式传 baseline_path（回归门生效）、发布后写基线+历史；verify_report 不传、不做回归。"""
+    calls = []
+
+    def spy(shadow, **kw):
+        calls.append(kw)
+        gates = _all_pass(None)
+        for g in gates:
+            if g["id"] == "G9":
+                g["detail"] = {"recall_at_5": 0.6, "mode": "kw", "per_query": {"q1": 0.6}}
+        return gates
+
+    monkeypatch.setattr(rf, "run_gates", spy)
+    reason = "切换嵌入模型，已人工复核"
+    assert rf.main(["--accept-golden-regression", reason]) == 0
+    build = mini_env["build"]
+    assert calls[0]["baseline_path"] == build / "golden_baseline.json"
+    assert calls[0]["accept_golden_regression"] == reason
+    assert calls[1] == {}                                      # _stamp_verify_report 的调用
+    base = json.loads((build / "golden_baseline.json").read_text(encoding="utf-8"))
+    assert base["per_query"] == {"q1": 0.6}
+    assert len(list((build / rf.GOLDEN_BASELINE_DIR).glob("golden_baseline-*.json"))) == 1
+    manifest = json.loads((build / rf.PUBLISH_MANIFEST).read_text(encoding="utf-8"))
+    assert manifest["golden"]["recall_at_5"] == 0.6
+    assert "per_query" not in manifest["golden"]
+    last_log = json.loads((build / rf.LOG_NAME).read_text(encoding="utf-8").splitlines()[-1])
+    assert last_log["golden_regression_accepted"] == reason
 
 
 def test_swap_writes_verify_report_bound_to_post_swap_files(mini_env):
@@ -290,7 +321,7 @@ def test_copy_vec_aligned_not_misaligned(tmp_path):
     assert "对齐" not in out.get("detail", "")
 
 
-def _all_pass(_shadow):
+def _all_pass(_shadow, **_kw):
     return [{"id": gid, "name": gid, "level": "硬", "state": "PASS",
              "fails": [], "detail": {}, "sql": ""} for gid in rf.REQUIRED_GATES]
 
@@ -302,7 +333,7 @@ def test_unknown_gate_state_fails(mini_env, monkeypatch, capsys):
     gates = _all_pass(None)
     gates[1]["state"] = "ERROR"
 
-    monkeypatch.setattr(rf, "run_gates", lambda _s: gates)
+    monkeypatch.setattr(rf, "run_gates", lambda _s, **_kw: gates)
     assert rf.main([]) == 1
     out = capsys.readouterr().out
     assert '"verdict": "FAIL"' in out and "未知状态" in out
@@ -310,7 +341,7 @@ def test_unknown_gate_state_fails(mini_env, monkeypatch, capsys):
 
 
 def test_missing_gate_fails(mini_env, monkeypatch):
-    monkeypatch.setattr(rf, "run_gates", lambda _s: _all_pass(None)[:3])
+    monkeypatch.setattr(rf, "run_gates", lambda _s, **_kw: _all_pass(None)[:3])
     assert rf.main([]) == 1
 
 

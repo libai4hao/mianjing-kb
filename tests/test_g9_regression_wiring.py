@@ -1,0 +1,135 @@
+# -*- coding: utf-8 -*-
+"""G9 回归门接线测试：baseline_path 显式开关、放行原因、清单摘要与基线历史。
+
+不依赖真实库：eval_retrieval 用假实现替换，REPO_ROOT 指到临时目录。
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from mianjing_kb import eval_retrieval as ER  # noqa: E402
+from mianjing_kb import golden_regress as GR  # noqa: E402
+from mianjing_kb import refresh as R  # noqa: E402
+
+
+def _res(recall: float, n: int = 50, *, per: dict | None = None, **over) -> dict:
+    per = per if per is not None else {f"q{i}": recall for i in range(n)}
+    out = {"recall_at_5": round(sum(per.values()) / len(per), 4), "reviewed_count": n,
+           "queries": n, "scored_queries": n, "stale_expectations": [],
+           "hidden_expectations": [], "reanchored_expectations": [],
+           "details": [{"query": q, "recall_at_5": v} for q, v in per.items()]}
+    out.update(over)
+    return out
+
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    (tmp_path / "eval").mkdir()
+    (tmp_path / "eval" / "golden_queries.yaml").write_text("queries: []\n", encoding="utf-8")
+    monkeypatch.setattr(R, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(ER, "load_queries", lambda p: [])
+    state = {"res": _res(0.6)}
+    monkeypatch.setattr(ER, "evaluate_golden", lambda *a, **k: state["res"])
+    return tmp_path, state
+
+
+def test_without_baseline_path_no_regression_and_no_per_query(env):
+    """发布后写 verify_report 的调用不传 baseline_path：不做回归比较，也不带逐条明细。"""
+    tmp, state = env
+    g = R.g9_golden_queries(tmp / "shadow.db")
+    assert g["state"] == "PASS"
+    assert "per_query" not in g["detail"] and "regression" not in g["detail"]
+    assert not any("regression=" in d for d in g["details"])
+
+
+def test_first_publish_with_baseline_path_passes_and_records_per_query(env):
+    tmp, state = env
+    g = R.g9_golden_queries(tmp / "shadow.db", baseline_path=tmp / "golden_baseline.json")
+    assert g["state"] == "PASS"
+    assert len(g["detail"]["per_query"]) == 50
+    assert any("regression=skipped" in d for d in g["details"])
+
+
+def test_regression_fails_and_message_points_to_override(env):
+    tmp, state = env
+    bl = tmp / "golden_baseline.json"
+    GR.save_baseline(bl, {f"q{i}": 0.6 for i in range(50)}, "kw")
+    state["res"] = _res(0.5)                                   # 均值降 0.1，仍高于 0.40
+    g = R.g9_golden_queries(tmp / "shadow.db", baseline_path=bl)
+    assert g["state"] == "FAIL"
+    assert any("均值" in f for f in g["fails"])
+    assert any("--accept-golden-regression" in f for f in g["fails"])
+
+
+def test_accept_reason_overrides_regression_only(env):
+    tmp, state = env
+    bl = tmp / "golden_baseline.json"
+    GR.save_baseline(bl, {f"q{i}": 0.6 for i in range(50)}, "kw")
+    state["res"] = _res(0.5)
+    reason = "换嵌入模型，已复核"
+    g = R.g9_golden_queries(tmp / "shadow.db", baseline_path=bl, accept_regression=reason)
+    assert g["state"] == "PASS"
+    assert g["detail"]["regression_accepted"] == reason
+    assert any("ACCEPTED" in d or "accepted" in d for d in g["details"])
+    # 绝对线不可放行
+    state["res"] = _res(0.3)
+    g2 = R.g9_golden_queries(tmp / "shadow.db", baseline_path=bl, accept_regression=reason)
+    assert g2["state"] == "FAIL" and any("< 0.4" in f for f in g2["fails"])
+    # stale / hidden / 未全审不可放行
+    state["res"] = _res(0.6, stale_expectations=["x"])
+    g3 = R.g9_golden_queries(tmp / "shadow.db", baseline_path=bl, accept_regression=reason)
+    assert g3["state"] == "FAIL" and any("已不在库内" in f for f in g3["fails"])
+    state["res"] = _res(0.6, hidden_expectations=["x"])
+    g4 = R.g9_golden_queries(tmp / "shadow.db", baseline_path=bl, accept_regression=reason)
+    assert g4["state"] == "FAIL" and any("隐藏" in f for f in g4["fails"])
+    state["res"] = _res(0.6, reviewed_count=2)
+    g5 = R.g9_golden_queries(tmp / "shadow.db", baseline_path=bl, accept_regression=reason)
+    assert g5["state"] == "FAIL" and any("尚未全量人工审核" in f for f in g5["fails"])
+
+
+def test_save_baseline_only_after_pass_and_prunes_history(tmp_path, monkeypatch):
+    gates = [{"id": "G9", "state": "PASS",
+              "detail": {"mode": "hybrid", "per_query": {"a": 0.5, "b": 1.0}}}]
+    hist = tmp_path / R.GOLDEN_BASELINE_DIR
+    hist.mkdir()
+    for i in range(R.GOLDEN_BASELINE_KEEP + 2):
+        (hist / f"golden_baseline-20200101-0000{i:02d}.json").write_text("{}", encoding="utf-8")
+    assert R._save_golden_baseline(tmp_path, gates, note="t") is None
+    files = sorted(p.name for p in hist.glob("golden_baseline-*.json"))
+    assert len(files) == R.GOLDEN_BASELINE_KEEP
+    assert "golden_baseline-20200101-000000.json" not in files    # 最旧的历史被裁掉
+    base = GR.load_baseline(tmp_path / GR.DEFAULT_BASELINE_NAME)
+    assert base["mode"] == "hybrid" and base["per_query"] == {"a": 0.5, "b": 1.0}
+
+    before = (tmp_path / GR.DEFAULT_BASELINE_NAME).read_text(encoding="utf-8")
+    bad = [{"id": "G9", "state": "FAIL", "detail": {"per_query": {"a": 0.0}}}]
+    assert "未更新" in R._save_golden_baseline(tmp_path, bad, note="t")
+    assert (tmp_path / GR.DEFAULT_BASELINE_NAME).read_text(encoding="utf-8") == before
+
+    def boom(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(R.GR, "save_baseline", boom)
+    msg = R._save_golden_baseline(tmp_path, gates, note="t")
+    assert msg and "写入失败" in msg and "disk full" in msg
+
+
+def test_manifest_summary_has_no_per_query():
+    gates = [{"id": "G9", "state": "PASS",
+              "detail": {"recall_at_5": 0.6, "mode": "hybrid", "per_query": {"a": 1.0},
+                         "regression": {"mean_drop": 0.0}, "regression_accepted": "换模型原因说明"}}]
+    s = R._golden_summary(gates)
+    assert "per_query" not in s and s["recall_at_5"] == 0.6 and "regression" in s
+    assert s["regression_accepted"] == "换模型原因说明"
+
+
+def test_short_accept_reason_is_rejected_before_any_lock(capsys):
+    assert R.main(["--accept-golden-regression", "短"]) == 2
+    out = capsys.readouterr().out
+    assert "至少 8 个字符" in out and "ABORT" in out

@@ -66,6 +66,10 @@ SHRINK_MAX_DROP_RATIO = 0.02        # 题目数降幅超过 2% → FAIL
 SHRINK_MAX_ANSWER_SHRINK_RATIO = 0.01  # 共有题里答案明显变短（<60% 原长或变空）超过 1% → FAIL
 SHRINK_ANSWER_KEEP_RATIO = 0.6
 SHRINK_MIN_SAMPLE = 50
+# G9 回归门：基线 = 上次成功发布时的逐条 Recall@5（见 golden_regress.py）。
+GOLDEN_BASELINE_DIR = "golden_baselines"   # 每次发布留一份历史基线，供阈值回放/复盘
+GOLDEN_BASELINE_KEEP = 10
+ACCEPT_REASON_MIN_LEN = 8                  # --accept-golden-regression 的原因至少 8 个字符
 
 
 def _atomic_write_json(path: Path, data: dict) -> None:
@@ -360,6 +364,32 @@ def _gate_input_identities(build_dir: Path) -> dict:
     return inputs
 
 
+def _golden_summary(gates: list[dict]) -> dict:
+    """发布清单里的 G9 摘要：召回、通道、回归比较结果、放行原因；不含逐条明细。"""
+    g9 = next((g for g in gates if g.get("id") == "G9"), {})
+    return {k: v for k, v in (g9.get("detail") or {}).items() if k != "per_query"}
+
+
+def _save_golden_baseline(build_dir: Path, gates: list[dict], note: str) -> str | None:
+    """发布成功后把本次 G9 逐条结果写成新基线，并留一份历史；失败只返回告警文本，不影响已完成的发布。"""
+    g9 = next((g for g in gates if g.get("id") == "G9"), {})
+    d = g9.get("detail") or {}
+    per_query = d.get("per_query")
+    if g9.get("state") != "PASS" or not per_query:
+        return "G9 无逐条结果，回归基线未更新"
+    try:
+        GR.save_baseline(build_dir / GR.DEFAULT_BASELINE_NAME, per_query,
+                         d.get("mode") or "kw", note=note)
+        hist = build_dir / GOLDEN_BASELINE_DIR
+        GR.save_baseline(hist / f"golden_baseline-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}.json",
+                         per_query, d.get("mode") or "kw", note=note)
+        for old in sorted(hist.glob("golden_baseline-*.json"))[:-GOLDEN_BASELINE_KEEP]:
+            old.unlink(missing_ok=True)
+    except Exception as ex:  # noqa: BLE001 —— 切换已成功，基线写失败只降级为告警
+        return f"G9 回归基线写入失败：{type(ex).__name__}: {str(ex)[:120]}"
+    return None
+
+
 def _write_publish_manifest(build_dir: Path, shadow: Path, gates: list[dict]) -> Path:
     """门禁通过后写发布清单；--swap-only 只认这份清单，不认"文件存在"。"""
     _checkpoint_shadow(shadow)
@@ -382,6 +412,7 @@ def _write_publish_manifest(build_dir: Path, shadow: Path, gates: list[dict]) ->
         "gate_verdict": "PASS",
         "gate_ids": gate_ids,
         "gate_states": {str(g.get("id")): g.get("state") for g in gates},
+        "golden": _golden_summary(gates),
         "gate_inputs": _gate_input_identities(build_dir),
         "validated_at": datetime.now().isoformat(timespec="seconds"),
         "publish_status": "pending",
@@ -634,6 +665,8 @@ def g9_golden_queries(shadow: Path, baseline_path: Path | None = None,
     Recall@5 低于 GOLDEN_MIN_RECALL 也 FAIL，不再按警告级放行。
     2026-12-19：在绝对兜底线之外补「相对上次发布」的逐条 paired 回归门
     （`golden_regress`）；有意改检索口径时用 `--accept-golden-regression "<原因>"` 显式放行并留痕。
+    回归比较只在显式传入 `baseline_path` 时进行；不传（如发布后 `_stamp_verify_report` 重跑报告）
+    则不做回归比较，也不把逐条明细塞进 verify_report。
     """
     path = REPO_ROOT / "eval" / "golden_queries.yaml"
     base = _g9_base()
@@ -691,26 +724,31 @@ def g9_golden_queries(shadow: Path, baseline_path: Path | None = None,
     if recall is None or recall < GOLDEN_MIN_RECALL:
         return {**base, "state": "FAIL", "details": details, "detail": detail,
                 "fails": [f"Recall@5 {recall} < {GOLDEN_MIN_RECALL}"]}
-    # 回归门：相对上次发布的逐条 paired 对比（不替代绝对兜底线）
-    bpath = Path(baseline_path) if baseline_path else (
-        Path(config.BUILD_DIR) / GR.DEFAULT_BASELINE_NAME)
-    reg = GR.check_regression(res, mode, bpath)
-    details += reg["details"]
-    detail["regression"] = reg["summary"]
-    detail["per_query"] = reg["per_query"]
-    if reg["fails"]:
-        reason = (accept_regression or "").strip()
-        if reason:
+    # 回归门：相对上次发布的逐条 paired 对比（不替代绝对兜底线）。
+    # 只有显式传入 baseline_path 才比较：发布后写 verify_report 的调用不传，
+    # 避免拿刚更新的基线和自己比，也避免把 50 条 per_query 明细写进 verify_report。
+    if baseline_path is not None:
+        reg = GR.check_regression(res, mode, Path(baseline_path))
+        details += reg["details"]
+        detail["regression"] = reg["summary"]
+        detail["per_query"] = reg["per_query"]
+        if reg["fails"]:
+            reason = (accept_regression or "").strip()
+            if not reason:
+                return {**base, "state": "FAIL", "details": details, "detail": detail,
+                        "fails": reg["fails"] + ["如为有意变更（换模型/调检索口径），人工复核后用 "
+                                                 "--accept-golden-regression \"原因\" 放行"]}
             details.append(f"regression=accepted（人工放行：{reason}）")
             detail["regression_accepted"] = reason
-        else:
-            return {**base, "state": "FAIL", "details": details, "detail": detail,
-                    "fails": reg["fails"]}
     return {**base, "state": "PASS", "details": details, "detail": detail}
 
 
-def run_gates(shadow: Path, accept_golden_regression: str | None = None) -> list[dict]:
-    """G1-G5 + G8-G10 对影子库实跑（G6 打标、G7 文档一致性不在此跑）。"""
+def run_gates(shadow: Path, *, baseline_path: Path | None = None,
+              accept_golden_regression: str | None = None) -> list[dict]:
+    """G1-G5 + G8-G10 对影子库实跑（G6 打标、G7 文档一致性不在此跑）。
+
+    `baseline_path` / `accept_golden_regression` 只透传给 G9 回归门；默认不做回归比较。
+    """
     from mianjing_kb.verify_ledger import (g1_coverage, g2_chain, g3_topic, g4_index, g5_disk,
                                g8_single_identity, g10_answer_availability, load_skip_entries)
     kb_conn = sqlite3.connect(_ro_uri(Path(config.DB_PATH)), uri=True)
@@ -735,8 +773,8 @@ def run_gates(shadow: Path, accept_golden_regression: str | None = None) -> list
             g5_disk(kb_conn, Path(config.CORPUS_ROOT), Path(config.BUILD_DIR)),
             g8_single_identity(out_conn),
             g10_answer_availability(out_conn),
-            (g9_golden_queries(shadow) if not accept_golden_regression
-             else g9_golden_queries(shadow, accept_regression=accept_golden_regression)),
+            g9_golden_queries(shadow, baseline_path=baseline_path,
+                              accept_regression=accept_golden_regression),
         ]
         return gates
     finally:
@@ -1023,12 +1061,16 @@ def main(argv=None) -> int:
     ap.add_argument("--swap-only", action="store_true",
                     help="跳过重建/门禁，只对已建好的影子库重试切换")
     ap.add_argument("--accept-golden-regression", default=None, metavar="REASON",
-                    help="显式放行 G9 相对上次发布的回归门（须填原因，写入门禁 detail 与日志）")
+                    help="显式放行 G9 相对上次发布的回归门（原因至少 8 个字符，写入发布清单与日志；"
+                         "--swap-only 复核时需重新传入）")
     args = ap.parse_args(argv)
-    if args.accept_golden_regression is not None:
-        args.accept_golden_regression = args.accept_golden_regression.strip()
-        if not args.accept_golden_regression:
-            ap.error("--accept-golden-regression 需要非空原因")
+    accept_reason = (args.accept_golden_regression or "").strip()
+    if args.accept_golden_regression is not None and len(accept_reason) < ACCEPT_REASON_MIN_LEN:
+        print(json.dumps({"verdict": "ABORT",
+                          "why": f"--accept-golden-regression 的原因至少 {ACCEPT_REASON_MIN_LEN} 个字符，"
+                                 "要写清为什么这次变差是可接受的"},
+                         ensure_ascii=False, indent=1))
+        return 2
 
     started = time.perf_counter()
     build_dir = Path(config.BUILD_DIR)
@@ -1069,6 +1111,7 @@ def main(argv=None) -> int:
     summary: dict = {}
     vec: dict | str = "skip"
     manifest: Path | None = None
+    baseline_path = build_dir / GR.DEFAULT_BASELINE_NAME
     try:
         if args.swap_only:
             if not shadow.exists():
@@ -1090,9 +1133,8 @@ def main(argv=None) -> int:
                 return 2
             # #76：清单只是自洽 JSON，不证明门禁真跑过——发布前对影子再实跑一遍硬门禁。
             # 伪造/陈旧的 PASS 清单在这里被真实判定拦下（G9 为硬门，与主路径同口径）。
-            gates_now = (run_gates(shadow) if not args.accept_golden_regression
-                         else run_gates(shadow,
-                                        accept_golden_regression=args.accept_golden_regression))
+            gates_now = run_gates(shadow, baseline_path=baseline_path,
+                                  accept_golden_regression=accept_reason)
             gates_final = gates_now
             problems = check_gates(gates_now)
             shrink = shrink_guard(online, shadow, Path(config.DB_PATH)) if not problems else None
@@ -1161,9 +1203,8 @@ def main(argv=None) -> int:
                 else:
                     vec = {k: v for k, v in res.items() if k != "ok"}
 
-            gates = (run_gates(shadow) if not args.accept_golden_regression
-                     else run_gates(shadow,
-                                    accept_golden_regression=args.accept_golden_regression))
+            gates = run_gates(shadow, baseline_path=baseline_path,
+                              accept_golden_regression=accept_reason)
             gates_final = gates
             problems = check_gates(gates)
             shrink = shrink_guard(online, shadow, Path(config.DB_PATH)) if not problems else None
@@ -1288,11 +1329,15 @@ def main(argv=None) -> int:
             print(json.dumps(summary, ensure_ascii=False, indent=1, default=str))
             return 1
         if manifest:
-            history = _mark_publish_status(
-                build_dir, manifest, "published",
-                snapshot=snapshot.name if snapshot else None)
+            extra: dict = {"snapshot": snapshot.name if snapshot else None}
+            if gates_final:
+                # 最终一次实跑的门禁摘要（--swap-only 复核后的放行原因以此为准，不信任旧清单）
+                extra["golden"] = _golden_summary(gates_final)
+            history = _mark_publish_status(build_dir, manifest, "published", **extra)
             published = True
         summary["publish_status"] = "published"
+        if accept_reason:
+            summary["golden_regression_accepted"] = accept_reason
         summary["publish_history"] = (str(history.relative_to(build_dir))
                                       if history else None)
 
@@ -1300,17 +1345,14 @@ def main(argv=None) -> int:
         if mark_warn:
             warns.append(f"indexed_at 回写失败：{mark_warn}")
         # G9 回归基线：只在切换发布成功后重建（失败只告警，不影响已完成的切换）。
-        # 必须在 _stamp_verify_report 之前写：verify_report 会在线上库重跑 G9，
-        # 基线已更新后才能与本次发布同口径比较（否则被放行的有意回归会在报告里显示 FAIL）。
-        g9 = next((g for g in (gates_final or []) if g.get("id") == "G9"), None)
-        g9d = (g9 or {}).get("detail") or {}
-        if published and g9 and g9.get("state") == "PASS" and g9d.get("per_query"):
-            try:
-                GR.save_baseline(build_dir / GR.DEFAULT_BASELINE_NAME, g9d["per_query"],
-                                 g9d.get("mode") or "kw",
-                                 note=f"published {datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}")
-            except Exception as ex:  # noqa: BLE001 —— 基线落盘失败不撤销已完成的切换
-                warns.append(f"G9 基线落盘失败：{type(ex).__name__}: {ex}")
+        # verify_report 不传 baseline_path、不做回归比较，不会拿新基线和自己比；
+        # 仍放在报告前写，保证发布后的基线尽快落盘。
+        if published:
+            base_warn = _save_golden_baseline(
+                build_dir, gates_final or [],
+                note="refresh published" + (f"; accepted: {accept_reason}" if accept_reason else ""))
+            if base_warn:
+                warns.append(base_warn)
         # F3：报告必须晚于 _mark_indexed——回写会改 kb.sqlite 指纹，先写就又是 STALE。
         # 失败不回滚：切换本身已成功，报告写不出来只降级成"下次 status 仍提示跑 verify"。
         try:
