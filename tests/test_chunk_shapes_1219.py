@@ -67,17 +67,22 @@ def test_01_activemq_and_rabbitmq_sections_both_produce_items():
 
 # ---------- 已知缺陷（strict xfail） ----------
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="面经清单：一级标题下 '- ' 列表题无问号/题号，当前 0 题（库内也是 0 题）")
 def test_08_bullet_list_questions_recalled():
+    stems = _stems(F08)
     exp = EXP[F08]["stems"]
-    miss = _covered(exp, _stems(F08))
+    miss = _covered(exp, stems)
     assert len(miss) <= max(1, int(0.1 * len(exp))), f"漏 {len(miss)}/{len(exp)}: {miss[:5]}"
+    ns = [_norm(s) for s in stems]
+    hit = [n for n in EXP[F08]["non_questions"] if any(_norm(n)[:8] in s for s in ns)]
+    assert not hit, f"叙述行被当成题: {hit}"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="面经叙述：'1：…' 编号（全角冒号经 NFKC 变 ':'；RE_NUM_DOT 只认 . 、 ．，不认冒号），当前 0 题")
 def test_11_fullwidth_colon_numbering_recalled():
-    miss = _covered(EXP[F11]["stems"], _stems(F11))
-    assert not miss, miss
+    stems = _stems(F11)
+    assert not _covered(EXP[F11]["stems"], stems)
+    ns = [_norm(s) for s in stems]
+    hit = [n for n in EXP[F11]["non_questions"] if any(_norm(n)[:8] in s for s in ns)]
+    assert not hit, f"叙述行被当成题: {hit}"
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="PDF 转 md 把 'N、题干' 粘在上一段答案末尾：题干带尾巴/代码碎片成题/答案段成题")
