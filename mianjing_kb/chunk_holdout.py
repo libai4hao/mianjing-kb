@@ -38,6 +38,7 @@ from mianjing_kb.kb import config, db as kbdb  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEV_SEED_FILE = REPO_ROOT / "eval" / "chunk_gold" / "dev_seed.json"
 OUT_FILE = REPO_ROOT / "eval" / "chunk_gold" / "holdout_seed.json"
+MANIFEST_FILE = REPO_ROOT / "eval" / "datasets" / "manifest.json"
 WORKSHEET_FILE = REPO_ROOT / "build" / "chunk_holdout_worksheet.json"
 DEFAULT_QUOTAS = {
     "编号题库": 6,
@@ -61,6 +62,47 @@ def load_dev_hashes(path: Path = DEV_SEED_FILE) -> set[str]:
     if not isinstance(docs, dict):
         raise ValueError("dev_seed 缺少 docs 对象")
     return {str(k) for k in docs.keys()}
+
+
+def _frozen_dataset_paths(manifest_path: Path | None = None) -> set[Path]:
+    """从数据集 manifest 收集 immutable=true 的冻结文件绝对路径。"""
+    p = Path(manifest_path) if manifest_path is not None else MANIFEST_FILE
+    if not p.exists():
+        return set()
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    datasets = data.get("datasets") if isinstance(data, dict) else None
+    if not isinstance(datasets, dict):
+        return set()
+    frozen: set[Path] = set()
+    for entry in datasets.values():
+        if not isinstance(entry, dict) or not entry.get("immutable"):
+            continue
+        rel = entry.get("path")
+        if not rel:
+            continue
+        fp = Path(rel)
+        if not fp.is_absolute():
+            fp = REPO_ROOT / fp
+        frozen.add(fp.resolve())
+    return frozen
+
+
+def guard_out_path(dst: Path, *, force: bool = False,
+                   manifest_path: Path | None = None) -> None:
+    """拒绝覆盖已存在的冻结清单（默认 holdout v1）；需显式 --force 或换新文件名。"""
+    if force:
+        return
+    target = Path(dst).resolve()
+    if not target.exists():
+        return
+    frozen = _frozen_dataset_paths(manifest_path)
+    if target == OUT_FILE.resolve() or target in frozen:
+        raise FileExistsError(
+            f"拒绝覆盖冻结数据集文件：{target}；如需产出新版本请换 --out 文件名，"
+            "确认要覆盖时显式加 --force")
 
 
 def candidate_doc_rows(conn: sqlite3.Connection, exclude: set[str]) -> list[dict]:
@@ -267,6 +309,8 @@ def main(argv=None) -> int:
     ap.add_argument("--corpus-root", default=str(config.CORPUS_ROOT))
     ap.add_argument("--dev-seed", default=str(DEV_SEED_FILE))
     ap.add_argument("--out", default=str(OUT_FILE))
+    ap.add_argument("--force", action="store_true",
+                    help="允许覆盖已存在的冻结清单（默认拒绝；新版本请换 --out 文件名）")
     ap.add_argument("--worksheet", default=str(WORKSHEET_FILE),
                     help="人工标注工作纸输出路径（默认 build/，含原文勿入库）")
     ap.add_argument("--window-lines", type=int, default=DEFAULT_WINDOW_LINES)
@@ -282,6 +326,10 @@ def main(argv=None) -> int:
         ap.error(str(ex))
     if args.window_lines < 1:
         ap.error("--window-lines 必须 >= 1")
+    try:
+        guard_out_path(Path(args.out), force=args.force)
+    except FileExistsError as ex:
+        ap.error(str(ex))
     try:
         dev_hashes = load_dev_hashes(Path(args.dev_seed))
     except (OSError, ValueError) as ex:

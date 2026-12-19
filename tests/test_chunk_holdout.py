@@ -167,6 +167,31 @@ def test_cli_holdout_excludes_dev_and_writes_worksheet(tmp_path):
     assert "q_line_start" not in json.dumps(sheet["docs"][dh]["lines"], ensure_ascii=False)
 
 
+def test_guard_out_path_refuses_frozen_overwrite_and_allows_force(tmp_path):
+    out = tmp_path / "holdout_v1.json"
+    out.write_text("{}", encoding="utf-8")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"datasets": {"h": {
+        "path": str(out), "immutable": True}}}), encoding="utf-8")
+    try:
+        chunk_holdout.guard_out_path(out, manifest_path=manifest)
+        raise AssertionError("expected FileExistsError")
+    except FileExistsError as ex:
+        assert "冻结" in str(ex)
+    chunk_holdout.guard_out_path(out, force=True, manifest_path=manifest)
+    other = tmp_path / "other.json"
+    other.write_text("{}", encoding="utf-8")
+    chunk_holdout.guard_out_path(other, manifest_path=manifest)
+    # 默认冻结路径即使 manifest 缺失也不得被静默覆盖
+    if chunk_holdout.OUT_FILE.exists():
+        try:
+            chunk_holdout.guard_out_path(chunk_holdout.OUT_FILE,
+                                         manifest_path=tmp_path / "none.json")
+            raise AssertionError("expected FileExistsError for default OUT_FILE")
+        except FileExistsError:
+            pass
+
+
 def test_cli_missing_dev_seed_fails(tmp_path):
     try:
         chunk_holdout.main(["--db", str(tmp_path / "kb.sqlite"),

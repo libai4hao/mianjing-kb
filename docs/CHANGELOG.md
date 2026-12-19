@@ -6,6 +6,11 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-19（holdout 冻结清单覆盖保护）
+
+- `chunk_holdout.py`：`--out` 写入前检查目标是否存在且为冻结清单（`eval/datasets/manifest.json` 中 `immutable=true` 的路径，或默认 `eval/chunk_gold/holdout_seed.json`），命中则拒绝覆盖并提示换新文件名或显式 `--force`；新增 `--force` 开关。
+- 测试：`tests/test_chunk_holdout.py` 新增冻结文件拒绝覆盖 / `--force` / 非冻结文件放行三例。
+
 ## 2026-12-19（面经清单影子重抽评估：续段消费 / 段落边界 / 粗体小节 / 叙述行收紧）
 
 - `chunker.py` 题单模式细化（仅影响命中的 7 篇整篇题单，普通文档基线不变）：
