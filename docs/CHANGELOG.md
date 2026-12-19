@@ -6,6 +6,15 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-20（设计/核心代码进度复核报告处理：路径边界、状态同步、抽检口径、快照命名与 SOP）
+
+- **`spot_audit` 路径边界（P1-01）**：库内 `md_rel` 统一经 `kb.paths.safe_join` 定位、`open_verified` 句柄级校验读取；单文件读取上限 `MAX_SOURCE_BYTES`（8 MiB）、单条摘录上限 `MAX_EXCERPT_CHARS`（600 字符）；`..`/绝对路径/Windows 盘符/UNC/越界符号链接与 junction 一律拒绝并给出拒绝说明，**校验失败不换根重试**。`tests/test_spot_audit.py` 补 13 项（穿越/绝对/盘符/UNC、目录链接与文件软链越界、不回落第二根、超大文件拒绝、正常摘录有界）。
+- **抽检口径（P2-02）**：`spot_audit.sample(..., scope=)` / CLI `--scope active|governance` 区分「当前题目质量抽检（active）」与「分类治理抽检（excluded/retired）」；JSON 与工作表记录抽样范围、样本总体（总题数、各 `record_status` 数量、可抽数量）、实际抽样量；治理抽检分层加入 `record_status`。抽检原文读取同时修掉越界漏洞。
+- **状态写入统一入口（P2-01）**：新增 `answer_state.apply_state(conn, qid, state)`：更新 `answer_state` 同时同步 `record_status`（`toc_noise`→`excluded`，已 `retired` 不降级，人工 `rejected` 不被覆盖）；`answer_state.backfill` 与 `repair_answer_stem` 均改走该入口，修复 ghost→toc_noise 时 `answer_state=toc_noise` 而 `record_status=active` 的双状态不一致。补 ghost→toc_noise 与 retired/rejected 保留测试。
+- **回滚快照唯一命名（P2-04）**：`refresh._snapshot_path` 改用微秒时间戳，撞名（同微秒/时钟冻结）顺延 1µs，文件名保持单一格式、`_snapshot_gc` 字典序仍等于时间序；补同微秒连续两次快照不覆盖测试。
+- **文档同步（P2-03/P1-02）**：`docs/04` §10 改为现行 advisory lock 口径（锁文件常驻、文件存在≠锁被占用、用 `wlock.inspect_lock` 检查、禁止手工删改锁文件）；§11 同步 `spot_audit --scope`/总体统计与 `apply_state` 状态同步；`docs/71` 更新日期并注明 2026-12-16 数字属历史时点、现行门禁以代码与 `docs/15`/`docs/32` 为准。G9 硬门文档口径已在 2026-12-19 统一并由 `consistency_check --docs-only` 兜底（37 项通过）。
+- **复核确认已修复项**：P2-05 异机镜像备份已为 `.tmp` + 大小/sha256 校验 + `os.replace` 原子发布、失败清理临时文件；`backup_db` 时间戳已为微秒级。
+
 ## 2026-12-20（复核自修：题单模式答案行归属）
 
 - `chunker.py`：`- ` 列表题单 / `1：` 冒号题单遇到 `RE_ANSWER_LEAD`（`答：`/`答案：`/`解析` 等）后的正文留在上一题答案区，不再被拼进题干或当 section 丢弃；遇到下一条题单行/轮次标题/小节标题时复位。

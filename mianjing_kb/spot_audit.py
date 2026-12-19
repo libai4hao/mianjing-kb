@@ -4,11 +4,15 @@
 与固定抽检集（qcheck）互补：每次独立随机（seed 写入输出便于复盘），不参与基线比较，
 用于在发布前人工核对「切题、答案、标签」三项。默认只读产库。
 
-口径（2026-12-19 复核 P2-7）：
-- 只从 `record_status='active'` 的题里抽（迁移 034 的 excluded/retired 不进样本）；
+口径（2026-12-19 复核 P2-7；2026-12-20 复核 P1-01/P2-02）：
+- `--scope active`（默认）只从 `record_status='active'` 的题里抽，用于当前题目质量抽检；
+  `--scope governance` 只从 `excluded/retired` 里抽，用于检查排除/退役判断是否合理；
+- 输出记录样本总体（总数、各 record_status 数量、可抽数量）、抽样范围与实际抽样量；
 - 按 (answer_source, answer_state) 分层轮转抽样，避免某类回答独占样本；
 - 20 题在 90% 准确率下 95% 置信区间约 ±13%：输出明确标注为「冒烟检查」，不是质量结论；
-- 原文定位优先用 span 偏移，其次用题干全文出现位置并用答案开头消歧（避开目录/重复题干）。
+- 原文定位优先用 span 偏移，其次用题干全文出现位置并用答案开头消歧（避开目录/重复题干）；
+- 库里的 md_rel 视为不可信输入：统一经 `kb.paths.safe_join` 定位、`open_verified` 有界读取，
+  越界路径/链接直接拒绝，不换根重试。
 """
 from __future__ import annotations
 
@@ -26,9 +30,16 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "mianjing_kb"))
 
-from mianjing_kb.kb import config, db as kbdb  # noqa: E402
+from mianjing_kb.kb import config, db as kbdb, paths as kbpaths, textio  # noqa: E402
 
 DEFAULT_N = 20
+MAX_SOURCE_BYTES = 8 * 1024 * 1024   # 单篇源 md 读取上限：超限拒绝，避免抽检把大文件整读进内存
+MAX_EXCERPT_CHARS = 600              # 工作表里单条原文摘录的最大字符数
+SCOPES = ("active", "governance")
+SCOPE_LABEL = {
+    "active": "当前题目质量抽检（record_status=active）",
+    "governance": "分类治理抽检（record_status=excluded/retired）",
+}
 SMOKE_NOTE = ("本表是**冒烟检查**（默认 {n} 题，90% 准确率下 95% 置信区间约 ±13%），"
               "只用于发布前哨兵，不构成质量结论；需要结论请用全量金标或分层加量标注。")
 
@@ -138,25 +149,50 @@ def _doc_meta(db_path: Path, doc_hashes: set[str]) -> dict[str, dict]:
     return meta
 
 
+def _source_roots(source_root: Path | None) -> list[Path]:
+    return [Path(source_root)] if source_root else [Path(config.QUESTION_MD_DIR), Path(config.CORPUS_ROOT)]
+
+
+def _load_source(rel: str, roots: list[Path]) -> tuple[Path | None, Path | None, str, str]:
+    """按 kb.paths 安全边界定位并读入源 md，返回 (root, path, text, reason)。
+
+    - 成功：root/path 为命中的根与解析后的路径，text 为正文，reason="missing" 以外为空；
+    - 某根下不存在：继续试下一个根，全部不存在返回 reason="missing"；
+    - 校验/读取失败：立刻返回 (None, None, "", 可读原因)，**不换根重试**——路径本身不可信时，
+      换根继续解析等于拿同一条脏路径去碰运气。
+    """
+    for root in roots:
+        try:
+            p = kbpaths.safe_join(root, rel)
+        except kbpaths.UnsafePath as ex:
+            return None, None, "", str(ex)
+        if not p.is_file():
+            continue
+        try:
+            with kbpaths.open_verified(p, root=root) as fh:
+                raw = fh.read(MAX_SOURCE_BYTES + 1)
+        except kbpaths.UnsafePath as ex:
+            return None, None, "", str(ex)
+        except OSError as ex:
+            return None, None, "", f"读取失败：{ex}"
+        if len(raw) > MAX_SOURCE_BYTES:
+            return None, None, "", f"源文件超过读取上限（{MAX_SOURCE_BYTES} 字节）"
+        return root, p, textio.decode_bytes(raw)[0], ""
+    return None, None, "", "missing"
+
+
 def _guess_shapes(db_path: Path, doc_hashes: set[str],
                   source_root: Path | None = None) -> dict[str, tuple[str, str]]:
     """对样本文档跑 `chunk_seed.guess_doc_shape` 启发式形态候选（仅标注参考，非 gold 标签）。"""
-    from mianjing_kb import chunk_seed, extract  # 延迟导入：避免纯抽检开头就加载 chunker/extract
+    from mianjing_kb import chunk_seed  # 延迟导入：避免纯抽检开头就加载 chunker
 
     meta = _doc_meta(db_path, doc_hashes)
-    roots = [source_root] if source_root else [Path(config.QUESTION_MD_DIR), Path(config.CORPUS_ROOT)]
+    roots = _source_roots(source_root)
     out: dict[str, tuple[str, str]] = {}
     for dh in doc_hashes:
         rel = (meta.get(dh) or {}).get("md_rel") or ""
         category = (meta.get(dh) or {}).get("category") or ""
-        p = next((r / rel for r in roots if rel and (r / rel).is_file()), None)
-        if p is None:
-            out[dh] = ("未知", "low")
-            continue
-        try:
-            text = extract.text_of(p)
-        except Exception:  # noqa: BLE001
-            text = None
+        _root, _p, text, _reason = _load_source(rel, roots) if rel else (None, None, "", "missing")
         if not text:
             out[dh] = ("未知", "low")
             continue
@@ -168,7 +204,7 @@ def _guess_shapes(db_path: Path, doc_hashes: set[str],
 def _source_excerpt(db_path: Path, doc_hash: str, q_text: str,
                     source_root: Path | None = None, a_text: str = "",
                     span_start: int | None = None) -> str:
-    """尽量从题库 md 原文中截取题干附近片段；找不到原文返回空串。"""
+    """尽量从题库 md 原文中截取题干附近片段；找不到原文返回空串，路径不可信返回拒绝说明。"""
     con = sqlite3.connect(kbdb.ro_uri(db_path), uri=True)
     try:
         row = con.execute("SELECT md_rel FROM document_products WHERE doc_hash=?",
@@ -180,19 +216,17 @@ def _source_excerpt(db_path: Path, doc_hash: str, q_text: str,
     if not row or not row[0]:
         return ""
     rel = row[0]
-    roots = [source_root] if source_root else [Path(config.QUESTION_MD_DIR), Path(config.CORPUS_ROOT)]
-    p = next((r / rel for r in roots if (r / rel).is_file()), None)
-    if p is None:
+    _root, _p, text, reason = _load_source(rel, _source_roots(source_root))
+    if reason == "missing":
         return f"（原文未找到：{rel}）"
-    try:
-        text = p.read_text(encoding="utf-8", errors="replace")
-    except OSError as ex:
-        return f"（原文读取失败：{rel}：{ex}）"
+    if _root is None:
+        return f"（原文被拒绝：{rel}：{reason}）"
     pos = _locate(text, q_text, a_text, span_start)
     if pos < 0:
-        return f"（原文：{rel}，未定位到题干片段，首 300 字）\n{text[:300]}"
+        return (f"（原文：{rel}，未定位到题干片段，首 300 字）\n"
+                f"{text[:300][:MAX_EXCERPT_CHARS]}")
     start = max(0, pos - 120)
-    return f"（原文：{rel}）\n{text[start:pos + 420]}"
+    return f"（原文：{rel}）\n{text[start:pos + 420][:MAX_EXCERPT_CHARS]}"
 
 
 def _pick_stratified(rows: list, n: int, rng: random.Random) -> list:
@@ -206,7 +240,10 @@ def _pick_stratified(rows: list, n: int, rng: random.Random) -> list:
     strata: dict[tuple[str, ...], list] = {}
     for r in rows:
         shape = (r.get("doc_shape_persisted") if isinstance(r, dict) else "") or ""
+        record = (r.get("record_status") if isinstance(r, dict) else "") or ""
         key_part = (shape,) if shape else ()
+        if record and record != "active":     # 分类治理抽检：excluded/retired 分层
+            key_part += (record,)
         key = key_part + ((r["answer_source"] if "answer_source" in r.keys() else "") or "source",
                           (r["answer_state"] if "answer_state" in r.keys() else "") or "unknown")
         strata.setdefault(key, []).append(r)
@@ -229,7 +266,10 @@ def _pick_stratified(rows: list, n: int, rng: random.Random) -> list:
 
 
 def sample(db_path: Path | str | None = None, n: int = DEFAULT_N,
-           seed: int | None = None, source_root: Path | None = None) -> dict:
+           seed: int | None = None, source_root: Path | None = None,
+           scope: str = "active") -> dict:
+    if scope not in SCOPES:
+        raise ValueError(f"未知抽检范围：{scope!r}（可选 {', '.join(SCOPES)}）")
     path = Path(db_path) if db_path else Path(config.DB_PATH)
     rng = random.Random(seed) if seed is not None else random.Random(secrets.randbits(32))
     used_seed = seed if seed is not None else rng.randint(0, 2**31 - 1)
@@ -240,19 +280,34 @@ def sample(db_path: Path | str | None = None, n: int = DEFAULT_N,
     try:
         cols = {r[1] for r in con.execute("PRAGMA table_info(questions)")}
         opt = ("qtype", "difficulty", "topic", "tags", "answer_state", "answer_source",
-               "span_start")
+               "span_start", "record_status")
         pick = ["qid", "doc_hash", "seq", "q_text", "COALESCE(a_text,'') AS a_text"]
         pick += [f"COALESCE({c},'') AS {c}" if c != "span_start"
                  else "span_start" for c in opt if c in cols]
         for c in opt:
             if c not in cols:
-                pick.append(f"'' AS {c}")
-        where = " WHERE COALESCE(record_status,'active')='active'" if "record_status" in cols else ""
+                pick.append("'active' AS record_status" if c == "record_status"
+                            else f"'' AS {c}")
+        has_record = "record_status" in cols
+        total_rows = int(con.execute("SELECT COUNT(*) FROM questions").fetchone()[0] or 0)
+        if has_record:
+            status_counts = {str(k or "active"): int(v) for k, v in con.execute(
+                "SELECT COALESCE(record_status,'active'), COUNT(*) FROM questions GROUP BY 1")}
+        else:
+            status_counts = {"active": total_rows}
+        if not has_record:
+            where = " WHERE 0" if scope == "governance" else ""
+        elif scope == "active":
+            where = " WHERE COALESCE(record_status,'active')='active'"
+        else:
+            where = " WHERE COALESCE(record_status,'active') IN ('excluded','retired')"
         rows = con.execute(
             f"SELECT {', '.join(pick)} FROM questions{where} ORDER BY qid"
         ).fetchall()
     finally:
         con.close()
+    population = {"total": total_rows, "by_record_status": status_counts,
+                  "eligible": len(rows)}
     stored = _stored_shapes(path, {str(r["doc_hash"] or "") for r in rows})
     rows = [dict(r) for r in rows]
     for r in rows:
@@ -289,17 +344,26 @@ def sample(db_path: Path | str | None = None, n: int = DEFAULT_N,
         s = rec.get("doc_shape_guess") or "未知"
         by_shape[s] = by_shape.get(s, 0) + 1
     return {"generated_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
-            "db": str(path), "n": n, "seed": used_seed, "kind": "smoke",
+            "db": str(path), "scope": scope, "scope_label": SCOPE_LABEL[scope],
+            "population": population, "n": n, "sampled": len(records),
+            "seed": used_seed, "kind": "smoke",
             "smoke_note": SMOKE_NOTE.format(n=n), "strata": strata,
             "strata_by_shape": by_shape, "records": records}
 
 
 def render_markdown(data: dict) -> str:
     n = data.get("n", len(data.get("records") or []))
+    pop = data.get("population") or {}
+    scope_label = data.get("scope_label") or SCOPE_LABEL.get(
+        data.get("scope") or "active", SCOPE_LABEL["active"])
     lines = [
         "# refresh 前独立随机抽检工作表（冒烟检查）", "",
         f"- 口径：{data.get('smoke_note') or SMOKE_NOTE.format(n=n)}",
-        f"- 抽样：仅 `record_status=active`；按 (doc_shape_guess, answer_source, answer_state) "
+        f"- 抽样范围：{scope_label}",
+        f"- 样本总体：共 {pop.get('total', '?')} 题；各状态 "
+        f"{json.dumps(pop.get('by_record_status') or {}, ensure_ascii=False)}；"
+        f"可抽 {pop.get('eligible', '?')} 题；实际抽样 {data.get('sampled', n)} 题",
+        f"- 分层：(doc_shape_guess, answer_source, answer_state) "
         f"分层轮转（形态未回填时退化为后两维）；"
         f"本次分层：{json.dumps(data.get('strata') or {}, ensure_ascii=False)}；"
         f"形态候选（启发式 `doc_shape_guess`，非 gold 标签）："
@@ -317,7 +381,8 @@ def render_markdown(data: dict) -> str:
             f"- 答案：{r['a_text'] if (r.get('a_text') or '').strip() else '（空答案）'}",
             f"- 标签：qtype={r.get('qtype') or '-'}；difficulty={r.get('difficulty') or '-'}；"
             f"topic={r.get('topic') or '-'}；tags={r.get('tags') or '-'}",
-            f"- 状态：answer_state={r.get('answer_state') or '-'}；"
+            f"- 状态：record_status={r.get('record_status') or 'active'}；"
+            f"answer_state={r.get('answer_state') or '-'}；"
             f"answer_source={r.get('answer_source') or '-'}；"
             f"doc_shape_guess={r.get('doc_shape_guess') or '-'}"
             f"({r.get('doc_shape_confidence') or '-'})", "",
@@ -332,6 +397,8 @@ def main(argv=None) -> int:
     ap.add_argument("--db", default=str(config.DB_PATH))
     ap.add_argument("--n", type=int, default=DEFAULT_N)
     ap.add_argument("--seed", type=int, default=None, help="可选固定种子；缺省系统随机")
+    ap.add_argument("--scope", choices=SCOPES, default="active",
+                    help="active=当前题目质量抽检（默认）；governance=分类治理抽检（excluded/retired）")
     ap.add_argument("--md", default="", help="工作表 Markdown 输出路径")
     ap.add_argument("--json-out", default="", help="结构化样本输出路径（可选）")
     args = ap.parse_args(argv)
@@ -339,7 +406,7 @@ def main(argv=None) -> int:
     if not path.exists():
         print(json.dumps({"error": f"库不存在：{path}"}, ensure_ascii=False), file=sys.stderr)
         return 2
-    data = sample(path, args.n, args.seed)
+    data = sample(path, args.n, args.seed, scope=args.scope)
     md = render_markdown(data)
     if args.md:
         out = Path(args.md)
@@ -349,7 +416,9 @@ def main(argv=None) -> int:
         outj = Path(args.json_out)
         outj.parent.mkdir(parents=True, exist_ok=True)
         outj.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(json.dumps({"db": data["db"], "n": data["n"], "seed": data["seed"],
+    print(json.dumps({"db": data["db"], "scope": data["scope"],
+                      "population": data["population"], "sampled": data["sampled"],
+                      "n": data["n"], "seed": data["seed"],
                       "kind": "smoke", "strata": data["strata"],
                       "strata_by_shape": data["strata_by_shape"],
                       "md": args.md or None, "json": args.json_out or None,

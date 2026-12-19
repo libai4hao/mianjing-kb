@@ -159,3 +159,175 @@ def test_sample_does_not_leak_internal_stratify_key(tmp_path):
     data = sa.sample(p, n=1, seed=1, source_root=tmp_path)
     assert "doc_shape_persisted" not in data["records"][0]
     assert data["records"][0]["doc_shape_guess"] == "编号题库"
+
+
+# ---- 2026-12-20 复核 P1-01：md_rel 来自库内，必须走 kb.paths 安全边界 ----
+
+import os          # noqa: E402
+import subprocess  # noqa: E402
+
+import pytest      # noqa: E402
+
+
+def _products_db(path, md_rel, status="active"):
+    con = sqlite3.connect(path)
+    con.executescript("""
+    CREATE TABLE questions(qid INTEGER PRIMARY KEY, doc_hash TEXT, seq INTEGER, q_text TEXT,
+      a_text TEXT, qtype TEXT, difficulty TEXT, topic TEXT, tags TEXT, answer_state TEXT,
+      answer_source TEXT, record_status TEXT);
+    CREATE TABLE document_products(doc_hash TEXT PRIMARY KEY, md_rel TEXT);
+    CREATE TABLE source_documents(doc_hash TEXT PRIMARY KEY, category TEXT);
+    """)
+    con.execute("INSERT INTO document_products VALUES ('d1', ?)", (md_rel,))
+    con.execute("INSERT INTO questions VALUES (1,'d1',1,'问题？','答案','八股','中','Java','',"
+                "'ok','source',?)", (status,))
+    con.commit()
+    con.close()
+    return path
+
+
+def _dir_link(link, target):
+    """建目录链接（Windows 用 junction，免管理员权限）；失败返回 False 由用例 skip。"""
+    if os.name == "nt":
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                           capture_output=True, text=True)
+        return r.returncode == 0
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return True
+    except OSError:
+        return False
+
+
+@pytest.mark.parametrize("rel", [
+    "../outside.md", "sub/../../outside.md", "/etc/passwd",
+    "C:" + "\\" + "outside.md", "C:" + "/outside.md", "\\\\" + "server" + "\\share\\outside.md",
+])
+def test_source_excerpt_rejects_unsafe_rel(tmp_path, rel):
+    """库内 md_rel 若是相对穿越/绝对路径/Windows 盘符/UNC，直接拒绝且不读出根外内容。"""
+    root = tmp_path / "root"
+    root.mkdir()
+    (tmp_path / "outside.md").write_text("SECRET-CONTENT", encoding="utf-8")
+    db = _products_db(tmp_path / "kb.sqlite", rel)
+    out = sa._source_excerpt(db, "d1", "问题？", source_root=root)
+    assert "SECRET-CONTENT" not in out
+    assert "拒绝" in out
+
+    shapes = sa._guess_shapes(db, {"d1"}, source_root=root)
+    assert shapes["d1"] == ("未知", "low")
+
+
+def test_source_excerpt_rejects_link_escape(tmp_path):
+    """指向根外的符号链接 / Windows junction 一律拒绝。"""
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.md").write_text("SECRET-CONTENT", encoding="utf-8")
+    link = root / "sub"
+    if not _dir_link(link, outside):
+        pytest.skip("本机不支持建目录链接/junction")
+    try:
+        db = _products_db(tmp_path / "kb.sqlite", "sub/secret.md")
+        out = sa._source_excerpt(db, "d1", "问题？", source_root=root)
+        assert "SECRET-CONTENT" not in out and "拒绝" in out
+        # 文件级软链（POSIX 可直接建；Windows 无权限时跳过这一段）
+        flink = root / "alias.md"
+        try:
+            os.symlink(outside / "secret.md", flink)
+        except (OSError, NotImplementedError):
+            flink = None
+        if flink is not None:
+            db2 = _products_db(tmp_path / "kb2.sqlite", "alias.md")
+            out2 = sa._source_excerpt(db2, "d1", "问题？", source_root=root)
+            assert "SECRET-CONTENT" not in out2 and "拒绝" in out2
+    finally:
+        try:
+            link.rmdir()
+        except OSError:
+            pass
+
+
+def test_unsafe_path_does_not_fall_back_to_second_root(tmp_path):
+    """第一个根校验失败（链接越界）时不得换根重试同一条不可信路径。"""
+    r1, r2 = tmp_path / "r1", tmp_path / "r2"
+    r1.mkdir()
+    (r2 / "sub").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "doc.md").write_text("SECRET-CONTENT", encoding="utf-8")
+    (r2 / "sub" / "doc.md").write_text("FALLBACK-CONTENT", encoding="utf-8")
+    link = r1 / "sub"
+    if not _dir_link(link, outside):
+        pytest.skip("本机不支持建目录链接/junction")
+    try:
+        root, path, text, reason = sa._load_source("sub/doc.md", [r1, r2])
+        assert root is None and path is None and text == ""
+        assert reason != "missing" and "FALLBACK-CONTENT" not in text
+    finally:
+        try:
+            link.rmdir()
+        except OSError:
+            pass
+
+
+def test_source_excerpt_rejects_oversized_file(tmp_path, monkeypatch):
+    """超大源文件有界拒绝，不整读进内存。"""
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "big.md").write_text("问题？\n" + "x" * 5000, encoding="utf-8")
+    monkeypatch.setattr(sa, "MAX_SOURCE_BYTES", 1024)
+    db = _products_db(tmp_path / "kb.sqlite", "big.md")
+    out = sa._source_excerpt(db, "d1", "问题？", source_root=root)
+    assert "超过读取上限" in out and "xxxx" not in out
+
+
+def test_source_excerpt_valid_file_is_bounded(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "doc.md").write_text("问题一？\n" + "答" * 2000, encoding="utf-8")
+    db = _products_db(tmp_path / "kb.sqlite", "doc.md")
+    out = sa._source_excerpt(db, "d1", "问题一？", source_root=root)
+    assert "问题一？" in out
+    body = out.split("\n", 1)[1]
+    assert len(body) <= sa.MAX_EXCERPT_CHARS
+
+
+# ---- 2026-12-20 复核 P2-02：抽检范围与样本总体 ----
+
+def test_sample_reports_population_and_governance_scope(tmp_path):
+    p = tmp_path / "kb_pop.sqlite"
+    con = sqlite3.connect(p)
+    con.executescript("""
+    CREATE TABLE questions(qid INTEGER PRIMARY KEY, doc_hash TEXT, seq INTEGER, q_text TEXT,
+      a_text TEXT, qtype TEXT, difficulty TEXT, topic TEXT, tags TEXT, answer_state TEXT,
+      answer_source TEXT, record_status TEXT);
+    CREATE TABLE document_products(doc_hash TEXT PRIMARY KEY, md_rel TEXT);
+    """)
+    rows = [(i, f"d{i}", 1, f"题{i}？", "答", "八股", "中", "Java", "", "ok", "source", "active")
+            for i in range(1, 7)]
+    rows += [(7, "d7", 1, "目录噪声", "", "八股", "中", "Java", "", "toc_noise", "", "excluded"),
+             (8, "d8", 1, "驳回题", "", "八股", "中", "Java", "", "rejected", "", "excluded"),
+             (9, "d9", 1, "退役题", "答", "八股", "中", "Java", "", "ok", "", "retired"),
+             (10, "d10", 1, "退役题2", "答", "八股", "中", "Java", "", "ok", "", "retired")]
+    con.executemany("INSERT INTO questions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+    con.commit()
+    con.close()
+
+    active = sa.sample(p, n=3, seed=1, source_root=tmp_path)
+    assert active["scope"] == "active"
+    assert active["population"] == {
+        "total": 10, "by_record_status": {"active": 6, "excluded": 2, "retired": 2},
+        "eligible": 6}
+    assert active["sampled"] == 3 == len(active["records"])
+    assert all(r["record_status"] == "active" for r in active["records"])
+    md = sa.render_markdown(active)
+    assert "样本总体" in md and "实际抽样 3 题" in md and "当前题目质量抽检" in md
+
+    gov = sa.sample(p, n=5, seed=1, source_root=tmp_path, scope="governance")
+    assert gov["population"]["eligible"] == 4 and gov["sampled"] == 4
+    assert {r["record_status"] for r in gov["records"]} == {"excluded", "retired"}
+    assert {r["qid"] for r in gov["records"]} == {7, 8, 9, 10}
+    assert "分类治理抽检" in sa.render_markdown(gov)
+    with pytest.raises(ValueError):
+        sa.sample(p, n=1, seed=1, source_root=tmp_path, scope="unknown")

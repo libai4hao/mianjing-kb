@@ -1,6 +1,6 @@
 # 工具链 SOP
 
-> **状态**：现行（操作手册） · **最后实质更新**：2026-11-19 · **适用方案版本**：v2-R3
+> **状态**：现行（操作手册） · **最后实质更新**：2026-12-20 · **适用方案版本**：v2-R3
 > 文档索引与版本规则见 `docs/README.md`；流程以 `docs/19` 为准，当前数字以自动生成的 `docs/CURRENT_STATUS.md` 为准（`docs/29` 仅为历史快照，不再手写进度数字）。
 
 面向"下一轮直接照着跑"，每个脚本都给出命令、参数语义、输出解读和排障。
@@ -278,11 +278,15 @@ root 落在语料根内时（如默认的 `31-收件箱`）仍写全 `31-收件�
 
 - **写锁**：`intake` / `classify`(写库) / `batch_label` / `doc_convert` / `review_cli` / `gate`(写台账) /
   `extract` / `canonical` / `refresh` 启动即抢 `<build>/locks/kb.lock`；`build_db` / `embed` 抢
-  `<build>/locks/online.lock`（保护 `面经库.db`）；`refresh` 同时持有两把。锁文件 JSON 记
-  pid + tool + **target（本次操作目标库）** + started_at。拿不到就打印
+  `<build>/locks/online.lock`（保护 `面经库.db`）；`refresh` 同时持有两把。锁是操作系统
+  advisory lock（Unix `flock` / Windows `msvcrt.locking`）：进程退出或崩溃后由 OS 自动释放，
+  **锁文件本身永久保留**，文件里的 JSON（pid + tool + **target（本次操作目标库）** + started_at）
+  只用于诊断，不代表锁仍被占用。拿不到就打印
   `{"verdict":"ABORT","why":"写锁被占用：kb.lock（pid=… tool=… 目标库=…）"}` 并退 2，**不会**等到
-  `database is locked` 栈；持有者进程已死则自动改名 `.stale-<pid>` 接管并打 `[warn]`。
-  `refresh` 不再维护独立 `refresh.lock`（旧版 O_EXCL 锁在强杀后会残留阻塞）；并发 refresh 由
+  `database is locked` 栈。不要以"锁文件存在"判断锁失效，也**不要手工删除或改名锁文件**；
+  需要确认时调用 `wlock.inspect_lock(<锁路径>)`（`kb status` 同口径）：`False` = 文件存在但无人持锁，
+  `True` = 当前被持有，`None` = 无法可靠探测。
+  `refresh` 不维护独立 `refresh.lock`（旧版 O_EXCL 锁在强杀后会残留阻塞）；并发 refresh 由
   同一把 `kb.lock` 拦住，进程崩溃后 OS 自动释放，无需人工删锁。
 - **build_db 禁止直跑**：会 DROP `vec_questions` 并重写线上库，默认拒绝；正常走 `refresh`（自动 reembed）。
   排障确需直跑时加 `--direct`，跑完必须 `embed`，否则 `search` 降级 kw、G4 只报 WARN。
@@ -300,15 +304,23 @@ root 落在语料根内时（如默认的 `31-收件箱`）仍写全 `31-收件�
   ```powershell
   python -m mianjing_kb.spot_audit --n 20 --md "$env:KB_BUILD_DIR\spot_audit_$(Get-Date -Format yyyyMMdd).md" --json-out "$env:KB_BUILD_DIR\spot_audit_last.json"
   ```
-  只从 `record_status='active'` 抽，优先按已回填的 `source_documents.doc_shape_guess`（035 迁移 +
-  `scripts/backfill_doc_shape.py`）与 `(answer_source, answer_state)` 分层轮转（形态未回填时退化为后两维）；样本随机种子写入 JSON/Markdown，
+  默认 `--scope active` 只从 `record_status='active'` 抽（当前题目质量抽检）；`--scope governance`
+  只从 `excluded/retired` 抽（分类治理抽检：检查排除/退役判断是否合理）。输出（JSON 与工作表）记录
+  样本总体：总题数、各 `record_status` 数量、可抽数量、实际抽样量、抽样范围与随机种子；
+  优先按已回填的 `source_documents.doc_shape_guess`（035 迁移 + `scripts/backfill_doc_shape.py`）与
+  `(answer_source, answer_state)` 分层轮转（形态未回填时退化为后两维）；
   逐条对照原文核对「切题 / 答案 / 标签」；每条附 `doc_shape_guess` 启发式形态候选（仅参考，非 gold 标签），
   输出标注为**冒烟检查**（20 题 95% 置信区间约 ±13%，不是质量结论）。
+  库内 `md_rel` 视为不可信输入：经 `kb.paths.safe_join` 定位、`open_verified` 句柄级校验并按
+  `MAX_SOURCE_BYTES` 有界读取；`..`/绝对路径/盘符/越界链接直接拒绝、不换根重试，单条摘录限
+  `MAX_EXCERPT_CHARS` 字符。
   失败项记录 qid 与原因，回流 `kb feedback <query> --qid <qid> --reason ...` 与台账；发现新增回归/系统性问题修复后再 `refresh`。
   工作表默认落在 `build/`，不进仓库。
 - **存量 `a_text` 题干污染修复**：`python -m mianjing_kb.repair_answer_stem --db <kb.sqlite>` 默认只报告，
   `--apply` 会先打 `pre-answer-stem-repair` pinned 热备并在事务内更新（幂等）；只处理「答案仅重复题干」与
-  「答案以题干+分隔符开头」两类（冒号分隔仅在题干像问句或长度 ≥8 时剥离），清空幽灵答案后按 `answer_state` 规则重算状态。
+  「答案以题干+分隔符开头」两类（冒号分隔仅在题干像问句或长度 ≥8 时剥离），清空幽灵答案后按 `answer_state` 规则重算状态；
+  状态写入统一走 `answer_state.apply_state`，`toc_noise` 会同步 `record_status='excluded'`（已 `retired` 的保持
+  `retired`，人工 `rejected` 不被覆盖），不会只改 `answer_state` 留下双状态不一致。
   规则与 `refresh.shrink_guard` 共用 `quality_rules.answer_stem_repair`；`q_key` 命中覆盖表时会同步修
   `answer_overlay.a_text`/`a_text_sha256`，内容不同源则跳过并点名冲突；修复按文档写 `document_events`
   （`kind=answer_stem_repair`）留痕。落库后可用只读脚本对照 pinned 备份抽检：

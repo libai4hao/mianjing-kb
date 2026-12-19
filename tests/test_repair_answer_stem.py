@@ -84,3 +84,50 @@ def test_overlay_synced_on_apply_and_conflict_skipped(tmp_path):
     ev = con.execute("select kind, payload from document_events").fetchone()
     assert ev[0] == "answer_stem_repair" and '"qids":[1]' in ev[1]
     con.close()
+
+
+def test_ghost_to_toc_noise_syncs_record_status(tmp_path):
+    """P2-01：ghost 清空后重分类为 toc_noise 时 record_status 必须同步为 excluded。"""
+    p = tmp_path / "kb.sqlite"
+    con = sqlite3.connect(p)
+    con.executescript("""
+    CREATE TABLE questions(qid INTEGER PRIMARY KEY AUTOINCREMENT, doc_hash TEXT, seq INTEGER,
+      q_text TEXT, a_text TEXT, answer_state TEXT, record_status TEXT);
+    """)
+    titles = ["基础语法", "数据类型", "运算符", "关键字", "变量与方法",
+              "面向对象", "集合", "异常", "IO 流", "反射"]
+    for i, t in enumerate(titles, 1):
+        con.execute("INSERT INTO questions(doc_hash,seq,q_text,a_text,answer_state,record_status) "
+                    "VALUES ('d1',?,?,?,'ok','active')", (i, t, t))
+    con.commit()
+    out = ras.repair_rows(con, True)
+    assert out["ghost"] == 10
+    rows = con.execute("select answer_state, record_status from questions").fetchall()
+    assert {r[0] for r in rows} == {"toc_noise"}
+    assert {r[1] for r in rows} == {"excluded"}
+    con.close()
+
+
+def test_apply_state_shared_entry_preserves_retired_and_rejected(tmp_path):
+    """统一状态入口：toc_noise→excluded，retired 不降级，人工 rejected 不被覆盖。"""
+    from mianjing_kb import answer_state as astate
+    p = tmp_path / "kb.sqlite"
+    con = sqlite3.connect(p)
+    con.executescript("""
+    CREATE TABLE questions(qid INTEGER PRIMARY KEY, answer_state TEXT, record_status TEXT);
+    """)
+    con.executemany("INSERT INTO questions VALUES (?,?,?)", [
+        (1, "ok", "active"),          # 普通重分类为 toc_noise → excluded
+        (2, "ok", "retired"),         # 已退役 → 保持 retired
+        (3, "rejected", "excluded"),  # 人工 rejected → 不覆盖
+    ])
+    con.commit()
+    assert astate.apply_state(con, 1, "toc_noise") == 1
+    assert astate.apply_state(con, 2, "toc_noise") == 1
+    assert astate.apply_state(con, 3, "toc_noise") == 0
+    rows = dict((r[0], (r[1], r[2])) for r in con.execute(
+        "select qid, answer_state, record_status from questions"))
+    assert rows[1] == ("toc_noise", "excluded")
+    assert rows[2] == ("toc_noise", "retired")
+    assert rows[3] == ("rejected", "excluded")
+    con.close()

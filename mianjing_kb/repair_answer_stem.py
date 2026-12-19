@@ -63,6 +63,7 @@ def _overlay_rows(conn: sqlite3.Connection) -> tuple[dict[str, dict], bool] | tu
 def repair_rows(conn: sqlite3.Connection, apply: bool = False) -> dict:
     conn.row_factory = sqlite3.Row
     qcols = {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
+    has_record = "record_status" in qcols
     q_key_expr = "COALESCE(q_key,'') AS q_key" if "q_key" in qcols else "'' AS q_key"
     rows = conn.execute(
         "SELECT qid, doc_hash, q_text, COALESCE(a_text,'') AS a_text, "
@@ -139,7 +140,8 @@ def repair_rows(conn: sqlite3.Connection, apply: bool = False) -> dict:
                     cur = conn.execute(
                         "UPDATE answer_overlay SET a_text=? WHERE q_key=?", (new_a, qkey))
                 out["overlay_updates"] += cur.rowcount
-        # 只有被清空答案的题需要重新归类；人工 rejected 状态保持不变
+        # 只有被清空答案的题需要重新归类；人工 rejected 状态保持不变。
+        # 统一走 answer_state.apply_state：同步 record_status（ghost→toc_noise ⇒ excluded）。
         cleared = {r["qid"] for r, kind, _new in changes if kind == "ghost"}
         if cleared:
             classified = astate.classify(conn)["state"]
@@ -147,11 +149,7 @@ def repair_rows(conn: sqlite3.Connection, apply: bool = False) -> dict:
                 st = classified.get(qid)
                 if not st:
                     continue
-                out["state_changes"] += conn.execute(
-                    "UPDATE questions SET answer_state=? WHERE qid=? "
-                    "AND COALESCE(answer_state,'')<>? AND COALESCE(answer_state,'')<>?",
-                    (st, qid, st, astate.REJECTED),
-                ).rowcount
+                out["state_changes"] += astate.apply_state(conn, qid, st, has_record=has_record)
         # 审计留痕：按文档写 document_events，同事务提交
         by_doc: dict[str, list[tuple[int, str]]] = {}
         for r, kind, _new in changes:

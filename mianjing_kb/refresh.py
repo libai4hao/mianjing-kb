@@ -34,7 +34,7 @@ import sqlite3
 import sys
 import time
 import traceback
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -141,6 +141,21 @@ def _cleanup(shadow: Path) -> list[str]:
     return notes
 
 
+def _snapshot_path(d: Path, stem: str) -> Path:
+    """生成不覆盖已有快照的唯一路径：微秒时间戳；撞名（同一微秒/时钟冻结）则顺延 1µs。
+
+    文件名保持 `{stem}-YYYYMMDD-HHMMSS-ffffff.db` 单一格式，`_snapshot_gc` 按名字
+    字典序倒排仍等于时间序；不会出现"同一秒两次发布后者覆盖前者回滚点"。
+    """
+    now = datetime.now()
+    for _ in range(10000):
+        dst = d / f"{stem}-{now.strftime('%Y%m%d-%H%M%S-%f')}.db"
+        if not dst.exists():
+            return dst
+        now += timedelta(microseconds=1)
+    raise RuntimeError(f"无法为快照生成唯一文件名：{stem}")
+
+
 def _snapshot(online: Path) -> Path | None:
     """切换前快照线上库：SQLite backup API（ro 连接），WAL 里已提交数据也会带上。
 
@@ -149,12 +164,15 @@ def _snapshot(online: Path) -> Path | None:
     评审 M7：先写 `<快照>.tmp`，`quick_check` 通过才改名成正式快照；备份中途失败或
     校验不过就把临时文件删掉并抛错。旧实现直接写正式文件名、既不校验也不清理——
     一旦 backup 只写了一半，`_restore` 会拿这份半成品覆盖线上库。
+
+    评审 P2-04：快照名精确到微秒且不覆盖已有文件（`_snapshot_path`），同一秒内连续
+    两次发布各留各的回滚点。
     """
     if not online.exists():
         return None
     d = online.parent / ROLLBACK_DIR
     d.mkdir(parents=True, exist_ok=True)
-    dst = d / f"{online.stem}-{time.strftime('%Y%m%d-%H%M%S')}.db"
+    dst = _snapshot_path(d, online.stem)
     tmp = dst.with_name(dst.name + ".tmp")
     tmp.unlink(missing_ok=True)
     try:

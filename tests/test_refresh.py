@@ -301,6 +301,34 @@ def test_snapshot_quick_check_failure_cleans_up(tmp_path, monkeypatch):
     assert not list(d.glob("*"))
 
 
+def test_snapshots_same_microsecond_do_not_overwrite(tmp_path, monkeypatch):
+    """P2-04：同一秒（乃至同一微秒）连续生成两个快照不得覆盖前一个回滚点。"""
+    online = tmp_path / "面经库.db"
+    con = sqlite3.connect(online)
+    con.execute("CREATE TABLE t(x)")
+    con.execute("INSERT INTO t VALUES (1)")
+    con.commit()
+    con.close()
+
+    fixed = rf.datetime(2026, 12, 20, 1, 2, 3, 456789)
+
+    class _FrozenDateTime(rf.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed
+
+    monkeypatch.setattr(rf, "datetime", _FrozenDateTime)
+    s1 = rf._snapshot(online)
+    s2 = rf._snapshot(online)
+    assert s1 != s2 and s1.exists() and s2.exists()
+    assert s1.name == "面经库-20261220-010203-456789.db"
+    assert s2.name == "面经库-20261220-010203-456790.db"
+    for snap in (s1, s2):
+        c = sqlite3.connect(str(snap))
+        assert c.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 1
+        c.close()
+
+
 def test_copy_vec_encodes_destination_path(tmp_path):
     """M6：目标路径含空格/`#` 时必须走百分号编码，不能连到另一个文件上。"""
     src = tmp_path / "src.db"

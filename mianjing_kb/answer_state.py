@@ -96,8 +96,35 @@ def classify(conn, doc_coverage_min: float = 0.5, run_min_len: int = 8) -> dict:
     }
 
 
+def apply_state(conn, qid: int, state: str, *, has_record: bool | None = None) -> int:
+    """单题状态写入的统一入口：更新 answer_state 并同步 record_status。
+
+    - `state='toc_noise'` → `record_status='excluded'`（已是 `retired` 的保持 retired，不降级）；
+    - 其它状态不改 `record_status`（excluded/retired 不自动复活，避免绕过退役流程）；
+    - 已是人工 `rejected` 或状态未变的行不动（幂等）。返回受影响行数。
+
+    迁移 034 之后 canonical / question_freq 以 `record_status` 为准；任何重新分类
+    （backfill、repair_answer_stem 等）都必须走这里，不能只写 answer_state。
+    """
+    if has_record is None:
+        has_record = "record_status" in {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
+    if has_record:
+        return conn.execute(
+            "update questions set answer_state=?, "
+            "record_status=CASE WHEN COALESCE(record_status,'active')='retired' THEN 'retired' "
+            "WHEN ?='toc_noise' THEN 'excluded' ELSE COALESCE(record_status,'active') END "
+            "where qid=? and coalesce(answer_state,'')<>? and coalesce(answer_state,'')<>?",
+            (state, state, qid, state, REJECTED),
+        ).rowcount
+    return conn.execute(
+        "update questions set answer_state=? where qid=? "
+        "and coalesce(answer_state,'')<>? and coalesce(answer_state,'')<>?",
+        (state, qid, state, REJECTED),
+    ).rowcount
+
+
 def backfill(conn, apply_result: dict, dry: bool = False) -> dict:
-    """把归类写进 questions.answer_state；幂等。
+    """把归类写进 questions.answer_state（含 record_status 同步）；幂等。
 
     `rejected` 是人工判定，不由 `classify()` 产出：全库重算时必须跳过，否则
     `--apply` 一次就把人工结论冲掉，补答又会把这些题选回来。
@@ -107,21 +134,7 @@ def backfill(conn, apply_result: dict, dry: bool = False) -> dict:
     has_record = "record_status" in {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
     n = 0
     for qid, st in apply_result["state"].items():
-        if has_record:
-            n += conn.execute(
-                "update questions set answer_state=?, "
-                "record_status=CASE WHEN ?='toc_noise' THEN 'excluded' "
-                "ELSE COALESCE(record_status,'active') END "
-                "where qid=? and coalesce(answer_state,'')<>? "
-                "and coalesce(answer_state,'')<>?",
-                (st, st, qid, st, REJECTED),
-            ).rowcount
-        else:
-            n += conn.execute(
-                "update questions set answer_state=? where qid=? and coalesce(answer_state,'')<>? "
-                "and coalesce(answer_state,'')<>?",
-                (st, qid, st, REJECTED),
-            ).rowcount
+        n += apply_state(conn, qid, st, has_record=has_record)
     return {"written": n, "dry": False}
 
 
