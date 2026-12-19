@@ -142,3 +142,36 @@ def test_non_qlist_arrow_question_still_dropped_by_code_fragment():
     """非题单文档不享受跳过：只有一道带 `->` 的编号行仍按代码碎片处理。"""
     md = "1. 请看下面的例子:3->2->1\n"
     assert _qs(md) == []
+
+
+def test_colon_qlist_keeps_answer_lines_out_of_stem():
+    """冒号题单里出现“答：/答案：”时，答案归入 a_text，不能拼进下一题/本题题干。"""
+    md = ("面试过程\n"
+          "1: 请介绍一下 HashMap 的实现原理?\n"
+          "答：数组加链表，链表转红黑树，扩容机制细节很多。\n"
+          "2: 请介绍一下 JVM 的内存区域?\n"
+          "答：堆、栈、方法区、程序计数器、本地方法栈。\n")
+    items = chunk_v2(md)["items"]
+    assert [it["q"] for it in items] == [
+        "请介绍一下 HashMap 的实现原理?",
+        "请介绍一下 JVM 的内存区域?",
+    ]
+    assert items[0]["a"].startswith("答：数组加链表")
+    assert items[1]["a"].startswith("答：堆、栈")
+
+
+def test_bullet_qlist_keeps_answer_lines_out_of_stem():
+    """列表题单里遇到“答案：”时，答案归入 a_text，不丢行也不拼题干。"""
+    md = ("一面\n"
+          "- 请介绍一下 HashMap 的实现原理?\n"
+          "答案：数组加链表，链表转红黑树。\n"
+          "- 请介绍一下 JVM 的内存区域?\n"
+          "- 说说 TCP 三次握手?\n"
+          "- 说说 Redis 持久化方式?\n"
+          "二面\n"
+          "- 为什么用消息队列?\n"
+          "- 死锁的条件有哪些?\n")
+    items = chunk_v2(md)["items"]
+    assert items[0]["q"] == "请介绍一下 HashMap 的实现原理?"
+    assert items[0]["a"] == "答案：数组加链表，链表转红黑树。"
+    assert all(not it["a"] for it in items[1:])

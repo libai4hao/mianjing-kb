@@ -1,10 +1,16 @@
 # 工程变更日志（CHANGELOG）
 
-> 状态：现行 · 最后更新：2026-12-19 · 适用版本：v2-R3
+> 状态：现行 · 最后更新：2026-12-20 · 适用版本：v2-R3
 >
 > 只记**工程变更**（代码、门禁、依赖、文档结构），不记数据快照——题数、库大小会随重建漂移，
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
+
+## 2026-12-20（复核自修：题单模式答案行归属）
+
+- `chunker.py`：`- ` 列表题单 / `1：` 冒号题单遇到 `RE_ANSWER_LEAD`（`答：`/`答案：`/`解析` 等）后的正文留在上一题答案区，不再被拼进题干或当 section 丢弃；遇到下一条题单行/轮次标题/小节标题时复位。
+- 测试：`tests/test_chunk_qlist_shapes.py` 新增冒号题单/列表题单带答案行 2 例；全量 pytest 通过。
+- 文档：`docs/33`、`docs/40` 补 `chunk_holdout.py --out` 冻结清单覆盖保护与 `--force` 说明。
 
 ## 2026-12-19（holdout 冻结清单覆盖保护）
 
@@ -18,7 +24,7 @@
   - 续段允许 `code` 类行（修复样本 08 含 `3->2->1` 的续行未并入题干）；新增 `_qlist_para_gap`：按文档主导行间空行数决定段落边界阈值，PDF 每行双空行仍接续折行、普通单空行文档双空行截断尾部叙述。
   - 粗体小节行（`**C++基础**` 等）按 section 处理，不再拼进题干；叙述 bullet 补充“基本上/以下应该/一面等/面LZ/没有…背景/面试官自述”等识别（去掉“了解”豁免）。
 - 测试：`tests/test_chunk_qlist_shapes.py` +3 例（粗体小节与叙述 bullet、PDF 双空行续段、双空行段落边界）。
-- 影子重抽（生产库副本 `build/shadow_qlist_1219/kb.sqlite`，未动生产库）：5 篇正常提取 158 题（`0f303aef` 18、`80c8bde2` 55、`a8308492` 21、`ba40c1a6` 29、`e30ca481` 35）；`1a42ebca` 为已退役镜像（exclusions 拦截），应走保留方 `da2d2e19`；`da2d2e19` 因既有 1 条 excluded 题关联的 `label_facts` 触发 `state_loss_blocked`，待决。
+- 影子重抽（生产库副本 `build/shadow_qlist_1219/kb.sqlite`，未动生产库）：5 篇正常提取 158 题（`0f303aef` 18、`80c8bde2` 55、`a8308492` 21、`ba40c1a6` 29、`e30ca481` 35）；`1a42ebca` 为已退役镜像（exclusions 拦截），应走保留方 `da2d2e19`；`da2d2e19` 因既有 1 条 excluded 题关联的 `label_facts` 触发 `state_loss_blocked`，后续已按 `docs/73` 以 `--snapshot-state --allow-state-loss` 重抽并仅把该 fact 标 `orphaned_at`（不删行），操作留痕见会话落地记录。
 
 ## 2026-12-19（面经清单两类漏题形态修复：`- ` 列表题与 `1：` 冒号编号）
 

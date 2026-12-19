@@ -1987,6 +1987,8 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
     next_nonblank = 0               # #82：连续空行 run 的下一个非空行缓存（只扫一次）
     bullet_cont_ok = False          # 列表题单：上一题还能接续行（折行题干）
     colon_cont_ok = False           # 冒号题单：同上
+    bullet_in_answer = False        # 题单里遇到“答：/答案：”后的正文，归上一题答案区
+    colon_in_answer = False
     qlist_consumed: set = set()     # 题单折行续段：已并入题干，组装时不再进答案区/算丢行
     blank_run = 0
     for i, ln in enumerate(lines):
@@ -2002,6 +2004,7 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
             bm = RE_BULLET_LINE.match(ln)
             if bm:
                 body = bm.group(1).strip()
+                bullet_in_answer = False
                 if _is_narrative_bullet(body) or RE_BULLET_SKILL.match(body):
                     kinds[i] = "section"
                     bullet_cont_ok = False
@@ -2017,7 +2020,20 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
             if _is_round_header(s0) or _looks_section_line(s0) or _is_qlist_fig_or_rule(s0) or RE_BOLD_LINE.match(s0):
                 kinds[i] = "section"
                 bullet_cont_ok = False
+                bullet_in_answer = False
                 last_qid = None
+                prev_blank = False
+                continue
+            if bullet_in_answer:
+                if kinds[i] == "section":
+                    kinds[i] = "text"
+                prev_blank = False
+                continue
+            if RE_ANSWER_LEAD.match(s0):
+                if kinds[i] == "section":
+                    kinds[i] = "text"
+                bullet_cont_ok = False
+                bullet_in_answer = True
                 prev_blank = False
                 continue
             if bullet_cont_ok and bounds and kinds[i] in ("text", "code"):
@@ -2038,6 +2054,7 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
                 continue
             kinds[i] = "section"
             bullet_cont_ok = False
+            bullet_in_answer = False
             prev_blank = False
             continue
         elif s0 and colon_qlist_doc:
@@ -2047,6 +2064,7 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
                 bounds.append({"line": i, "parts": [(qid, cm.group(2).strip())], "style": "题号"})
                 last_qid = qid
                 colon_cont_ok = True
+                colon_in_answer = False
                 list_active = False
                 list_pending = False
                 prev_blank = False
@@ -2055,6 +2073,19 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
             if _is_round_header(s0) or _looks_section_line(s0) or _is_qlist_fig_or_rule(s0) or RE_BOLD_LINE.match(s0):
                 kinds[i] = "section"
                 colon_cont_ok = False
+                colon_in_answer = False
+                prev_blank = False
+                continue
+            if colon_in_answer:
+                if kinds[i] == "section":
+                    kinds[i] = "text"
+                prev_blank = False
+                continue
+            if RE_ANSWER_LEAD.match(s0):
+                if kinds[i] == "section":
+                    kinds[i] = "text"
+                colon_cont_ok = False
+                colon_in_answer = True
                 prev_blank = False
                 continue
             if colon_cont_ok and bounds and kinds[i] in ("text", "code"):
@@ -2066,6 +2097,7 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
                 continue
             kinds[i] = "section"
             colon_cont_ok = False
+            colon_in_answer = False
             prev_blank = False
             continue
         if kinds[i] != "text" or ln.strip() in watermark:
