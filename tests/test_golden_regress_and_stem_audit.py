@@ -155,6 +155,25 @@ def test_classify_change_edge_cases():
     assert A.classify_change("Q", "Q 无分隔符答案", "无分隔符答案") == "other"
 
 
+def test_audit_default_trusted_sources_align_with_answer_source_enum(tmp_path):
+    """默认 trusted 来源对齐 docs/72 的 answer_source 枚举：llm / llm_unverified（空串=原文）。"""
+    default = {s for s in A.DEFAULT_TRUSTED_SOURCES.split(",") if s}
+    assert default == {"llm", "llm_unverified"}
+    before, after = tmp_path / "bt.db", tmp_path / "at.db"
+    _mk(before, [
+        (1, "d", "k1", "HashMap", "HashMap：是基于哈希表的 Map 实现，线程安全。", "ok", "llm_unverified"),
+        (2, "d", "k2", "什么是并发容器？", "什么是并发容器？\nConcurrentHashMap 等。", "ok", ""),
+    ])
+    _mk(after, [
+        (1, "d", "k1", "HashMap", "是基于哈希表的 Map 实现，线程安全。", "ok", "llm_unverified"),
+        (2, "d", "k2", "什么是并发容器？", "ConcurrentHashMap 等。", "ok", ""),
+    ])
+    _summary, rows = A.run(before, after, short_q=8, min_rest=10, trusted=default, sample=0, seed=1)
+    by_qid = {r["qid"]: r for r in rows}
+    assert "trusted_src" in by_qid[1]["flags"]
+    assert "trusted_src" not in by_qid[2]["flags"]
+
+
 def _load_seed_script():
     spec = importlib.util.spec_from_file_location(
         "seed_golden_baseline", ROOT / "scripts" / "seed_golden_baseline.py")

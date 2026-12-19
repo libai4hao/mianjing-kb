@@ -6,6 +6,13 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-19（梳理复核收尾：夜间 BGE CI 修复、抽检 trusted 来源对齐、构建告警清理）
+
+- **夜间 BGE CI 修复**：`bge-integration.yml` 在哈希运行时锁之后补装 `pip install -e ".[dev]"`（与 `ci.yml` 对齐，补 pytest）；修复 12-15 `d9550f4` 改用 runtime 锁后连续 5 次 `No module named pytest` 的空转。
+- **`audit_stem_repair` trusted 来源对齐**：`--trusted-sources` 默认由 `manual,llm,human` 改为 `llm,llm_unverified`（对齐 `docs/72` 的 `answer_source` 枚举：`''` 原文、`llm_unverified`/`llm` 模型补答、`llm_refused`/`llm_error` 无答案；新增人工来源命名时同步），补默认值单测；`docs/04` §11 同步口径。
+- **放行留痕收紧**：`refresh` 只有 G9 真的触发放行（`detail.regression_accepted` 存在）才在 `refresh_log.jsonl` summary 与基线 note 里记 `golden_regression_accepted`；传了 `--accept-golden-regression` 但本次未回归不再误记，补测试。
+- **构建元数据**：`pyproject.toml` 的 `license` 由 TOML 表 `{ text = "MIT" }` 改为 SPDX 字符串 `"MIT"`，`build-system` 抬到 `setuptools>=77`，消除 setuptools `project.license` 弃用告警。
+
 ## 2026-12-19（外部评审补丁 4：G9 接线补强与阈值回放）
 
 - **G9 回归比较改为显式 `baseline_path` 开关**：`g9_golden_queries` 不传 `baseline_path` 不做回归比较、不返回 `per_query`（发布后 `_stamp_verify_report` 的 `run_gates(online)` 因此不再拿新基线和自己比，也不把 50 条逐条明细塞进 `verify_report`）；主路径与 `--swap-only` 显式传 `build/golden_baseline.json`。

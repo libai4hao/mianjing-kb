@@ -1336,8 +1336,12 @@ def main(argv=None) -> int:
             history = _mark_publish_status(build_dir, manifest, "published", **extra)
             published = True
         summary["publish_status"] = "published"
-        if accept_reason:
-            summary["golden_regression_accepted"] = accept_reason
+        # 只有 G9 真的触发放行（detail.regression_accepted 存在）才记入日志摘要；
+        # 传了开关但本次未回归时不写，避免把「带了参数」误读成「放行过」。
+        g9_final = next((g for g in (gates_final or []) if g.get("id") == "G9"), {})
+        accepted_reason = str((g9_final.get("detail") or {}).get("regression_accepted") or "").strip()
+        if accepted_reason:
+            summary["golden_regression_accepted"] = accepted_reason
         summary["publish_history"] = (str(history.relative_to(build_dir))
                                       if history else None)
 
@@ -1350,7 +1354,7 @@ def main(argv=None) -> int:
         if published:
             base_warn = _save_golden_baseline(
                 build_dir, gates_final or [],
-                note="refresh published" + (f"; accepted: {accept_reason}" if accept_reason else ""))
+                note="refresh published" + (f"; accepted: {accepted_reason}" if accepted_reason else ""))
             if base_warn:
                 warns.append(base_warn)
         # F3：报告必须晚于 _mark_indexed——回写会改 kb.sqlite 指纹，先写就又是 STALE。

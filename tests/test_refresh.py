@@ -175,7 +175,10 @@ def test_main_wires_golden_baseline_history_and_accept_reason(mini_env, monkeypa
         gates = _all_pass(None)
         for g in gates:
             if g["id"] == "G9":
-                g["detail"] = {"recall_at_5": 0.6, "mode": "kw", "per_query": {"q1": 0.6}}
+                detail = {"recall_at_5": 0.6, "mode": "kw", "per_query": {"q1": 0.6}}
+                if kw.get("accept_golden_regression"):
+                    detail["regression_accepted"] = kw["accept_golden_regression"]
+                g["detail"] = detail
         return gates
 
     monkeypatch.setattr(rf, "run_gates", spy)
@@ -193,6 +196,18 @@ def test_main_wires_golden_baseline_history_and_accept_reason(mini_env, monkeypa
     assert "per_query" not in manifest["golden"]
     last_log = json.loads((build / rf.LOG_NAME).read_text(encoding="utf-8").splitlines()[-1])
     assert last_log["golden_regression_accepted"] == reason
+
+
+def test_accept_flag_without_regression_not_logged(mini_env, monkeypatch):
+    """传了 --accept-golden-regression 但 G9 未真的放行时，日志与清单摘要都不记 regression_accepted。"""
+    monkeypatch.setattr(rf, "run_gates", _all_pass)
+    reason = "只是带上，本次没有回归"
+    assert rf.main(["--accept-golden-regression", reason]) == 0
+    build = mini_env["build"]
+    last_log = json.loads((build / rf.LOG_NAME).read_text(encoding="utf-8").splitlines()[-1])
+    assert "golden_regression_accepted" not in last_log
+    manifest = json.loads((build / rf.PUBLISH_MANIFEST).read_text(encoding="utf-8"))
+    assert "regression_accepted" not in manifest["golden"]
 
 
 def test_swap_writes_verify_report_bound_to_post_swap_files(mini_env):

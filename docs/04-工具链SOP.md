@@ -313,6 +313,8 @@ root 落在语料根内时（如默认的 `31-收件箱`）仍写全 `31-收件�
   `answer_overlay.a_text`/`a_text_sha256`，内容不同源则跳过并点名冲突；修复按文档写 `document_events`
   （`kind=answer_stem_repair`）留痕。落库后可用只读脚本对照 pinned 备份抽检：
   `python scripts/audit_stem_repair.py --before <pinned备份> --after <kb.sqlite> --out build\stem_repair_audit.csv`。
+  默认把 `answer_source` 为 `llm` / `llm_unverified`（对齐 `docs/72` 枚举；空串=原文答案，`llm_refused`/`llm_error` 无答案）记 `trusted_src`；
+  新增人工来源命名时同步 `--trusted-sources` 默认值。
 - **备份分层与异机镜像**：`backup_db` 保留最近 `keep` 份 + 最近 14 天每日最新 + 最近 8 周每周最新
   （排序与分层优先解析文件名时间戳，避免还原/触碰改 mtime 后排错），`label` 生成 `-pinned-*` 永久快照
   （pinned 不自动清理，需人工关注磁盘占用）。设置环境变量 `KB_BACKUP_MIRROR_DIR=<OFFSITE_BACKUP_DIR>`

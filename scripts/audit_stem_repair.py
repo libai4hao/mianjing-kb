@@ -6,7 +6,7 @@
    - short_q       题干很短（常见于面经清单里只有一个关键词的题），`HashMap：是……` 这类答案可能被误剥；
    - no_qmark      题干不带问号，更像标题/关键词而不是问句；
    - short_rest    剥离后答案过短（默认 <10 字），可能把有效答案剥没了；
-   - trusted_src   答案来源是人工/LLM（answer_source 命中 --trusted-sources），改动没有审计痕迹；
+   - trusted_src   答案来源为模型补答等非原文赛道（answer_source 命中 --trusted-sources，默认 llm/llm_unverified），改动没有审计痕迹；
    - overlay_hit   q_key 在 answer_overlay 里，下次重抽会被覆盖表套回。
 2. 扫描 answer_overlay：凡覆盖行 a_text 仍以题干开头的，下次 `extract` 会把污染带回来；
    同时核对 a_text_sha256 是否仍与库内 a_text 自洽。
@@ -30,6 +30,9 @@ import sys
 from pathlib import Path
 
 SEP = "\n\r:："
+# 与 docs/72 的 questions.answer_source 枚举对齐：'' 为原文答案，llm_unverified/llm 为模型补答
+# （带生成答案、无提取审计痕迹），llm_refused/llm_error 无答案。新增人工来源命名时同步此默认。
+DEFAULT_TRUSTED_SOURCES = "llm,llm_unverified"
 
 
 def _ro(path: Path) -> sqlite3.Connection:
@@ -197,8 +200,9 @@ def main(argv=None) -> int:
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--short-q", type=int, default=8, help="题干长度 <= 此值记 short_q")
     ap.add_argument("--min-rest", type=int, default=10, help="剥离后答案长度 < 此值记 short_rest")
-    ap.add_argument("--trusted-sources", default="manual,llm,human",
-                    help="逗号分隔；answer_source 命中则记 trusted_src（按你库里的实际取值改）")
+    ap.add_argument("--trusted-sources", default=DEFAULT_TRUSTED_SOURCES,
+                    help="逗号分隔；answer_source 命中则记 trusted_src（默认对齐 docs/72 枚举："
+                         "llm,llm_unverified；空串=原文；新增人工来源命名时同步默认）")
     args = ap.parse_args(argv)
     for p in (args.before, args.after):
         if not Path(p).exists():

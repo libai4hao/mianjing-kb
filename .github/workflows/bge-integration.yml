@@ -37,6 +37,10 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --require-hashes -r requirements.runtime.lock.txt
           python -m pip install -e . --no-deps
+      - name: 安装测试工具（[dev]，不锁哈希；补 pytest，与 ci.yml 对齐）
+        run: |
+          # 运行时锁不含 pytest；缺这一步本 job 会在 pytest 处报 No module named pytest
+          python -m pip install -e ".[dev]"
       - name: 模型 artifact 身份（#61）
         run: |
           # 冷缓存先下载（--check 只加载模型、不写库），再核 ONNX 的 sha256
