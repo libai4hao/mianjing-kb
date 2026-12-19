@@ -6,6 +6,16 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-19（复核跟进包：G9 锚点基线/金标哈希、切题漂移报告与形态 fixture）
+
+- **G9 回归门补强（`golden_regress.py` / `refresh.py` / `scripts/seed_golden_baseline.py`）**：
+  - 固定锚点基线 `build/golden_anchor.json`（`seed_golden_baseline.py --anchor` 生成，不随发布更新）：均值降幅 >8pp 或逐条变差 >20% 且 ≥3 条 → FAIL，抓「每次降一点、累计降很多」的棘轮漂移；滚动基线缺失时仍比较锚点，坏锚点判 FAIL。
+  - 基线记录金标文件 sha256（统一 LF）；金标集重锚/变更后判不可比（发布后重建），旧基线无哈希时照常比较并提示。复核包补丁两处漏判已修正：通道降级判定先于金标哈希检查（金标变更不掩盖向量表丢失）；滚动基线缺失不跳过锚点比较。
+  - 不可记分查询（无期望项 no_answer 题）在 G9 details/summary 点名（`unscorable=N`），不判分；`no_answer_false_positive` 在 hybrid 下几乎恒 False，未接入门禁。
+- **只读漂移报告 `scripts/chunk_drift_report.py`**：对每篇 `processed` 文档用生产 `extract.text_of` + `_rows_from_text` 重切并与库内题数比对，打 `STALE_FEWER / STALE_MORE / ZERO_BOTH_STRUCTURED / GIANT_ANSWER / UNREC_NUMBERED / ALL_INACTIVE`；不写库不改语料。补 `tests/test_chunk_drift_report.py`。
+- **形态回归 fixture `tests/test_chunk_shapes_1219.py`**：样本 01/03 两条防回退锁 + 08（`- ` 列表题）/ 11（`1：` 冒号编号）/ 03 内联粘连 / 01 跨页碎片 4 条 strict xfail（只接 `AssertionError`）；原文放 `tests/fixtures_private/shape_1219/`（已 gitignore，缺失整文件 skip）。
+- **文档**：`docs/15`/`32`/`73` 同步锚点基线、金标哈希、不可记分点名与漂移报告用法。
+
 ## 2026-12-19（梳理复核收尾：夜间 BGE CI 修复、抽检 trusted 来源对齐、构建告警清理）
 
 - **夜间 BGE CI 修复**：`bge-integration.yml` 在哈希运行时锁之后补装 `pip install -e ".[dev]"`（与 `ci.yml` 对齐，补 pytest）；修复 12-15 `d9550f4` 改用 runtime 锁后连续 5 次 `No module named pytest` 的空转。

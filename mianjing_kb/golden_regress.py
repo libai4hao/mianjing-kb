@@ -10,12 +10,19 @@
 - 基线不存在（首次）、可比查询不足（金标集大改）→ 不判失败，只在 details 说明，
   由发布成功后 `save_baseline` 建立新基线。
 
+2026-12-19 补强（12-19 复核跟进）：
+- 滚动基线（上次发布，5pp / 12%）之外可再对一个固定锚点基线 `golden_anchor.json`（8pp / 20%）
+  比较，专抓「每次降一点、累积起来很大」的棘轮式漂移；
+- 基线记录金标文件 sha256（统一 LF），金标集重锚/增删后判不可比，避免同名 query 期望已变仍硬比；
+- 不可记分查询（无期望项的 no_answer 题）在 details / summary 里点名，提示这部分没有回归保护。
+
 接入方式见 refresh.g9_golden_queries / refresh.main：门禁通过后调用 `check_regression`；
 切换成功（published）后用 G9 门禁里的 `detail["per_query"]` 调 `save_baseline`。
 有意改动检索口径时可用 `refresh --accept-golden-regression "<原因>"` 显式放行并留痕。
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -23,13 +30,33 @@ from datetime import datetime
 from pathlib import Path
 
 DEFAULT_BASELINE_NAME = "golden_baseline.json"
+ANCHOR_BASELINE_NAME = "golden_anchor.json"   # 固定锚点：只在有意重置时才换，专抓逐次小幅漂移
 MAX_MEAN_DROP = 0.05        # 均值降幅超过 5 个百分点 → FAIL
 MAX_REGRESSED_RATIO = 0.12  # 单条变差的条数 / 可比条数 超过 12% → FAIL（44 条约 6 条）
 MIN_REGRESSED_ABS = 3       # 且至少 3 条，避免 1~2 条抖动触发
 EPS = 1e-9
+# 锚点比较用更宽的阈值：滚动基线抓单次突变（5pp），锚点抓累计漂移（8pp / 20%）。
+ANCHOR_MAX_MEAN_DROP = 0.08
+ANCHOR_MAX_REGRESSED_RATIO = 0.20
 MIN_COMPARABLE_RATIO = 0.8  # 可比查询 < 基线查询数的 80%：金标集已大改，不做回归比较
 
 _MODE_RANK = {"kw": 0, "vec": 1, "hybrid": 2}
+
+
+def golden_sha256(path: Path) -> str | None:
+    """金标文件内容哈希（统一 LF，避免 Windows 换行漂移）；文件不可读返回 None。"""
+    try:
+        raw = Path(path).read_bytes().replace(b"\r\n", b"\n")
+    except OSError:
+        return None
+    return hashlib.sha256(raw).hexdigest()
+
+
+def unscorable_queries(res: dict) -> list[str]:
+    """不可记分的查询（无期望项的 no_answer 题，或期望项全失效）。它们不进 Recall@5，
+    需要在 details 里点名，否则这部分检索行为完全没有回归保护。"""
+    return [str(d["query"]) for d in (res.get("details") or [])
+            if d.get("query") and d.get("recall_at_5") is None]
 
 
 def per_query_recalls(res: dict) -> dict[str, float]:
@@ -52,7 +79,8 @@ def load_baseline(path: Path) -> dict | None:
     return data
 
 
-def save_baseline(path: Path, per_query: dict[str, float], mode: str, *, note: str = "") -> Path:
+def save_baseline(path: Path, per_query: dict[str, float], mode: str, *, note: str = "",
+                  golden_sha: str | None = None) -> Path:
     """原子写基线（临时文件 + os.replace），切换成功后才调用。"""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -63,6 +91,7 @@ def save_baseline(path: Path, per_query: dict[str, float], mode: str, *, note: s
         "queries": len(vals),
         "mean_recall_at_5": round(sum(vals) / len(vals), 4) if vals else None,
         "per_query": {k: round(float(v), 4) for k, v in sorted(per_query.items())},
+        "golden_sha256": golden_sha,
         "note": note,
     }
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
@@ -79,7 +108,8 @@ def save_baseline(path: Path, per_query: dict[str, float], mode: str, *, note: s
 def compare(baseline: dict, current: dict[str, float], mode: str, *,
             max_mean_drop: float = MAX_MEAN_DROP,
             max_regressed_ratio: float = MAX_REGRESSED_RATIO,
-            min_regressed_abs: int = MIN_REGRESSED_ABS) -> dict:
+            min_regressed_abs: int = MIN_REGRESSED_ABS,
+            golden_sha: str | None = None, label: str = "") -> dict:
     """纯函数：返回 {fails, details, summary}；不碰文件和库，方便单测。"""
     fails: list[str] = []
     details: list[str] = []
@@ -87,13 +117,26 @@ def compare(baseline: dict, current: dict[str, float], mode: str, *,
     base_mode = baseline.get("mode") or "kw"
     summary: dict = {"baseline_created_at": baseline.get("created_at"),
                      "baseline_mode": base_mode, "mode": mode}
+    tag = f"[{label}] " if label else ""
 
+    # 通道降级必须最先判：它跟金标集是否变更无关，"金标变了 → 跳过比较" 不能把向量表丢失一起跳过。
     if _MODE_RANK.get(mode, 0) < _MODE_RANK.get(base_mode, 0):
         fails.append(f"检索通道降级：基线 {base_mode} → 本次 {mode}（向量表缺失或不可用）")
         summary["comparable"] = False
         return {"fails": fails, "details": details, "summary": summary}
+
+    # 金标集变更（期望项重锚 / 增删条目）后，同名 query 的期望已不同，不可直接比较。
+    # 旧基线没存哈希（升级前生成）→ 放行比较并提示，下次发布写入哈希后生效。
+    base_sha = baseline.get("golden_sha256")
+    if golden_sha and base_sha and golden_sha != base_sha:
+        details.append(f"{tag}regression=skipped（金标集已变更，基线不可比；发布后重建）")
+        summary.update({"comparable": False, "golden_changed": True})
+        return {"fails": fails, "details": details, "summary": summary}
+    if golden_sha and not base_sha:
+        details.append(f"{tag}regression=note（基线未记金标哈希，本次按同一金标集比较）")
+
     if _MODE_RANK.get(mode, 0) > _MODE_RANK.get(base_mode, 0):
-        details.append(f"regression=skipped（通道升级 {base_mode}→{mode}，基线不可比，发布后重建）")
+        details.append(f"{tag}regression=skipped（通道升级 {base_mode}→{mode}，基线不可比，发布后重建）")
         summary["comparable"] = False
         return {"fails": fails, "details": details, "summary": summary}
 
@@ -101,7 +144,7 @@ def compare(baseline: dict, current: dict[str, float], mode: str, *,
     summary["baseline_queries"] = len(base_pq)
     summary["comparable_queries"] = len(common)
     if not base_pq or len(common) < MIN_COMPARABLE_RATIO * len(base_pq):
-        details.append(f"regression=skipped（可比查询 {len(common)}/{len(base_pq)}，金标集变动较大）")
+        details.append(f"{tag}regression=skipped（可比查询 {len(common)}/{len(base_pq)}，金标集变动较大）")
         summary["comparable"] = False
         return {"fails": fails, "details": details, "summary": summary}
 
@@ -120,30 +163,59 @@ def compare(baseline: dict, current: dict[str, float], mode: str, *,
         "regressed_limit": limit,
         "worst": [{"query": q, "from": base_pq[q], "to": current[q]} for q in regressed[:5]],
     })
-    details += [f"regression: mean {mean_base:.4f}→{mean_cur:.4f}（降 {mean_drop:+.4f}）",
-                f"regression: 变差 {len(regressed)} / 变好 {len(improved)} / 可比 {len(common)}"]
+    details += [f"{tag}regression: mean {mean_base:.4f}→{mean_cur:.4f}（降 {mean_drop:+.4f}）",
+                f"{tag}regression: 变差 {len(regressed)} / 变好 {len(improved)} / 可比 {len(common)}"]
     if mean_drop > max_mean_drop:
-        fails.append(f"Recall@5 均值较上次发布下降 {mean_drop:.4f}（> {max_mean_drop}）")
+        fails.append(f"{tag}Recall@5 均值较{label or '上次发布'}下降 {mean_drop:.4f}（> {max_mean_drop}）")
     if len(regressed) >= limit:
-        fails.append(f"逐条变差 {len(regressed)} 条（≥ {limit}）：" +
+        fails.append(f"{tag}逐条变差 {len(regressed)} 条（≥ {limit}）：" +
                      "；".join(f"{q[:20]} {base_pq[q]:.2f}→{current[q]:.2f}" for q in regressed[:3]))
     return {"fails": fails, "details": details, "summary": summary}
 
 
-def check_regression(res: dict, mode: str, baseline_path: Path) -> dict:
-    """`g9_golden_queries` 调用入口：读基线 → 对 `evaluate_golden` 结果做比较。"""
+def check_regression(res: dict, mode: str, baseline_path: Path, *,
+                     anchor_path: Path | None = None, golden_path: Path | None = None) -> dict:
+    """`g9_golden_queries` 调用入口：读基线 → 对 `evaluate_golden` 结果做比较。
+
+    - 滚动基线（上次发布）：抓单次突变，阈值 MAX_MEAN_DROP / MAX_REGRESSED_RATIO；
+    - 锚点基线（可选，固定不随发布更新）：抓累计漂移，阈值更宽；缺失则跳过（不判失败），
+      滚动基线缺失时仍照常比较锚点，避免删掉滚动基线就一起关掉累计漂移保护；
+    - `golden_path` 给出时把金标集哈希带入比较，金标集变更则不可比（通道降级仍 FAIL）。
+    """
     current = per_query_recalls(res)
+    sha = golden_sha256(golden_path) if golden_path else None
+    unsc = unscorable_queries(res)
+    extra = [f"unscorable={len(unsc)}（不计入 Recall@5，无回归保护）"] if unsc else []
+    fails: list[str] = []
+    details: list[str] = []
     bp = Path(baseline_path)
     if not bp.exists():
-        return {"fails": [], "details": ["regression=skipped（无基线，首次发布后建立）"],
-                "summary": {"comparable": False, "baseline": None}, "per_query": current}
-    base = load_baseline(bp)
-    if base is None:
-        # 文件在但读不出/结构不对：不能静默当成"首次无基线"跳过硬门，否则坏基线会永久关掉回归保护
-        return {"fails": [f"G9 回归基线损坏或格式非法：{bp.name}（请用 seed_golden_baseline.py 重建）"],
-                "details": [f"regression=FAIL（基线文件无法解析：{bp}）"],
-                "summary": {"comparable": False, "baseline": None, "baseline_error": True},
-                "per_query": current}
-    out = compare(base, current, mode)
-    out["per_query"] = current
-    return out
+        details.append("regression=skipped（无基线，首次发布后建立）")
+        summary: dict = {"comparable": False, "baseline": None}
+    else:
+        base = load_baseline(bp)
+        if base is None:
+            # 文件在但读不出/结构不对：不能静默当成"首次无基线"跳过硬门，否则坏基线会永久关掉回归保护
+            fails.append(f"G9 回归基线损坏或格式非法：{bp.name}（请用 seed_golden_baseline.py 重建）")
+            details.append(f"regression=FAIL（基线文件无法解析：{bp}）")
+            summary = {"comparable": False, "baseline": None, "baseline_error": True}
+        else:
+            out = compare(base, current, mode, golden_sha=sha, label="")
+            fails += out["fails"]
+            details += out["details"]
+            summary = out["summary"]
+    if anchor_path is not None and Path(anchor_path).exists():
+        anc = load_baseline(Path(anchor_path))
+        if anc is None:
+            fails.append(f"G9 锚点基线损坏或格式非法：{Path(anchor_path).name}")
+        else:
+            a = compare(anc, current, mode, max_mean_drop=ANCHOR_MAX_MEAN_DROP,
+                        max_regressed_ratio=ANCHOR_MAX_REGRESSED_RATIO,
+                        golden_sha=sha, label="锚点")
+            fails += [f for f in a["fails"] if f not in fails]
+            details += a["details"]
+            summary["anchor"] = a["summary"]
+    details += extra
+    summary["unscorable"] = unsc
+    return {"fails": fails, "details": details, "summary": summary,
+            "per_query": current, "golden_sha256": sha}

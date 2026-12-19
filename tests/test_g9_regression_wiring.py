@@ -120,6 +120,33 @@ def test_save_baseline_only_after_pass_and_prunes_history(tmp_path, monkeypatch)
     assert msg and "写入失败" in msg and "disk full" in msg
 
 
+def test_g9_passes_golden_sha_into_detail_and_baseline(env):
+    """复核跟进：G9 把金标哈希带进 detail，_save_golden_baseline 写进主基线与历史基线。"""
+    tmp, _state = env
+    bl = tmp / "golden_baseline.json"
+    g = R.g9_golden_queries(tmp / "shadow.db", baseline_path=bl)
+    assert g["state"] == "PASS"
+    sha = GR.golden_sha256(tmp / "eval" / "golden_queries.yaml")
+    assert g["detail"]["golden_sha256"] == sha
+    assert R._save_golden_baseline(tmp, [g], note="t") is None
+    assert GR.load_baseline(bl)["golden_sha256"] == sha
+    hist = list((tmp / R.GOLDEN_BASELINE_DIR).glob("golden_baseline-*.json"))
+    assert len(hist) == 1 and GR.load_baseline(hist[0])["golden_sha256"] == sha
+
+
+def test_g9_compares_sibling_anchor_baseline_even_without_rolling(env):
+    """复核跟进：锚点基线按滚动基线同目录的 golden_anchor.json 自动发现，滚动基线缺失也照常比较。"""
+    tmp, state = env
+    GR.save_baseline(tmp / GR.ANCHOR_BASELINE_NAME, {f"q{i}": 0.6 for i in range(50)},
+                     "kw", golden_sha=GR.golden_sha256(tmp / "eval" / "golden_queries.yaml"))
+    state["res"] = _res(0.5)                                   # 降 10pp > 锚点 8pp；滚动基线缺失只跳过
+    g = R.g9_golden_queries(tmp / "shadow.db", baseline_path=tmp / "golden_baseline.json")
+    assert g["state"] == "FAIL"
+    assert any("锚点" in f and "均值" in f for f in g["fails"])
+    assert any("regression=skipped" in d for d in g["details"])
+    assert g["detail"]["regression"]["anchor"]["mean_drop"] == 0.1
+
+
 def test_manifest_summary_has_no_per_query():
     gates = [{"id": "G9", "state": "PASS",
               "detail": {"recall_at_5": 0.6, "mode": "hybrid", "per_query": {"a": 1.0},

@@ -7,7 +7,10 @@
 
 用法：
   python scripts/seed_golden_baseline.py [--db <面经库.db>] [--out <build/golden_baseline.json>]
-      [--mode auto|kw|hybrid|vec] [--force] [--note "说明"]
+      [--mode auto|kw|hybrid|vec] [--force] [--note "说明"] [--anchor]
+
+`--anchor` 写固定锚点基线 `build/golden_anchor.json`（累计漂移比较用，只在有意重置时重建）；
+基线与锚点都会记录金标文件 sha256，金标集变更后判不可比，避免同名 query 硬比。
 """
 from __future__ import annotations
 
@@ -60,15 +63,19 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="从现网库只读重跑 Golden Query，初始化 G9 回归基线")
     ap.add_argument("--db", default=str(Path(config.BUILD_DIR) / "面经库.db"))
     ap.add_argument("--golden", default=str(ROOT / "eval" / "golden_queries.yaml"))
-    ap.add_argument("--out", default=str(Path(config.BUILD_DIR) / GR.DEFAULT_BASELINE_NAME))
+    ap.add_argument("--out", default=None,
+                    help="默认 build/golden_baseline.json；--anchor 时为 build/golden_anchor.json")
     ap.add_argument("--mode", choices=["auto", "kw", "hybrid", "vec"], default="auto")
     ap.add_argument("--force", action="store_true", help="已有基线时也覆盖")
+    ap.add_argument("--anchor", action="store_true",
+                    help="写固定锚点基线 golden_anchor.json（累计漂移比较用；只在有意重置时重建）")
     ap.add_argument("--note", default="", help="写入基线的备注")
     args = ap.parse_args(argv)
 
     db = Path(args.db)
     golden = Path(args.golden)
-    out = Path(args.out)
+    out = Path(args.out) if args.out else Path(config.BUILD_DIR) / (
+        GR.ANCHOR_BASELINE_NAME if args.anchor else GR.DEFAULT_BASELINE_NAME)
     if not db.exists():
         print(json.dumps({"error": f"库不存在：{db}"}, ensure_ascii=False))
         return 2
@@ -96,7 +103,7 @@ def main(argv=None) -> int:
         return 1
     pq = GR.per_query_recalls(res)
     note = args.note or f"seeded from {db.name} ({mode})"
-    GR.save_baseline(out, pq, mode, note=note)
+    GR.save_baseline(out, pq, mode, note=note, golden_sha=GR.golden_sha256(golden))
     payload = {
         "out": str(out), "mode": mode, "queries": len(pq),
         "recall_at_5": res.get("recall_at_5"),

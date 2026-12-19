@@ -379,10 +379,11 @@ def _save_golden_baseline(build_dir: Path, gates: list[dict], note: str) -> str 
         return "G9 无逐条结果，回归基线未更新"
     try:
         GR.save_baseline(build_dir / GR.DEFAULT_BASELINE_NAME, per_query,
-                         d.get("mode") or "kw", note=note)
+                         d.get("mode") or "kw", note=note, golden_sha=d.get("golden_sha256"))
         hist = build_dir / GOLDEN_BASELINE_DIR
         GR.save_baseline(hist / f"golden_baseline-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}.json",
-                         per_query, d.get("mode") or "kw", note=note)
+                         per_query, d.get("mode") or "kw", note=note,
+                         golden_sha=d.get("golden_sha256"))
         for old in sorted(hist.glob("golden_baseline-*.json"))[:-GOLDEN_BASELINE_KEEP]:
             old.unlink(missing_ok=True)
     except Exception as ex:  # noqa: BLE001 —— 切换已成功，基线写失败只降级为告警
@@ -728,10 +729,14 @@ def g9_golden_queries(shadow: Path, baseline_path: Path | None = None,
     # 只有显式传入 baseline_path 才比较：发布后写 verify_report 的调用不传，
     # 避免拿刚更新的基线和自己比，也避免把 50 条 per_query 明细写进 verify_report。
     if baseline_path is not None:
-        reg = GR.check_regression(res, mode, Path(baseline_path))
+        reg = GR.check_regression(res, mode, Path(baseline_path),
+                                  anchor_path=Path(baseline_path).with_name(GR.ANCHOR_BASELINE_NAME),
+                                  golden_path=path)
         details += reg["details"]
         detail["regression"] = reg["summary"]
         detail["per_query"] = reg["per_query"]
+        if reg.get("golden_sha256"):
+            detail["golden_sha256"] = reg["golden_sha256"]
         if reg["fails"]:
             reason = (accept_regression or "").strip()
             if not reason:
