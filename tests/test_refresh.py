@@ -97,6 +97,75 @@ def test_full_path_swap(mini_env):
     assert not Path(str(mini_env["online"]) + "-wal").exists()
 
 
+def test_swap_only_revalidation_and_accept_reason_updates_manifest(mini_env, monkeypatch):
+    """--swap-only 重跑 G9 时必须重新传放行原因；清单 golden 摘要以本次实跑为准。"""
+    import shutil
+    shadow = mini_env["build"] / rf.SHADOW_NAME
+    shutil.copy2(mini_env["online"], shadow)
+    rf._write_publish_manifest(mini_env["build"], shadow, _all_pass(None))
+    calls = []
+
+    def spy(_shadow, **kw):
+        calls.append(kw)
+        gates = _all_pass(None)
+        if kw:                                   # 只给 swap-only 复核调用注入回归失败场景
+            for g in gates:
+                if g["id"] == "G9":
+                    g["detail"] = {"recall_at_5": 0.5, "mode": "kw", "per_query": {"q1": 0.5}}
+                    if kw.get("accept_golden_regression"):
+                        g["detail"]["regression_accepted"] = kw["accept_golden_regression"]
+                    else:
+                        g["state"] = "FAIL"
+                        g["fails"] = ["均值降幅 10pp"]
+        return gates
+
+    monkeypatch.setattr(rf, "run_gates", spy)
+    assert rf.main(["--swap-only"]) == 2       # 不重新传原因 → 复核拦下
+    assert shadow.exists()
+    assert not (mini_env["build"] / "golden_baseline.json").exists()
+
+    reason = "切换嵌入模型，已复核"
+    assert rf.main(["--swap-only", "--accept-golden-regression", reason]) == 0
+    assert calls[0]["baseline_path"] == mini_env["build"] / "golden_baseline.json"
+    assert calls[0]["accept_golden_regression"] == ""
+    assert calls[1]["accept_golden_regression"] == reason
+    manifest = json.loads((mini_env["build"] / rf.PUBLISH_MANIFEST).read_text(encoding="utf-8"))
+    assert manifest["golden"]["regression_accepted"] == reason
+    base = json.loads((mini_env["build"] / "golden_baseline.json").read_text(encoding="utf-8"))
+    assert base["per_query"] == {"q1": 0.5}
+    hist = list((mini_env["build"] / rf.GOLDEN_BASELINE_DIR).glob("golden_baseline-*.json"))
+    assert len(hist) == 1
+    last_log = json.loads((mini_env["build"] / rf.LOG_NAME).read_text(encoding="utf-8").splitlines()[-1])
+    assert last_log["golden_regression_accepted"] == reason
+
+
+def test_no_baseline_update_when_post_swap_rolls_back(mini_env, monkeypatch):
+    """切换后校验异常回滚时不得重建基线（只有真正 published 才更新）。"""
+    build = mini_env["build"]
+    base = build / "golden_baseline.json"
+    base.write_text('{"sentinel": true}', encoding="utf-8")
+
+    def spy(_shadow, **_kw):
+        gates = _all_pass(None)
+        for g in gates:
+            if g["id"] == "G9":
+                g["detail"] = {"recall_at_5": 0.6, "mode": "kw", "per_query": {"q1": 0.6}}
+        return gates
+
+    monkeypatch.setattr(rf, "run_gates", spy)
+    original = rf._counts
+
+    def fail_after_swap(path):
+        if Path(path) == mini_env["online"]:
+            raise RuntimeError("injected counts failure after replace")
+        return original(path)
+
+    monkeypatch.setattr(rf, "_counts", fail_after_swap)
+    assert rf.main([]) == 1
+    assert base.read_text(encoding="utf-8") == '{"sentinel": true}'
+    assert not (build / rf.GOLDEN_BASELINE_DIR).exists()
+
+
 def test_main_wires_golden_baseline_history_and_accept_reason(mini_env, monkeypatch):
     """主路径显式传 baseline_path（回归门生效）、发布后写基线+历史；verify_report 不传、不做回归。"""
     calls = []
