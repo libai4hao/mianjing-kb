@@ -709,26 +709,23 @@ def test_log_traceback_writes_dated_file_and_prunes_old(tmp_path):
 
 # ---- 候选 #54/#58（P1-A）：发布凭证绑定非库输入；WAL-only 变更使报告过期 ----
 
-def test_swap_only_rejects_changed_gate_inputs(mini_env):
+def test_swap_only_rejects_changed_gate_inputs(mini_env, tmp_path, monkeypatch):
     """#54：skip_log 在门禁通过后被改动，--swap-only 不得复用旧 PASS。"""
     import shutil
+    # 用临时 meta/，绝不读写仓库真实 meta/skip_log.json（崩溃即丢开发者数据）。
+    meta = tmp_path / "meta"
+    meta.mkdir()
+    skip = meta / "skip_log.json"
+    skip.write_text('{"items": []}', encoding="utf-8")
+    monkeypatch.setattr(config, "META_DIR", meta)
     shadow = mini_env["build"] / rf.SHADOW_NAME
     shutil.copy2(mini_env["online"], shadow)
     rf._write_publish_manifest(mini_env["build"], shadow, _all_pass(None))
-    meta = Path(config.META_DIR)
-    skip = meta / "skip_log.json"
-    before = skip.read_bytes() if skip.exists() else None
-    try:
-        skip.write_text(json.dumps({"items": [
-            {"rel": "02-Java进阶/甲.pdf", "reason": "duplicate_of", "target": "x"}]}),
-            encoding="utf-8")
-        assert rf.main(["--swap-only"]) == 2
-        assert shadow.exists()                  # 拒绝切换但影子保留
-    finally:
-        if before is None:
-            skip.unlink(missing_ok=True)
-        else:
-            skip.write_bytes(before)
+    skip.write_text(json.dumps({"items": [
+        {"rel": "02-Java进阶/甲.pdf", "reason": "duplicate_of", "target": "x"}]}),
+        encoding="utf-8")
+    assert rf.main(["--swap-only"]) == 2
+    assert shadow.exists()                      # 拒绝切换但影子保留
 
 
 def test_manifest_records_gate_states_and_inputs(mini_env):
@@ -746,32 +743,27 @@ def test_manifest_records_gate_states_and_inputs(mini_env):
             assert len(item["sha256"]) == 64, name
 
 
-def test_swap_only_rejects_same_size_mtime_content_change(mini_env):
+def test_swap_only_rejects_same_size_mtime_content_change(mini_env, tmp_path, monkeypatch):
     """门禁输入内容变了但 size/mtime 保持不变，旧 PASS 也必须拒绝复用。"""
     import shutil
+    meta = tmp_path / "meta"
+    meta.mkdir()
+    monkeypatch.setattr(config, "META_DIR", meta)
     shadow = mini_env["build"] / rf.SHADOW_NAME
     shutil.copy2(mini_env["online"], shadow)
-    skip = Path(config.META_DIR) / "skip_log.json"
-    before = skip.read_bytes() if skip.exists() else None
+    skip = meta / "skip_log.json"
     payload1 = json.dumps({"items": [
         {"rel": "02-Java进阶/甲.pdf", "reason": "duplicate_of", "target": "x"}]},
         ensure_ascii=False).encode("utf-8")
     payload2 = payload1.replace(b'"x"', b'"y"')  # 同长度，但内部内容不同
     assert len(payload1) == len(payload2) and payload1 != payload2
-    try:
-        skip.parent.mkdir(parents=True, exist_ok=True)
-        skip.write_bytes(payload1)
-        st = skip.stat()
-        rf._write_publish_manifest(mini_env["build"], shadow, _all_pass(None))
-        skip.write_bytes(payload2)
-        os.utime(skip, ns=(st.st_atime_ns, st.st_mtime_ns))
-        assert rf.main(["--swap-only"]) == 2
-        assert shadow.exists()
-    finally:
-        if before is None:
-            skip.unlink(missing_ok=True)
-        else:
-            skip.write_bytes(before)
+    skip.write_bytes(payload1)
+    st = skip.stat()
+    rf._write_publish_manifest(mini_env["build"], shadow, _all_pass(None))
+    skip.write_bytes(payload2)
+    os.utime(skip, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert rf.main(["--swap-only"]) == 2
+    assert shadow.exists()
 
 
 def test_wal_only_change_marks_report_stale(tmp_path, monkeypatch):

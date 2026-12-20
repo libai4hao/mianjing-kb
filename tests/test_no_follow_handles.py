@@ -9,14 +9,18 @@ from mianjing_kb.kb import paths, textio
 
 
 def _link(target: Path, link: Path) -> None:
-    """优先软链；Windows 无权限时退到 junction（不需要管理员）。"""
+    """优先软链；Windows 无权限时退到 junction（只支持目录目标）。"""
     try:
         os.symlink(target, link, target_is_directory=target.is_dir())
     except (OSError, NotImplementedError):
-        if os.name != "nt":
-            pytest.skip("该平台不支持符号链接")
+        # junction 只能指向目录；文件目标在无软链权限的环境上无法构造，直接跳过。
+        if os.name != "nt" or target.is_file():
+            pytest.skip("该环境无法为文件创建符号链接（无软链权限）")
         import _winapi
-        _winapi.CreateJunction(str(target), str(link))
+        try:
+            _winapi.CreateJunction(str(target), str(link))
+        except OSError:
+            pytest.skip("该环境无法创建 junction")
 
 
 def test_open_no_follow_reads_regular_file(tmp_path):

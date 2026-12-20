@@ -19,7 +19,12 @@ import shutil
 import tempfile
 from pathlib import Path
 
-_ENV_NAMES = ("KB_CORPUS_ROOT", "KB_BUILD_DIR", "KB_DB")
+_ENV_NAMES = (
+    "KB_CORPUS_ROOT", "KB_BUILD_DIR", "KB_DB",
+    # 本机可能配了异机备份盘（如 <BACKUP_MIRROR_ROOT>），测试绝不能往真实盘写；
+    # 否则镜像不可用会把 backup_db 的 fail-closed 直接变成测试红。
+    "KB_BACKUP_MIRROR_DIR", "KB_BACKUP_MIRROR_MODE",
+)
 
 
 def _install_sandbox_env() -> Path:
