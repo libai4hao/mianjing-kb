@@ -3228,6 +3228,7 @@ def chunk_v2(md_text: str) -> Dict:
     if unrec:
         note += f"; 编号行未成题 {len(unrec)} 行 {unrec_chars} 字"
     return {"items": items, "probe": probe, "coverage": coverage, "note": note,
+            "qlist_mode": qlist_mode,
             # 评审 T66：疑似漏题给结构化字段——chunk_diag 原先从 note 文案里正则回捞，
             # 文案一改指标就静默变 0。note 文案保持原样不动。
             "missed": len(missed_iv), "missed_chars": missed,

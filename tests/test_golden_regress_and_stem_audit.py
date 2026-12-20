@@ -203,3 +203,15 @@ def test_corrupt_baseline_fails_instead_of_silently_skipping(tmp_path):
     assert out["per_query"] == {"a": 0.5}
     p.write_text('{"mode": "hybrid"}', encoding="utf-8")   # 缺 per_query 也按非法处理
     assert GR.check_regression(res, "hybrid", p)["fails"]
+
+
+def test_seed_rebase_anchor_requires_explicit_note(capsys):
+    """--rebase-anchor 必须显式 --note 写明原因，否则不打基线、返回 2 留痕拒绝。"""
+    seed = _load_seed_script()
+    assert seed.main(["--rebase-anchor"]) == 2
+    out = capsys.readouterr().out
+    assert "--rebase-anchor" in out and "--note" in out
+    # 带 note 时先被强制推到 --anchor/--force 路径，不存在库也明确报库不存在而不是“已存在请加 --force”
+    assert seed.main(["--rebase-anchor", "--note", "金标重锚后重建",
+                      "--db", "/nonexistent/kb.db"]) == 2
+    assert "库不存在" in capsys.readouterr().out

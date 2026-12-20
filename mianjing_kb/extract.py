@@ -35,7 +35,7 @@ from pathlib import Path
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mianjing_kb.kb import config, db, hashing, mdmap, paths, products, status, textio, wlock  # noqa: E402
+from mianjing_kb.kb import config, db, events, hashing, mdmap, paths, products, status, textio, wlock  # noqa: E402
 from mianjing_kb.kb.paths import UnsafePath  # noqa: E402
 from mianjing_kb.kb.qtext import clean_question_text  # noqa: E402
 from mianjing_kb.question_freq import close_word, extract, normalize, simhash  # noqa: E402
@@ -46,6 +46,7 @@ MIN_CHARS = config.TEXT_MIN_CHARS
 MIN_NORM = 4
 Q_TEXT_MAX = 2000      # 落库题干显示上限；cluster 取题口径复用同一常量，避免两处漂移
 A_TEXT_MAX = 20000     # 落库答案显示上限
+QLIST_REVIEW_N = 10    # 新命中整篇题单门控的文档：每次最多提示前 N 篇需人工核对切题
 
 
 _HEAD_LINE = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.+?)(\r?\n)?$")
@@ -287,6 +288,8 @@ def _signed64(v: int) -> int:
 def _rows_from_text(doc_hash: str, text: str, stats: dict | None = None) -> list[dict]:
     rows = []
     v2 = chunk_v2(text)
+    if stats is not None:
+        stats["qlist_mode"] = int(bool(v2.get("qlist_mode")))
     for it in v2["items"]:
         raw_q = it["q"]
         # 身份必须能由落库的 q_text 复现：qsalvage._identity 与 migrate_norm._plan_questions
@@ -340,8 +343,10 @@ def _rows_from_text(doc_hash: str, text: str, stats: dict | None = None) -> list
 
 
 def _new_stats() -> dict:
+    # qlist_mode 是文档级门控命中标记（整篇题单）：进 audit 供 extract 记录事件/告警；
+    # 其余四项是静默丢弃/截断计数，两者都在 audit_totals 里聚合。
     return {"dropped_short_norm": 0, "dropped_dup_qkey": 0,
-            "truncated_q": 0, "truncated_a": 0}
+            "truncated_q": 0, "truncated_a": 0, "qlist_mode": 0}
 
 
 def extract_doc_audit(doc_hash: str, path: Path) -> dict:
@@ -880,6 +885,8 @@ def _run(args, wanted: set[str] | None = None) -> int:
     state_losses: list[dict] = []
     state_resets: list[dict] = []
     n_empty_preserved = 0
+    qlist_hits: list[dict] = []
+    qlist_new_hits: list[dict] = []
     qtype: dict[str, int] = {}
     conf: dict[str, int] = {}
     audit_totals = _new_stats()
@@ -902,6 +909,9 @@ def _run(args, wanted: set[str] | None = None) -> int:
         if not rows:
             n_empty += 1
         n_q += len(rows)
+        qlist_hit = {"doc_hash": doc_hash, "file": p.name, "questions": len(rows)}
+        if audit.get("qlist_mode"):
+            qlist_hits.append(qlist_hit)
         for r in rows:
             qtype[r["qtype"]] = qtype.get(r["qtype"], 0) + 1
             conf[r["conf"]] = conf.get(r["conf"], 0) + 1
@@ -932,6 +942,12 @@ def _run(args, wanted: set[str] | None = None) -> int:
                                 text_source=text_source, input_path=p, questions_n=len(rows),
                                 extracted_at=datetime.now().strftime(NOW_FMT))
                 mark_status(conn, [doc_hash], status.PROCESSED)
+                if audit.get("qlist_mode"):
+                    # 题单门控命中留痕：document_events 首次记录 → 新命中，需人工核对前 N 篇。
+                    is_new = not events.has(conn, doc_hash, events.KIND_QLIST_GATE)
+                    events.append(conn, doc_hash, events.KIND_QLIST_GATE, {"questions": len(rows)})
+                    if is_new:
+                        qlist_new_hits.append(qlist_hit)
             except StateLossError as ex:
                 conn.execute("ROLLBACK TO extract_one")
                 conn.execute("RELEASE extract_one")
@@ -997,6 +1013,12 @@ def _run(args, wanted: set[str] | None = None) -> int:
     else:
         purge_skipped, n_lost = None, 0
     elapsed = time.perf_counter() - started
+    for hit in qlist_new_hits[:QLIST_REVIEW_N]:
+        print(f"[review] 新命中题单门控：{hit['file']}（{hit['doc_hash']}，{hit['questions']} 题）"
+              f"——需人工核对切题结果后再 refresh", file=sys.stderr)
+    if len(qlist_new_hits) > QLIST_REVIEW_N:
+        print(f"[review] 另有 {len(qlist_new_hits) - QLIST_REVIEW_N} 篇新命中题单门控未逐条列出，"
+              f"详见输出 qlist_gate.review_sample 之外的 new_hits", file=sys.stderr)
     print(json.dumps({
         "docs": n_docs, "questions": n_q, "empty_docs": n_empty,
         "empty_preserved": n_empty_preserved, "errors": n_err,
@@ -1027,6 +1049,13 @@ def _run(args, wanted: set[str] | None = None) -> int:
         "dropped_dup_qkey": audit_totals["dropped_dup_qkey"],
         "truncated_q": audit_totals["truncated_q"],
         "truncated_a": audit_totals["truncated_a"],
+        "qlist_gate": {
+            "hits": len(qlist_hits),
+            "new_hits": len(qlist_new_hits),
+            "review_required_n": min(len(qlist_new_hits), QLIST_REVIEW_N),
+            "review_sample": qlist_new_hits[:QLIST_REVIEW_N],
+            "hit_docs": qlist_hits,
+        },
     }, ensure_ascii=False, indent=1))
     conn.close()
     # 有抽取/落库失败必须让自动化看到非零：仅靠 processing 状态无法区分“全成功/部分成功”。

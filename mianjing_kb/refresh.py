@@ -34,7 +34,7 @@ import sqlite3
 import sys
 import time
 import traceback
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -145,15 +145,29 @@ def _snapshot_path(d: Path, stem: str) -> Path:
     """生成不覆盖已有快照的唯一路径：微秒时间戳；撞名（同一微秒/时钟冻结）则顺延 1µs。
 
     文件名保持 `{stem}-YYYYMMDD-HHMMSS-ffffff.db` 单一格式，`_snapshot_gc` 按名字
-    字典序倒排仍等于时间序；不会出现"同一秒两次发布后者覆盖前者回滚点"。
+    字典序倒排仍等于时间序；时间用 UTC，避免本地时区/夏令时回拨破坏时间序。
     """
-    now = datetime.now()
+    now = datetime.now(timezone.utc)
     for _ in range(10000):
         dst = d / f"{stem}-{now.strftime('%Y%m%d-%H%M%S-%f')}.db"
         if not dst.exists():
             return dst
         now += timedelta(microseconds=1)
     raise RuntimeError(f"无法为快照生成唯一文件名：{stem}")
+
+
+def _cleanup_snapshot_tmps(d: Path, stem: str) -> int:
+    """回收崩溃残留的 `<快照>.db.tmp` 及其侧车（旧实现的 glob 只认 *.db，永远清不到）。"""
+    removed = 0
+    for p in d.glob(f"{stem}-*.db.tmp*"):
+        if not p.is_file():
+            continue
+        try:
+            p.unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            pass
+    return removed
 
 
 def _snapshot(online: Path) -> Path | None:
@@ -172,6 +186,7 @@ def _snapshot(online: Path) -> Path | None:
         return None
     d = online.parent / ROLLBACK_DIR
     d.mkdir(parents=True, exist_ok=True)
+    _cleanup_snapshot_tmps(d, online.stem)
     dst = _snapshot_path(d, online.stem)
     tmp = dst.with_name(dst.name + ".tmp")
     tmp.unlink(missing_ok=True)
@@ -214,6 +229,7 @@ def _snapshot_gc(online: Path, keep: int = ROLLBACK_KEEP) -> list[str]:
             removed.append(p.name)
         except OSError:
             pass
+    _cleanup_snapshot_tmps(d, online.stem)
     return removed
 
 
@@ -763,6 +779,14 @@ def g9_golden_queries(shadow: Path, baseline_path: Path | None = None,
                                                  "--accept-golden-regression \"原因\" 放行"]}
             details.append(f"regression=accepted（人工放行：{reason}）")
             detail["regression_accepted"] = reason
+        warns = reg.get("warns") or []
+        if warns:
+            # 锚点基线失效（金标重锚/通道升级后不可比）：回归门仍 PASS/放行，但累计漂移
+            # 保护已经静默没了，按 WARN 写进 verify_report，提示显式 --rebase-anchor 重建。
+            details.append("regression=WARN（锚点基线失效：累计漂移保护未生效）")
+            detail["regression_warnings"] = warns
+            return {**base, "state": "WARN", "details": details, "detail": detail,
+                    "fails": [], "warns": warns}
     return {**base, "state": "PASS", "details": details, "detail": detail}
 
 
@@ -795,7 +819,7 @@ def run_gates(shadow: Path, *, baseline_path: Path | None = None,
             g4_index(out_conn),
             g5_disk(kb_conn, Path(config.CORPUS_ROOT), Path(config.BUILD_DIR)),
             g8_single_identity(out_conn),
-            g10_answer_availability(out_conn),
+            g10_answer_availability(out_conn, kb_conn=kb_conn),
             g9_golden_queries(shadow, baseline_path=baseline_path,
                               accept_regression=accept_golden_regression),
         ]

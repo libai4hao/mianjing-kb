@@ -331,3 +331,44 @@ def test_sample_reports_population_and_governance_scope(tmp_path):
     assert "分类治理抽检" in sa.render_markdown(gov)
     with pytest.raises(ValueError):
         sa.sample(p, n=1, seed=1, source_root=tmp_path, scope="unknown")
+
+
+# ---- 2026-12-20 复核 P3：NFKC 定位、IN 参数分批、冒烟口径 ----
+
+def test_locate_matches_nfkc_normalized_question_and_returns_raw_offset():
+    """库内题干已 NFKC，原文常是全角：两边归一后仍能定位，返回值是原文下标。"""
+    raw = "封面\n前言内容\n问题：什么是ＪＶＭ？\n答：虚拟机。\n"
+    q = "问题:什么是 JVM?"
+    pos = sa._locate(raw, q, "虚拟机")
+    assert pos == raw.index("问题：")
+    assert raw[pos:pos + 5] == "问题：什么"
+
+
+def test_stored_shapes_and_doc_meta_batch_over_old_sqlite_in_limit(tmp_path, monkeypatch):
+    """IN 参数超过 999 的旧 SQLite 上限不能报错：分批查询结果仍完整合并。"""
+    p = tmp_path / "kb_many.sqlite"
+    con = sqlite3.connect(p)
+    con.executescript("""
+    CREATE TABLE source_documents(doc_hash TEXT PRIMARY KEY, category TEXT,
+      doc_shape_guess TEXT DEFAULT '', doc_shape_confidence TEXT DEFAULT '');
+    CREATE TABLE document_products(doc_hash TEXT PRIMARY KEY, md_rel TEXT);
+    """)
+    rows = [(f"d{i:04d}", "题库", "标题问答", "high") for i in range(12)]
+    con.executemany("INSERT INTO source_documents VALUES (?,?,?,?)", rows)
+    con.executemany("INSERT INTO document_products VALUES (?,?)",
+                    [(r[0], f"{r[0]}.md") for r in rows])
+    con.commit()
+    con.close()
+    monkeypatch.setattr(sa, "_IN_BATCH", 5)
+    hashes = {r[0] for r in rows}
+    shapes = sa._stored_shapes(p, hashes)
+    meta = sa._doc_meta(p, hashes)
+    assert len(shapes) == 12 and shapes["d0011"] == ("标题问答", "high")
+    assert len(meta) == 12 and meta["d0011"]["md_rel"] == "d0011.md"
+    assert meta["d0011"]["category"] == "题库"
+
+
+def test_smoke_note_no_longer_claims_confidence_interval_for_rotation_sampling(tmp_path):
+    """分层轮转不是简单随机抽样，不能宣称 95% 置信区间 ±13%。"""
+    note = sa.SMOKE_NOTE.format(n=20)
+    assert "±13%" not in note and "不计算置信区间" in note and "哨兵" in note

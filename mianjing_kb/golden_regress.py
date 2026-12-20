@@ -130,14 +130,15 @@ def compare(baseline: dict, current: dict[str, float], mode: str, *,
     base_sha = baseline.get("golden_sha256")
     if golden_sha and base_sha and golden_sha != base_sha:
         details.append(f"{tag}regression=skipped（金标集已变更，基线不可比；发布后重建）")
-        summary.update({"comparable": False, "golden_changed": True})
+        summary.update({"comparable": False, "golden_changed": True,
+                        "skipped_reason": "golden_changed"})
         return {"fails": fails, "details": details, "summary": summary}
     if golden_sha and not base_sha:
         details.append(f"{tag}regression=note（基线未记金标哈希，本次按同一金标集比较）")
 
     if _MODE_RANK.get(mode, 0) > _MODE_RANK.get(base_mode, 0):
         details.append(f"{tag}regression=skipped（通道升级 {base_mode}→{mode}，基线不可比，发布后重建）")
-        summary["comparable"] = False
+        summary.update({"comparable": False, "skipped_reason": "mode_upgraded"})
         return {"fails": fails, "details": details, "summary": summary}
 
     common = sorted(set(base_pq) & set(current))
@@ -145,7 +146,7 @@ def compare(baseline: dict, current: dict[str, float], mode: str, *,
     summary["comparable_queries"] = len(common)
     if not base_pq or len(common) < MIN_COMPARABLE_RATIO * len(base_pq):
         details.append(f"{tag}regression=skipped（可比查询 {len(common)}/{len(base_pq)}，金标集变动较大）")
-        summary["comparable"] = False
+        summary.update({"comparable": False, "skipped_reason": "too_few_common"})
         return {"fails": fails, "details": details, "summary": summary}
 
     deltas = {q: current[q] - base_pq[q] for q in common}
@@ -188,6 +189,7 @@ def check_regression(res: dict, mode: str, baseline_path: Path, *,
     extra = [f"unscorable={len(unsc)}（不计入 Recall@5，无回归保护）"] if unsc else []
     fails: list[str] = []
     details: list[str] = []
+    warns: list[str] = []
     bp = Path(baseline_path)
     if not bp.exists():
         details.append("regression=skipped（无基线，首次发布后建立）")
@@ -215,7 +217,18 @@ def check_regression(res: dict, mode: str, baseline_path: Path, *,
             fails += [f for f in a["fails"] if f not in fails]
             details += a["details"]
             summary["anchor"] = a["summary"]
+            # 锚点在但被判不可比（金标重锚/通道升级/可比查询太少）：累计漂移保护静默失效，
+            # 不能只留一行 details 就 PASS；升级为 WARN，要求显式重建锚点留痕。
+            if not a["fails"] and a["summary"].get("comparable") is False:
+                reason = a["summary"].get("skipped_reason") or "unknown"
+                msg = (f"G9 锚点基线失效（{reason}，累计漂移保护未生效）；"
+                       "确认后运行 scripts/seed_golden_baseline.py --anchor --rebase-anchor "
+                       "--note \"重建原因\" 重建锚点")
+                warns.append(msg)
+                details.append(f"锚点 regression=WARN（{reason}）")
     details += extra
     summary["unscorable"] = unsc
-    return {"fails": fails, "details": details, "summary": summary,
+    if warns:
+        summary["anchor_warning"] = True
+    return {"fails": fails, "warns": warns, "details": details, "summary": summary,
             "per_query": current, "golden_sha256": sha}

@@ -6,6 +6,18 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-20（R3 复核遗留项收口：门禁接线、题单命中留痕、G9 锚点告警、抽检/备份口径、形态分层）
+
+- **G10 双写一致性断言**：`verify_ledger.g10_answer_availability` 新增 `kb_conn` 参数（`refresh.run_gates` / `verify_ledger` 主流程传入事实源）：事实源 `answer_state ∈ {rejected,toc_noise}` 却 `record_status='active'` → 硬 FAIL（防 canonical/频次把脏行当有效题）；反向遗留（已 `excluded` 但状态不再是噪声）只进 WARN 报数；旧库缺列报 `supported=false` 不改判定。`docs/15`/`docs/32` G10 同步。
+- **生产库 `record_status` 对账实跑**：只读 dry-run 命中 5 行（qid 199479/201763/201785/201824/215972，即 docs/29 清洗置空答案的 5 条），`scripts/reconcile_record_status.py --apply` 带写锁 + 热备改正为 `excluded`，复查脏行归零。
+- **整篇题单门控命中留痕**：`chunk_v2` 返回值透出 `qlist_mode`；`extract` 在 `document_events` 记 `qlist_gate_hit`（同文档幂等），输出新增 `qlist_gate.hits/new_hits/review_required_n/review_sample/hit_docs`，新命中文档前 10 篇（`QLIST_REVIEW_N`）在 stderr 打 `[review]` 提示人工核对切题后再 refresh；`docs/04` §11 补说明。
+- **脱敏题单 fixture 入库**：`eval/chunk_regress/fixtures/fixture_qlist_bullets.md` / `fixture_qlist_colon.md`（人工合成 LF，不依赖私有 fixtures），重建 `fixtures_baseline.json`；测试守住门控命中、嵌套要点/`答：`后要点归答案、叙述行附属项不成题，CI 可直接跑。
+- **G9 锚点失效升级 WARN + `--rebase-anchor` 留痕**：`golden_regress.compare` 给 skipped 标 `skipped_reason`；锚点存在但因金标重锚/通道升级/可比查询过少不可比时 `check_regression` 产生 warns，`g9_golden_queries` 返回 `state=WARN`（不阻断，写 `regression_warnings`，提示显式重建）；`seed_golden_baseline.py` 新增 `--rebase-anchor`（等价 `--anchor --force` 且必须 `--note` 写明原因，否则退出码 2）。`docs/15`/`32`/`73` 同步。
+- **`spot_audit` 口径修正**：去掉分层轮转抽样不成立的「95% 置信区间 ±13%」表述，明确不计算置信区间；`_locate` 两边统一 NFKC + 去空白并保留归一字符→原文下标映射，解决库内题干已归一、原文全角导致「未定位」；`_stored_shapes`/`_doc_meta` 的 `IN (?,…)` 按 500 分批，兼容 SQLite 旧版 999 参数上限。
+- **备份/快照小修**：`refresh._snapshot_path` 改 UTC 时间戳（防本地时区/夏令时回拨破坏字典序）；快照与异机镜像清理崩溃残留的 `.db.tmp*` / `.db.tmp-<pid>`；`backup_db` 改为先写 `.<快照>.db.tmp-<pid>`、`quick_check` 通过再 `os.replace`，半成品不再以正式 `.db` 出现在保留策略 glob 里；`backup_db` docstring 注明镜像同步复制会拉长写锁持有时间（默认 fail-closed 不回退异步）。
+- **`chunk_regress` 按形态分层出数**：每篇记 `shape`（复用 `chunk_seed.guess_doc_shape` 启发式），结果/基线新增 `by_shape` 分桶（文档数 + 六项指标 + prod 指标），文本输出每形态一行、`--json` 带当前/基线分桶；测试守住分桶与总数闭合。
+- **未做/待定**：`chunk()` 「形态判定→策略分发」整体重构（需通读 3k 行 chunker 并重标，单独立项）；评审/落地记录整体归档与外部复核包「进度概览」口径修正（`进度概览`不在本仓库内，未找到落点）。
+
 ## 2026-12-20（R3 复核补丁处理：题单嵌套要点归属、门控单次计算、`record_status` 对账）
 
 - **题单模式答案区归属补漏（P1）**：`chunker.chunk` 记录最近一条顶层 bullet 的缩进与是否成题：缩进比题级 bullet 深 ≥2 格（tab 按 4 格）的 `-` 行归入上一题答案区，不再新开题；`答：` 后缩进的 `-` 要点同样留答案区；叙述/技能父行下的子条目不成题。整体同缩进（相对缩进 0）的题单不受影响。`tests/test_chunk_qlist_shapes.py` +6 例；用补丁前 `chunker.py` 实跑，其中 5 例失败（用例确实能抓到缺陷）。

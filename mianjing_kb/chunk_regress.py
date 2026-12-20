@@ -117,6 +117,26 @@ def features(md_text: str) -> dict:
     }
 
 
+def _shape_of(md_text: str) -> str:
+    """形态候选（与 chunk_seed/035 同口径的启发式），只用于按形态分层出数。"""
+    from mianjing_kb import chunk_seed
+    feat = chunk_seed.text_features(md_text, 0)
+    return chunk_seed.guess_doc_shape(feat, "", "")[0]
+
+
+def _aggregate_by_shape(per: dict) -> dict:
+    out: dict = {}
+    for v in per.values():
+        if v.get("missing"):
+            continue
+        shape = v.get("shape") or "未知"
+        b = out.setdefault(shape, {"docs": 0, **{k: 0 for k in KEYS + PROD_KEYS}})
+        b["docs"] += 1
+        for k in KEYS + PROD_KEYS:
+            b[k] += v.get(k, 0)
+    return out
+
+
 def load_meta(path: Path) -> dict:
     """读分层/重复对标注侧车；文件不存在或格式不对都视为"没标注"，不拦门禁。"""
     try:
@@ -207,7 +227,7 @@ def run(doc_hashes: list[str], db_path: Path, corpus_root: Path,
                 per[h] = {"missing": True}
                 continue
             per[h] = {**measure_chain(text, prod), "md_hash": md_hash,
-                      "features": features(text)}
+                      "shape": _shape_of(text), "features": features(text)}
             note = (meta or {}).get(h)
             if isinstance(note, dict):
                 per[h]["meta"] = note
@@ -218,7 +238,7 @@ def run(doc_hashes: list[str], db_path: Path, corpus_root: Path,
     return {"docs": len(doc_hashes),
             "missing": sum(1 for v in per.values() if v.get("missing")),
             "structure_loss": sum(1 for v in ok if v.get("structure_loss")),
-            "total": total, "per_doc": per}
+            "total": total, "by_shape": _aggregate_by_shape(per), "per_doc": per}
 
 
 def run_fixtures(md_dir: Path) -> dict:
@@ -239,13 +259,13 @@ def run_fixtures(md_dir: Path) -> dict:
         text, _enc = textio.decode_bytes(data)
         prod = extract.text_of(p)
         per[h] = {**measure_chain(text, prod if prod is not None else ""),
-                  "md_hash": _digest(data), "features": features(text)}
+                  "md_hash": _digest(data), "shape": _shape_of(text), "features": features(text)}
     ok = [v for v in per.values() if not v.get("missing")]
     total = {k: sum(v.get(k, 0) for v in ok) for k in KEYS + PROD_KEYS}
     return {"docs": len(per),
             "missing": sum(1 for v in per.values() if v.get("missing")),
             "structure_loss": sum(1 for v in ok if v.get("structure_loss")),
-            "total": total, "per_doc": per}
+            "total": total, "by_shape": _aggregate_by_shape(per), "per_doc": per}
 
 
 def compare(cur: dict, base: dict) -> dict:
@@ -384,6 +404,8 @@ def _finish(result: dict, baseline_path: Path, args) -> int:
     if args.json:
         print(json.dumps({"current": result["total"], "baseline": base.get("total"),
                           "structure_loss": result["structure_loss"],
+                          "by_shape": result.get("by_shape"),
+                          "baseline_by_shape": base.get("by_shape"),
                           **verdict}, ensure_ascii=False, indent=1))
     else:
         print(f"[{verdict['verdict'].lower()}] 题 {result['total']['questions']} "
@@ -400,6 +422,10 @@ def _finish(result: dict, baseline_path: Path, args) -> int:
               f"答案吞行 {result['total']['prod_answer_head_dropped']}，"
               f"答案串题 {result['total']['prod_a_bleed']}，"
               f"structure_loss {result['structure_loss']} 篇")
+        for shape, b in sorted((result.get("by_shape") or {}).items()):
+            print(f"       形态[{shape}]：{b['docs']} 篇，题 {b['questions']}，"
+                  f"空答案 {b['empty_answers']}，弱题 {b['weak_questions']}，"
+                  f"prod 题 {b['prod_questions']}，a_bleed {b['a_bleed']}")
         for f in verdict["fails"]:
             print("  - " + f)
     return 0 if verdict["verdict"] == "PASS" else 1

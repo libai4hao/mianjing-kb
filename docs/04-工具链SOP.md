@@ -324,6 +324,12 @@ root 落在语料根内时（如默认的 `31-收件箱`）仍写全 `31-收件�
   历史双写脏行可用 `python scripts/reconcile_record_status.py [--db <kb.sqlite>]` 对账：默认只读，
   发现 `answer_state ∈ {rejected,toc_noise}` 却 `record_status='active'` 时退出码 1（可接门禁）；
   `--apply` 先拿写锁并热备 `pre-reconcile-record-status` 再标 `excluded`（不碰 `retired`、不自动复活 `excluded`，幂等）。
+  `refresh` 的 G10 也会用事实源断言同一不变式：`rejected/toc_noise` 却 `active` → 硬 FAIL；已 `excluded` 但状态不再是噪声只 WARN。
+- `extract` 输出新增 `qlist_gate`：命中整篇题单门控的文档写 `document_events(kind='qlist_gate_hit')`，
+  新命中的前 10 篇在 stderr 打 `[review]` 并列入 `qlist_gate.review_sample`，**人工核对切题结果后再 refresh**；
+  门控命中记录幂等，二次抽取不算新命中。
+- G9 锚点基线因金标重锚/通道升级不可比时，G9 状态为 WARN（不阻断）并在 `regression_warnings` 提示；
+  确认后显式运行 `python scripts/seed_golden_baseline.py --anchor --rebase-anchor --note "<重建原因>"` 重建锚点（必须带 `--note` 留痕）。
   规则与 `refresh.shrink_guard` 共用 `quality_rules.answer_stem_repair`；`q_key` 命中覆盖表时会同步修
   `answer_overlay.a_text`/`a_text_sha256`，内容不同源则跳过并点名冲突；修复按文档写 `document_events`
   （`kind=answer_stem_repair`）留痕。落库后可用只读脚本对照 pinned 备份抽检：

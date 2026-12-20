@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from mianjing_kb import extract
-from mianjing_kb.kb import config
+from mianjing_kb.kb import config, events
 
 
 @pytest.fixture()
@@ -1526,3 +1526,41 @@ def test_store_delete_still_replaces_extracted_rows(tmp_env):
     conn.commit()
     assert conn.execute("SELECT COUNT(*) FROM questions WHERE doc_hash=?",
                         (h1,)).fetchone()[0] == len(rows)
+
+
+MD_QLIST = """# 题单样本
+
+一面
+
+- 讲讲缓存一致性的实现方式
+- Redis 持久化方式有哪些
+- JVM 垃圾回收算法有哪些
+- MySQL 索引为什么用 B+ 树
+- 线程池的核心参数有哪些
+- TCP 三次握手的过程是什么
+
+二面
+
+- 消息队列如何保证消息不丢
+"""
+
+
+def test_extract_records_qlist_gate_hits_and_only_first_time_is_new(tmp_env, capsys):
+    """命中整篇题单门控的文档写 document_events；二次抽取不算新命中、不再弹人工核对提示。"""
+    corpus, conn = tmp_env
+    h1, _ = _seed_doc(conn, corpus, "qlist.md", MD_QLIST)
+    assert extract.main(["--db", str(config.DB_PATH)]) == 0
+    cap = capsys.readouterr()
+    out = json.loads(cap.out)
+    assert out["qlist_gate"]["hits"] == 1 and out["qlist_gate"]["new_hits"] == 1
+    assert out["qlist_gate"]["review_sample"][0]["doc_hash"] == h1
+    assert "[review]" in cap.err
+    assert extract.extract_doc_audit(h1, corpus / "qlist.md")["qlist_mode"] == 1
+    ev = conn.execute("SELECT payload FROM document_events WHERE doc_hash=? AND kind=?",
+                      (h1, events.KIND_QLIST_GATE)).fetchall()
+    assert len(ev) == 1 and json.loads(ev[0][0])["questions"] == 7
+
+    assert extract.main(["--db", str(config.DB_PATH)]) == 0
+    out2 = json.loads(capsys.readouterr().out)
+    assert out2["qlist_gate"]["hits"] == 1 and out2["qlist_gate"]["new_hits"] == 0
+    assert out2["qlist_gate"]["review_sample"] == []

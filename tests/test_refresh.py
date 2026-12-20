@@ -329,6 +329,29 @@ def test_snapshots_same_microsecond_do_not_overwrite(tmp_path, monkeypatch):
         c.close()
 
 
+def test_snapshot_reclaims_crash_leftover_tmp_and_names_in_utc(tmp_path):
+    """崩溃残留的 .db.tmp 及其侧车要回收；快照名按 UTC，字典序不被本地时区/夏令时干扰。"""
+    from datetime import datetime, timezone
+    online = tmp_path / "面经库.db"
+    con = sqlite3.connect(online)
+    con.execute("CREATE TABLE t(x)")
+    con.commit()
+    con.close()
+    d = tmp_path / rf.ROLLBACK_DIR
+    d.mkdir()
+    stale_tmp = d / "面经库-20260101-000000-000000.db.tmp"
+    stale_wal = d / "面经库-20260101-000000-000000.db.tmp-wal"
+    stale_tmp.write_bytes(b"partial")
+    stale_wal.write_bytes(b"wal")
+    snap = rf._snapshot(online)
+    assert snap is not None and snap.exists()
+    assert not stale_tmp.exists() and not stale_wal.exists()
+    stamp = snap.name.removeprefix("面经库-").removesuffix(".db")
+    snap_dt = datetime.strptime(stamp, "%Y%m%d-%H%M%S-%f").replace(tzinfo=timezone.utc)
+    delta = abs((datetime.now(timezone.utc) - snap_dt).total_seconds())
+    assert delta < 10, f"快照名不像 UTC 当前时间：{snap.name}"
+
+
 def test_copy_vec_encodes_destination_path(tmp_path):
     """M6：目标路径含空格/`#` 时必须走百分号编码，不能连到另一个文件上。"""
     src = tmp_path / "src.db"

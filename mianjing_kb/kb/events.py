@@ -31,6 +31,7 @@ KIND_REVIVED_FROM = "revived_from"
 KIND_RESURRECTED_FROM = "resurrected_from"
 KIND_TO_QUARANTINE_FROM = "to_quarantine_from"
 KIND_NEEDS_CONVERT = "needs_convert"
+KIND_QLIST_GATE = "qlist_gate_hit"   # 文档命中整篇题单门控（extract 时记录；新命中需人工抽查）
 KIND_REVIEW = "review_cli"
 KIND_UNKNOWN = "note_fragment"     # 解析不出来的历史片段，原样留档
 

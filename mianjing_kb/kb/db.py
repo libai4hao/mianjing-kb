@@ -1377,9 +1377,17 @@ def _mirror_backup(dst: Path, mdir: Path, keep: int = BACKUP_KEEP) -> Path:
     只告警继续（本地备份已成功）。镜像目录同样按分层策略清理非 pinned 旧文件。
     """
     target = mdir / dst.name
+    stem = re.sub(r"-\d{8}-\d{6}(?:-\d{6})?(?:-pinned-.*)?$", "", dst.stem)
     tmp = mdir / f"{dst.name}.tmp-{os.getpid()}"
     try:
         mdir.mkdir(parents=True, exist_ok=True)
+        # 崩溃残留的镜像临时文件（历史 pid）不会被 _prune_backups 的 *.db glob 回收，这里清掉
+        for stale in mdir.glob(f"{stem}-*.db.tmp-*"):
+            if stale.is_file() and stale != tmp:
+                try:
+                    stale.unlink(missing_ok=True)
+                except OSError:
+                    pass
         shutil.copy2(dst, tmp)
         if tmp.stat().st_size != dst.stat().st_size or _file_sha256(tmp) != _file_sha256(dst):
             raise OSError("镜像校验失败（大小或 sha256 不一致）")
@@ -1394,7 +1402,6 @@ def _mirror_backup(dst: Path, mdir: Path, keep: int = BACKUP_KEEP) -> Path:
                   file=sys.stderr)
             return target
         raise RuntimeError(f"异机备份复制失败：{target}（{ex}）") from ex
-    stem = re.sub(r"-\d{8}-\d{6}(?:-\d{6})?(?:-pinned-.*)?$", "", dst.stem)
     _prune_backups(mdir, stem, keep)
     return target
 
@@ -1413,20 +1420,30 @@ def backup_db(db_path: Path | str, backup_dir: Path | str | None = None,
     不参与自动清理（供重大操作前打标签）。
     如设置环境变量 `KB_BACKUP_MIRROR_DIR`，额外把本次备份原子复制到该异机/云盘目录
     （`.tmp` 校验后 replace；失败默认阻断，`KB_BACKUP_MIRROR_MODE=warn` 只告警）。
+    注意镜像复制是写库路径里的同步操作：目标盘慢会拉长写锁持有时间；默认 fail-closed
+    不回退为异步（不能把"镜像失败"变成事后才发现）。
     """
     src_path = Path(db_path)
     if not src_path.exists():
         raise FileNotFoundError(f"数据库不存在：{src_path}")
     bdir = Path(backup_dir) if backup_dir else src_path.parent / "backups"
     bdir.mkdir(parents=True, exist_ok=True)
+    for stale in bdir.glob(f".{src_path.stem}-*.db.tmp-*"):
+        if stale.is_file():
+            try:
+                stale.unlink(missing_ok=True)
+            except OSError:
+                pass
     ts = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     safe_label = re.sub(r"[^0-9A-Za-z_.\-\u4e00-\u9fff]+", "_", (label or "").strip())
     safe_label = safe_label.strip("_")[:40]
     suffix = f"-pinned-{safe_label}" if safe_label else ""
     dst = bdir / f"{src_path.stem}-{ts}{suffix}.db"
+    tmp = bdir / f".{dst.name}.tmp-{os.getpid()}"
+    tmp.unlink(missing_ok=True)
     src = sqlite3.connect(ro_uri(src_path), uri=True)
     try:
-        out = sqlite3.connect(str(dst))
+        out = sqlite3.connect(str(tmp))
         try:
             src.backup(out)
             qc = out.execute("PRAGMA quick_check").fetchone()
@@ -1434,8 +1451,10 @@ def backup_db(db_path: Path | str, backup_dir: Path | str | None = None,
                 raise RuntimeError(f"备份完整性检查失败：{qc[0] if qc else 'no result'}")
         finally:
             out.close()
+        os.replace(tmp, dst)
     except Exception:
-        dst.unlink(missing_ok=True)   # 不留半成品备份，避免保留策略把坏备份当可用
+        for p in (tmp, Path(str(tmp) + "-wal"), Path(str(tmp) + "-shm")):
+            p.unlink(missing_ok=True)
         raise
     finally:
         src.close()

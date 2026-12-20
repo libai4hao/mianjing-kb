@@ -8,8 +8,8 @@
 - `--scope active`（默认）只从 `record_status='active'` 的题里抽，用于当前题目质量抽检；
   `--scope governance` 只从 `excluded/retired` 里抽，用于检查排除/退役判断是否合理；
 - 输出记录样本总体（总数、各 record_status 数量、可抽数量）、抽样范围与实际抽样量；
-- 按 (answer_source, answer_state) 分层轮转抽样，避免某类回答独占样本；
-- 20 题在 90% 准确率下 95% 置信区间约 ±13%：输出明确标注为「冒烟检查」，不是质量结论；
+- 按 (answer_source, answer_state) 分层轮转抽样，避免某类回答独占样本；这是分层轮转而非简单
+  随机抽样，不计算置信区间：输出明确标注为「冒烟检查」，不是质量结论；
 - 原文定位优先用 span 偏移，其次用题干全文出现位置并用答案开头消歧（避开目录/重复题干）；
 - 库里的 md_rel 视为不可信输入：统一经 `kb.paths.safe_join` 定位、`open_verified` 有界读取，
   越界路径/链接直接拒绝，不换根重试。
@@ -23,6 +23,7 @@ import re
 import secrets
 import sqlite3
 import sys
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 
@@ -35,22 +36,40 @@ from mianjing_kb.kb import config, db as kbdb, paths as kbpaths, textio  # noqa:
 DEFAULT_N = 20
 MAX_SOURCE_BYTES = 8 * 1024 * 1024   # 单篇源 md 读取上限：超限拒绝，避免抽检把大文件整读进内存
 MAX_EXCERPT_CHARS = 600              # 工作表里单条原文摘录的最大字符数
+_IN_BATCH = 500                      # SQLite 老版本 IN 参数上限 999，批量查询按 500 分批防报错
 SCOPES = ("active", "governance")
 SCOPE_LABEL = {
     "active": "当前题目质量抽检（record_status=active）",
     "governance": "分类治理抽检（record_status=excluded/retired）",
 }
-SMOKE_NOTE = ("本表是**冒烟检查**（默认 {n} 题，90% 准确率下 95% 置信区间约 ±13%），"
-              "只用于发布前哨兵，不构成质量结论；需要结论请用全量金标或分层加量标注。")
+SMOKE_NOTE = ("本表是**冒烟检查**（默认 {n} 题；按来源/状态分层轮转抽样，不是简单随机抽样，"
+              "不计算置信区间），只用于发布前哨兵，不构成质量结论；"
+              "需要结论请用全量金标或分层加量标注。")
 
 
 def _norm(s: str) -> str:
-    return re.sub(r"\s+", "", s or "")
+    """NFKC + 去空白：库内 q_text 已 NFKC，原文常保留全角/兼容字符，两边必须同口径再比。"""
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", s or ""))
+
+
+def _norm_indexed(s: str) -> tuple[str, list[int]]:
+    """逐字符 NFKC 去空白并保留「归一字符 → 原文下标」映射，定位结果仍能回原文字符偏移。"""
+    chars: list[str] = []
+    idx_map: list[int] = []
+    for i, ch in enumerate(s or ""):
+        for c in unicodedata.normalize("NFKC", ch):
+            if not c.isspace():
+                chars.append(c)
+                idx_map.append(i)
+    return "".join(chars), idx_map
 
 
 def _locate(text: str, q_text: str, a_text: str = "",
             span_start: int | None = None) -> int:
-    """在原文中定位题干：span 命中优先；否则取题干全文所有出现位置，用答案开头消歧，再退最后出现。"""
+    """在原文中定位题干：span 命中优先；否则取题干全文所有出现位置，用答案开头消歧，再退最后出现。
+
+    匹配前两边都做 NFKC + 去空白（库内题干已归一、原文没有），返回原文下标。
+    """
     q = (q_text or "").strip()
     if not q:
         return -1
@@ -58,35 +77,40 @@ def _locate(text: str, q_text: str, a_text: str = "",
         head = _norm(q)[:12]
         if head and head in _norm(text[max(0, span_start - 20):span_start + 120]):
             return span_start
-    needle = q.splitlines()[0].strip()
-    positions = []
+    ntext, idx_map = _norm_indexed(text)
+    needle = _norm(q.splitlines()[0].strip())
+    npositions: list[int] = []
     start = 0
     while needle:
-        i = text.find(needle, start)
+        i = ntext.find(needle, start)
         if i < 0:
             break
-        positions.append(i)
+        npositions.append(i)
         start = i + max(1, len(needle))
-    if not positions and len(needle) > 18:
+    if not npositions and len(needle) > 18:
         short = needle[:18]
         start = 0
         while short:
-            i = text.find(short, start)
+            i = ntext.find(short, start)
             if i < 0:
                 break
-            positions.append(i)
+            npositions.append(i)
             start = i + max(1, len(short))
-    if not positions:
+    if not npositions:
         return -1
-    if len(positions) == 1:
-        return positions[0]
+
+    def _orig(pos: int) -> int:
+        return idx_map[pos] if 0 <= pos < len(idx_map) else -1
+
+    if len(npositions) == 1:
+        return _orig(npositions[0])
     a_head = _norm((a_text or "").strip()[:24])
     if a_head:
-        for pos in positions:
-            if a_head in _norm(text[pos:pos + 400]):
-                return pos
+        for pos in npositions:
+            if a_head in ntext[pos:pos + 400]:
+                return _orig(pos)
     # 目录/索引通常在最前：多处出现且无答案可消歧时取靠后的正文位置
-    return positions[-1]
+    return _orig(npositions[-1])
 
 
 def _stored_shapes(db_path: Path, doc_hashes: set[str]) -> dict[str, tuple[str, str]]:
@@ -102,13 +126,16 @@ def _stored_shapes(db_path: Path, doc_hashes: set[str]) -> dict[str, tuple[str, 
         if "doc_shape_guess" not in cols:
             return {}
         conf_col = "doc_shape_confidence" if "doc_shape_confidence" in cols else "''"
-        marks = ",".join("?" for _ in doc_hashes)
         out = {}
-        for dh, shape, conf in con.execute(
-                f"SELECT doc_hash, COALESCE(doc_shape_guess,''), COALESCE({conf_col},'') "
-                f"FROM source_documents WHERE doc_hash IN ({marks})", tuple(doc_hashes)):
-            if shape:
-                out[str(dh)] = (str(shape), str(conf or "low"))
+        hashes = sorted(doc_hashes)
+        for i in range(0, len(hashes), _IN_BATCH):
+            batch = hashes[i:i + _IN_BATCH]
+            marks = ",".join("?" for _ in batch)
+            for dh, shape, conf in con.execute(
+                    f"SELECT doc_hash, COALESCE(doc_shape_guess,''), COALESCE({conf_col},'') "
+                    f"FROM source_documents WHERE doc_hash IN ({marks})", tuple(batch)):
+                if shape:
+                    out[str(dh)] = (str(shape), str(conf or "low"))
         return out
     except sqlite3.Error:
         return {}
@@ -129,19 +156,25 @@ def _doc_meta(db_path: Path, doc_hashes: set[str]) -> dict[str, dict]:
             cols = {r[1] for r in con.execute("PRAGMA table_info(document_products)")}
             rel_col = "md_rel" if "md_rel" in cols else None
             if rel_col:
-                marks = ",".join("?" for _ in doc_hashes)
-                for r in con.execute(
-                        f"SELECT doc_hash, {rel_col} FROM document_products "
-                        f"WHERE doc_hash IN ({marks})", tuple(doc_hashes)):
-                    meta[str(r[0])]["md_rel"] = r[1] or ""
+                hashes = sorted(doc_hashes)
+                for i in range(0, len(hashes), _IN_BATCH):
+                    batch = hashes[i:i + _IN_BATCH]
+                    marks = ",".join("?" for _ in batch)
+                    for r in con.execute(
+                            f"SELECT doc_hash, {rel_col} FROM document_products "
+                            f"WHERE doc_hash IN ({marks})", tuple(batch)):
+                        meta[str(r[0])]["md_rel"] = r[1] or ""
         if "source_documents" in tables:
             cols = {r[1] for r in con.execute("PRAGMA table_info(source_documents)")}
             if "category" in cols:
-                marks = ",".join("?" for _ in doc_hashes)
-                for r in con.execute(
-                        f"SELECT doc_hash, category FROM source_documents "
-                        f"WHERE doc_hash IN ({marks})", tuple(doc_hashes)):
-                    meta[str(r[0])]["category"] = r[1] or ""
+                hashes = sorted(doc_hashes)
+                for i in range(0, len(hashes), _IN_BATCH):
+                    batch = hashes[i:i + _IN_BATCH]
+                    marks = ",".join("?" for _ in batch)
+                    for r in con.execute(
+                            f"SELECT doc_hash, category FROM source_documents "
+                            f"WHERE doc_hash IN ({marks})", tuple(batch)):
+                        meta[str(r[0])]["category"] = r[1] or ""
     except sqlite3.Error:
         pass
     finally:

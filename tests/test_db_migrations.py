@@ -374,6 +374,27 @@ def test_backup_db_mirror_dir_also_retains_layered(tmp_path, monkeypatch):
     assert not old_file.exists()                    # 超窗口旧镜像被清理
 
 
+def test_backup_db_cleans_crash_leftover_tmp_files(tmp_path, monkeypatch):
+    """崩溃残留的本地 .db.tmp-* 与镜像 .db.tmp-* 要在下次备份时回收，且成功后不留临时文件。"""
+    src = tmp_path / "kb.sqlite"
+    conn = db.connect(src)
+    conn.close()
+    bdir = tmp_path / "backups"
+    bdir.mkdir()
+    mirror = tmp_path / "cloud"
+    mirror.mkdir()
+    stale_local = bdir / ".kb-20260101-000000-000000.db.tmp-99999"
+    stale_mirror = mirror / "kb-20260101-000000-000000.db.tmp-99999"
+    stale_local.write_bytes(b"partial")
+    stale_mirror.write_bytes(b"partial")
+    monkeypatch.setenv("KB_BACKUP_MIRROR_DIR", str(mirror))
+    backup = db.backup_db(src, bdir, keep=1)
+    assert backup.is_file()
+    assert not stale_local.exists() and not stale_mirror.exists()
+    assert not list(bdir.glob(".*.db.tmp-*"))
+    assert not list(mirror.glob("*.db.tmp-*"))
+
+
 def test_fresh_and_upgraded_schema_identical(tmp_path):
     """全新库 vs 从 001~008 增量升级的库，sqlite_master 必须完全一致。"""
     import sqlite3

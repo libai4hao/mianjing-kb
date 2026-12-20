@@ -440,6 +440,57 @@ def test_g10_tolerates_old_db_without_source_column():
     con.close()
 
 
+def _g10_status_db(rows):
+    """rows: [(qtype, a_text, answer_state, record_status)]，模拟事实源 kb.sqlite 的双写列。"""
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.execute("CREATE TABLE questions(qid INTEGER PRIMARY KEY, qtype TEXT, a_text TEXT, "
+                "answer_state TEXT, record_status TEXT)")
+    con.executemany("INSERT INTO questions(qtype, a_text, answer_state, record_status) "
+                    "VALUES(?,?,?,?)", rows)
+    con.commit()
+    return con
+
+
+def test_g10_fails_when_record_status_inconsistent_with_answer_state():
+    """事实源上 answer_state=rejected/toc_noise 却仍 record_status=active → 硬 FAIL。"""
+    out = _g10_db([("八股", "答案")] * 100)
+    kb = _g10_status_db([("八股", "答案", "ok", "active")] * 100
+                        + [("八股", "", "rejected", "active"),
+                           ("八股", "", "toc_noise", "active")])
+    g = vl.g10_answer_availability(out, kb_conn=kb)
+    assert g["state"] == "FAIL"
+    hit = [f for f in g["fails"] if f.get("scope") == "record_status"]
+    assert hit and hit[0]["count"] == 2 and hit[0]["sample_qids"] == [101, 102]
+    assert g["detail"]["status_consistency"]["should_be_excluded"] == 2
+    out.close()
+    kb.close()
+
+
+def test_g10_warns_on_excluded_rows_whose_state_is_no_longer_noise():
+    """反向遗留（已 excluded 但状态已不是噪声）只 WARN 报数，不自动复活也不阻断。"""
+    out = _g10_db([("八股", "答案")] * 100)
+    kb = _g10_status_db([("八股", "答案", "ok", "active")] * 100
+                        + [("八股", "答案", "ok", "excluded")])
+    g = vl.g10_answer_availability(out, kb_conn=kb)
+    assert g["state"] == "WARN" and not g["fails"]
+    assert g["detail"]["status_consistency"]["excluded_but_state_ok"] == 1
+    assert g["detail"]["warnings"][-1]["kind"] == "record_status_excluded_but_state_ok"
+    out.close()
+    kb.close()
+
+
+def test_g10_ignores_missing_record_status_columns_on_kb():
+    """旧事实源没有 record_status 列：状态一致性检查报 unsupported，不改判定。"""
+    out = _g10_db([("八股", "答案")] * 100)
+    kb = _g10_db([("八股", "答案")] * 100)
+    g = vl.g10_answer_availability(out, kb_conn=kb)
+    assert g["state"] == "PASS"
+    assert g["detail"]["status_consistency"]["supported"] is False
+    out.close()
+    kb.close()
+
+
 # ---------------- G5 ----------------
 def test_g5_src_missing_and_orphan_99(mini_env):
     kb = mini_env["kb"]

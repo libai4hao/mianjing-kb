@@ -10,6 +10,7 @@
       [--mode auto|kw|hybrid|vec] [--force] [--note "说明"] [--anchor]
 
 `--anchor` 写固定锚点基线 `build/golden_anchor.json`（累计漂移比较用，只在有意重置时重建）；
+`--rebase-anchor` 显式重建固定锚点（等价 `--anchor --force`，必须配 `--note` 写明重建原因留痕）；
 基线与锚点都会记录金标文件 sha256，金标集变更后判不可比，避免同名 query 硬比。
 """
 from __future__ import annotations
@@ -69,9 +70,18 @@ def main(argv=None) -> int:
     ap.add_argument("--force", action="store_true", help="已有基线时也覆盖")
     ap.add_argument("--anchor", action="store_true",
                     help="写固定锚点基线 golden_anchor.json（累计漂移比较用；只在有意重置时重建）")
+    ap.add_argument("--rebase-anchor", action="store_true",
+                    help="显式重建固定锚点（等价 --anchor --force；必须配 --note 写明原因留痕）")
     ap.add_argument("--note", default="", help="写入基线的备注")
     args = ap.parse_args(argv)
 
+    if args.rebase_anchor:
+        args.anchor = True
+        args.force = True
+        if not args.note.strip():
+            print(json.dumps({"error": "--rebase-anchor 必须配 --note 写明重建原因（留痕）"},
+                             ensure_ascii=False))
+            return 2
     db = Path(args.db)
     golden = Path(args.golden)
     out = Path(args.out) if args.out else Path(config.BUILD_DIR) / (

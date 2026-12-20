@@ -1195,7 +1195,7 @@ ANSWER_UNVERIFIED_MAX_RATIO = 0.20
 _ANSWER_BLANK = ANSWER_BLANK_SQL
 
 
-def g10_answer_availability(out_conn) -> dict:
+def g10_answer_availability(out_conn, kb_conn=None) -> dict:
     """空答案率门禁：全局与各 qtype 分层都不得超阈值（样本 <50 的 qtype 只受全局约束）。
 
     口径（2026-12-18 v2.1 修正）：分母只取**发布池**——即可被检索到的题行。
@@ -1212,6 +1212,11 @@ def g10_answer_availability(out_conn) -> dict:
     判据按可用列组合（检索库 `面经库.db` 没有 record_status，只有 answer_state）：
     `record_status='active'`（有该列时）＋ `answer_state NOT IN ('rejected','toc_noise')`；
     两列都没有的旧库按全量（不伪造读数）。
+
+    传入 `kb_conn`（事实源 kb.sqlite，含双写两列）时，额外断言 034 不变式：
+    `answer_state ∈ {rejected,toc_noise}` 却 `record_status='active'` 的历史脏行
+    （会被 canonical/question_freq 当有效题）→ FAIL；反向遗留（已 excluded 但状态
+    不再是噪声）只进 WARN 报数，不自动复活。旧库缺列时 `status_consistency.supported=false`。
     """
     cols = {r[1] for r in out_conn.execute("PRAGMA table_info(questions)")}
     pool: list[str] = []
@@ -1297,6 +1302,28 @@ def g10_answer_availability(out_conn) -> dict:
     if answered + refused > 0 and refused:
         # 只记录：拒答行的占比恒等于该批空答案率，硬阈值已覆盖（见上面常量注释）
         source_detail["refused_ratio"] = round(refused / (answered + refused), 4)
+    # 状态双写一致性（2026-12-20 复核）：canonical/question_freq 以 record_status 为准，
+    # answer_state 已是 rejected/toc_noise 却仍 active 会让脏行进发布池/频次；硬断言阻断。
+    status_detail: dict = {"supported": False}
+    if kb_conn is not None:
+        try:
+            from mianjing_kb.answer_state import status_inconsistencies
+            inc = status_inconsistencies(kb_conn)
+            status_detail = {k: inc.get(k) for k in
+                             ("supported", "should_be_excluded", "excluded_but_state_ok", "sample_qids")}
+            if inc.get("supported") and inc.get("should_be_excluded"):
+                fails.append({"scope": "record_status",
+                              "count": inc["should_be_excluded"],
+                              "sample_qids": inc.get("sample_qids", {}).get("should_be_excluded", []),
+                              "note": "answer_state=rejected/toc_noise 却 record_status=active（034 双写不一致）",
+                              "suggest": "先只读跑 scripts/reconcile_record_status.py，确认后 --apply 对账"})
+            if inc.get("supported") and inc.get("excluded_but_state_ok"):
+                warns.append({"kind": "record_status_excluded_but_state_ok",
+                              "count": inc["excluded_but_state_ok"],
+                              "sample_qids": inc.get("sample_qids", {}).get("excluded_but_state_ok", []),
+                              "suggest": "已 excluded 但 answer_state 不再是 rejected/toc_noise；只报告，确认是否需人工复活"})
+        except Exception as ex:  # noqa: BLE001 —— 旧库/缺表不阻断也不伪造 PASS
+            status_detail = {"supported": False, "why": f"状态一致性检查不可用：{ex}"}
     if fails:
         state = "FAIL"
     elif warns:
@@ -1309,6 +1336,7 @@ def g10_answer_availability(out_conn) -> dict:
                   "global_rate": round(rate, 4), "global_max": ANSWER_EMPTY_MAX_GLOBAL,
                   "by_qtype": by_qtype, "min_n_per_qtype": ANSWER_QTYPE_MIN_N,
                   "by_source": by_source, "source_detail": source_detail,
+                  "status_consistency": status_detail,
                   "warnings": warns,
                   "note": "空答案率按 qtype 分层判定：HR/项目/场景这类开放式题型天然没有标准答案，"
                           "全局单一阈值会被八股稀释，分层才拦得住回归；分母只含发布池"
@@ -1535,7 +1563,7 @@ def main(argv=None) -> int:
             g6_label(kb_conn),
             g6b_golden(kb_conn),
             g8_single_identity(out_conn),
-            g10_answer_availability(out_conn),
+            g10_answer_availability(out_conn, kb_conn=kb_conn),
         ]
         if args.docs:
             repo_root = Path(__file__).resolve().parents[1]

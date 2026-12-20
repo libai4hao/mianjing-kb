@@ -72,3 +72,36 @@ def test_fixtures_gate_detects_content_change():
 def test_fixtures_make_requires_force(tmp_path):
     """--make 不许顺手把基线变绿：没有 --force 直接退出码 2。"""
     assert cr.main(["--fixtures", "--make"]) == 2
+
+
+def test_repo_fixtures_report_by_shape_buckets():
+    """chunk_regress 按文档形态分层出数：分桶题数/文档数必须与总数闭合。"""
+    cur = cr.run_fixtures(FIXTURES)
+    by_shape = cur["by_shape"]
+    assert sum(v["docs"] for v in by_shape.values()) == cur["docs"]
+    assert sum(v["questions"] for v in by_shape.values()) == cur["total"]["questions"]
+    assert sum(v["prod_questions"] for v in by_shape.values()) == cur["total"]["prod_questions"]
+    assert all(v.get("shape") for k, v in cur["per_doc"].items() if not v.get("missing"))
+
+
+def test_repo_fixtures_cover_qlist_gates_and_nested_answer_bullets():
+    """脱敏 fixture 守住两类整篇题单门控：嵌套要点/答：后要点归答案，不新开题。"""
+    from mianjing_kb import extract
+    from mianjing_kb.chunker import chunk_v2
+
+    bullets = FIXTURES / "fixture_qlist_bullets.md"
+    vb = chunk_v2(extract.text_of(bullets))
+    assert vb["qlist_mode"] is True
+    assert [it["q"] for it in vb["items"]] == [
+        "讲讲 HashMap 的底层实现原理", "Redis 持久化方式有哪些", "JVM 垃圾回收算法有哪些",
+        "MySQL 索引为什么用 B+ 树", "线程池的核心参数有哪些", "TCP 三次握手的过程是什么",
+    ]
+    assert "数组加链表" in vb["items"][0]["a"] and "红黑树" in vb["items"][0]["a"]
+    assert "第一次握手" in vb["items"][-1]["a"]
+    assert all("全程自己讲了很多项目细节" not in it["q"] for it in vb["items"])
+
+    colon = FIXTURES / "fixture_qlist_colon.md"
+    vc = chunk_v2(extract.text_of(colon))
+    assert vc["qlist_mode"] is True
+    assert len(vc["items"]) == 5
+    assert all(it["a"].startswith("答") for it in vc["items"])

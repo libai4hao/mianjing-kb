@@ -121,3 +121,23 @@ def test_golden_path_hash_flows_into_result(tmp_path):
     g = tmp_path / "g.yaml"; g.write_text("a: 1\n", encoding="utf-8")
     r = GR.check_regression(_res(_pq()), "hybrid", tmp_path / "none.json", golden_path=g)
     assert r["golden_sha256"] == GR.golden_sha256(g)
+
+
+def test_stale_anchor_after_golden_change_warns_instead_of_silent_skip(tmp_path):
+    """金标重锚后锚点不可比：不能静默 skipped，必须 WARN 并点名 --rebase-anchor 重建。"""
+    rolling = GR.save_baseline(tmp_path / "b.json", _pq(), "hybrid", golden_sha="old")
+    anchor = GR.save_baseline(tmp_path / GR.ANCHOR_BASELINE_NAME, _pq(), "hybrid", golden_sha="old")
+    g = tmp_path / "new.yaml"; g.write_text("queries:\n- q: new\n", encoding="utf-8")
+    r2 = GR.check_regression(_res(_pq()), "hybrid", rolling, anchor_path=anchor, golden_path=g)
+    assert r2["fails"] == []
+    assert len(r2["warns"]) == 1 and "--rebase-anchor" in r2["warns"][0]
+    assert r2["summary"]["anchor_warning"] is True
+    assert any("WARN" in d for d in r2["details"])
+
+
+def test_anchor_mode_upgrade_also_warns(tmp_path):
+    """通道升级让锚点不可比同样要 WARN（同一静默失效路径）。"""
+    rolling = GR.save_baseline(tmp_path / "b.json", _pq(), "kw")
+    anchor = GR.save_baseline(tmp_path / GR.ANCHOR_BASELINE_NAME, _pq(), "kw")
+    r = GR.check_regression(_res(_pq()), "hybrid", rolling, anchor_path=anchor)
+    assert r["fails"] == [] and r["warns"] and r["summary"]["anchor_warning"] is True

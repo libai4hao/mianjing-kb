@@ -147,6 +147,21 @@ def test_g9_compares_sibling_anchor_baseline_even_without_rolling(env):
     assert g["detail"]["regression"]["anchor"]["mean_drop"] == 0.1
 
 
+def test_g9_warns_when_anchor_invalidated_by_golden_change(env):
+    """金标重锚后锚点基线不可比：G9 状态 WARN（不阻断），提示显式 --rebase-anchor 重建。"""
+    tmp, state = env
+    GR.save_baseline(tmp / GR.ANCHOR_BASELINE_NAME, {f"q{i}": 0.6 for i in range(50)},
+                     "kw", golden_sha="old-hash")
+    state["res"] = _res(0.6)
+    g = R.g9_golden_queries(tmp / "shadow.db", baseline_path=tmp / "golden_baseline.json")
+    assert g["state"] == "WARN" and g["fails"] == []
+    assert any("--rebase-anchor" in w for w in g["detail"]["regression_warnings"])
+    assert any("regression=WARN" in d for d in g["details"])
+    # 硬门 WARN 不阻止切换（与非锚点告警口径一致）
+    others = [{"id": gid, "state": "PASS", "level": "硬"} for gid in R.REQUIRED_GATES if gid != "G9"]
+    assert R.check_gates(others + [g]) == []
+
+
 def test_manifest_summary_has_no_per_query():
     gates = [{"id": "G9", "state": "PASS",
               "detail": {"recall_at_5": 0.6, "mode": "hybrid", "per_query": {"a": 1.0},
