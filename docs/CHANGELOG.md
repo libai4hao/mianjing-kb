@@ -6,6 +6,14 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-20（R3 复核补丁处理：题单嵌套要点归属、门控单次计算、`record_status` 对账）
+
+- **题单模式答案区归属补漏（P1）**：`chunker.chunk` 记录最近一条顶层 bullet 的缩进与是否成题：缩进比题级 bullet 深 ≥2 格（tab 按 4 格）的 `-` 行归入上一题答案区，不再新开题；`答：` 后缩进的 `-` 要点同样留答案区；叙述/技能父行下的子条目不成题。整体同缩进（相对缩进 0）的题单不受影响。`tests/test_chunk_qlist_shapes.py` +6 例；用补丁前 `chunker.py` 实跑，其中 5 例失败（用例确实能抓到缺陷）。
+- **题单门控只算一次（P2）**：`chunker.chunk()` 返回值新增 `qlist_mode`（两条返回路径都带），`chunk_v2` 直接复用，不再用 `md_text.splitlines()` 另一套行集重判。本机只读扫描生产 `20-题库MD` 1,295 篇：两套行集门控判定 0 差异（命中 4 篇），4 篇命中文档 `chunk_v2` 结果与补丁前逐题一致。`tests/test_chunker.py` 纯函数期望同步 `qlist_mode=False`。
+- **`answer_state` 与 `record_status` 对账（P2）**：`answer_state.status_inconsistencies` 只读统计「`answer_state ∈ {rejected, toc_noise}` 却 `record_status='active'`」（会被 canonical/频次当有效题）与反向遗留「已 `excluded` 但状态不再是噪声」（只报告、不自动复活）；`reconcile_record_status(conn, apply=)` 同 034 迁移口径修复前者（幂等，不碰 `retired`）。新增 `scripts/reconcile_record_status.py`：默认只读、发现脏行退出码 1（可接门禁）；`--apply` 先拿写锁并热备 `pre-reconcile-record-status` 再写库，入口走 `configure_utf8_stdio`。
+- **两处附带修复**：`answer_backfill.reject` 不再把 `retired` 降级为 `excluded`（与 `apply_state` 同口径）；`_now_ms()` 进程内严格递增，同题同毫秒连续驳回不再撞 `q_reject_log(qid, created_at)` 主键（原版随机失败）。`tests/test_status_reconcile.py` +7 例（含 cp1252 重定向输出兜底）。
+- **文档同步**：`docs/04` §11 补对账脚本用法（先只读 dry-run，再 `--apply`）。
+
 ## 2026-12-20（设计/核心代码进度复核报告处理：路径边界、状态同步、抽检口径、快照命名与 SOP）
 
 - **`spot_audit` 路径边界（P1-01）**：库内 `md_rel` 统一经 `kb.paths.safe_join` 定位、`open_verified` 句柄级校验读取；单文件读取上限 `MAX_SOURCE_BYTES`（8 MiB）、单条摘录上限 `MAX_EXCERPT_CHARS`（600 字符）；`..`/绝对路径/Windows 盘符/UNC/越界符号链接与 junction 一律拒绝并给出拒绝说明，**校验失败不换根重试**。`tests/test_spot_audit.py` 补 13 项（穿越/绝对/盘符/UNC、目录链接与文件软链越界、不回落第二根、超大文件拒绝、正常摘录有界）。

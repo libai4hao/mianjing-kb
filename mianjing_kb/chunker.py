@@ -1269,6 +1269,16 @@ def _is_round_header(s: str) -> bool:
     return bool(RE_ROUND_HEADER.match(s))
 
 
+# 题单模式下，缩进比题级 bullet 深 ≥ 该值的 `-` 行视为该题的嵌套子列表（答案要点），不是新题。
+QLIST_SUB_INDENT = 2
+
+
+def _bullet_indent(ln: str) -> int:
+    """bullet 行的缩进宽度（tab 按 4 个空格算）。"""
+    s = ln.expandtabs(4)
+    return len(s) - len(s.lstrip(" "))
+
+
 def _qlist_para_gap(lines: List[str]) -> int:
     """题单文档的段落边界空行阈值：取最常见的行间空行数；若正文每行之间本来就有
     2 个空行（PDF 转文本常见），则把阈值抬到主导间距 +1，避免把正常折行拆开。"""
@@ -1988,6 +1998,8 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
     bullet_cont_ok = False          # 列表题单：上一题还能接续行（折行题干）
     colon_cont_ok = False           # 冒号题单：同上
     bullet_in_answer = False        # 题单里遇到“答：/答案：”后的正文，归上一题答案区
+    bullet_parent_indent: Optional[int] = None   # 最近一条顶层 bullet 的缩进（题级或叙述/技能行）
+    bullet_parent_is_q = False      # 该顶层 bullet 是否成题；子列表据此决定归答案区还是丢进 section
     colon_in_answer = False
     qlist_consumed: set = set()     # 题单折行续段：已并入题干，组装时不再进答案区/算丢行
     blank_run = 0
@@ -2003,14 +2015,31 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
         if s0 and bullet_qlist_doc:
             bm = RE_BULLET_LINE.match(ln)
             if bm:
+                b_indent = _bullet_indent(ln)
+                if (bullet_parent_indent is not None
+                        and b_indent >= bullet_parent_indent + QLIST_SUB_INDENT):
+                    # 嵌套子列表：题下的答案要点（父条目成题）或叙述/技能行的附属行（不成题）。
+                    # 不新开题、不复位 bullet_in_answer 之外的题单状态。
+                    if bullet_parent_is_q:
+                        if kinds[i] == "section":
+                            kinds[i] = "text"
+                        bullet_in_answer = True
+                    else:
+                        kinds[i] = "section"
+                    bullet_cont_ok = False
+                    prev_blank = False
+                    continue
                 body = bm.group(1).strip()
                 bullet_in_answer = False
+                bullet_parent_indent = b_indent
                 if _is_narrative_bullet(body) or RE_BULLET_SKILL.match(body):
                     kinds[i] = "section"
                     bullet_cont_ok = False
+                    bullet_parent_is_q = False
                 else:
                     bounds.append({"line": i, "parts": [(None, body)], "style": "标题"})
                     bullet_cont_ok = True
+                    bullet_parent_is_q = True
                 last_qid = None
                 list_active = False
                 list_pending = False
@@ -2021,6 +2050,8 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
                 kinds[i] = "section"
                 bullet_cont_ok = False
                 bullet_in_answer = False
+                bullet_parent_indent = None
+                bullet_parent_is_q = False
                 last_qid = None
                 prev_blank = False
                 continue
@@ -2602,7 +2633,8 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
         # 长答案按原块落一条题，span 仍精确覆盖原文。
         return {"blocks": blocks, "leftovers": leftovers, "dropped_qnos": dropped,
                 "head_drops": head_drops,
-                "unrecognized_numbered": unrecognized_numbered}
+                "unrecognized_numbered": unrecognized_numbered,
+                "qlist_mode": bool(bullet_qlist_doc or colon_qlist_doc)}
 
     # ---- R8 超长块续切 ----
     out: List[dict] = []
@@ -2640,7 +2672,8 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
             out.append(nb)
     return {"blocks": out, "leftovers": leftovers, "dropped_qnos": dropped,
             "head_drops": head_drops,
-            "unrecognized_numbered": unrecognized_numbered}
+            "unrecognized_numbered": unrecognized_numbered,
+            "qlist_mode": bool(bullet_qlist_doc or colon_qlist_doc)}
 
 
 def head_len_of(md_text: str, start: int) -> int:
@@ -2974,8 +3007,8 @@ def chunk_v2(md_text: str) -> Dict:
     res = chunk(md_text, split_long=False)
     # 整篇题单（`- ` 列表题 / `1：` 冒号编号）的题干常带 `->`/`+` 等示例符号（如链表题），
     # D2 代码碎片终检会误杀，题单模式下跳过该终检（其余文档口径不变）。
-    _ql_lines = md_text.splitlines()
-    qlist_mode = _is_bullet_qlist_doc(_ql_lines) or _is_colon_qlist_doc(_ql_lines)
+    # 门控结果由 chunk() 一次算出（它看到的是行内层级拆分后的行），此处不再用另一套行集重判。
+    qlist_mode = bool(res.get("qlist_mode"))
     items: List[dict] = []
     seq = [0]
 

@@ -321,6 +321,9 @@ root 落在语料根内时（如默认的 `31-收件箱`）仍写全 `31-收件�
   「答案以题干+分隔符开头」两类（冒号分隔仅在题干像问句或长度 ≥8 时剥离），清空幽灵答案后按 `answer_state` 规则重算状态；
   状态写入统一走 `answer_state.apply_state`，`toc_noise` 会同步 `record_status='excluded'`（已 `retired` 的保持
   `retired`，人工 `rejected` 不被覆盖），不会只改 `answer_state` 留下双状态不一致。
+  历史双写脏行可用 `python scripts/reconcile_record_status.py [--db <kb.sqlite>]` 对账：默认只读，
+  发现 `answer_state ∈ {rejected,toc_noise}` 却 `record_status='active'` 时退出码 1（可接门禁）；
+  `--apply` 先拿写锁并热备 `pre-reconcile-record-status` 再标 `excluded`（不碰 `retired`、不自动复活 `excluded`，幂等）。
   规则与 `refresh.shrink_guard` 共用 `quality_rules.answer_stem_repair`；`q_key` 命中覆盖表时会同步修
   `answer_overlay.a_text`/`a_text_sha256`，内容不同源则跳过并点名冲突；修复按文档写 `document_events`
   （`kind=answer_stem_repair`）留痕。落库后可用只读脚本对照 pinned 备份抽检：

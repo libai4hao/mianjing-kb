@@ -175,3 +175,111 @@ def test_bullet_qlist_keeps_answer_lines_out_of_stem():
     assert items[0]["q"] == "请介绍一下 HashMap 的实现原理?"
     assert items[0]["a"] == "答案：数组加链表，链表转红黑树。"
     assert all(not it["a"] for it in items[1:])
+
+
+# ---------- 2026-12-20 复核补丁：嵌套子列表 / 答案区 bullet 不成题；门控只算一次 ----------
+
+_NESTED_TAIL = (
+    "- JVM 垃圾回收算法有哪些\n"
+    "- MySQL 索引为什么用 B+ 树\n"
+    "- 线程池的核心参数有哪些\n"
+    "二面\n"
+    "- TCP 三次握手的过程是什么\n"
+)
+
+
+def test_bullet_qlist_nested_sub_bullets_are_answer_not_questions():
+    md = (
+        "一面\n"
+        "\n"
+        "- 讲讲 HashMap 的底层实现原理\n"
+        "    - 数组加链表\n"
+        "    - 红黑树\n"
+        "- Redis 持久化方式有哪些\n"
+        "  - RDB\n"
+        "  - AOF\n"
+        + _NESTED_TAIL
+    )
+    items = chunk_v2(md)["items"]
+    assert [it["q"] for it in items] == [
+        "讲讲 HashMap 的底层实现原理",
+        "Redis 持久化方式有哪些",
+        "JVM 垃圾回收算法有哪些",
+        "MySQL 索引为什么用 B+ 树",
+        "线程池的核心参数有哪些",
+        "TCP 三次握手的过程是什么",
+    ]
+    assert "数组加链表" in items[0]["a"] and "红黑树" in items[0]["a"]
+    assert "RDB" in items[1]["a"] and "AOF" in items[1]["a"]
+
+
+def test_bullet_qlist_answer_lead_followed_by_bullets_stays_in_answer():
+    """`答：` 之后的缩进 `-` 要点归上一题答案区（12-20 答案行归属修复的补洞）。"""
+    md = (
+        "一面\n"
+        "- 讲讲 HashMap 的底层实现原理\n"
+        "  答：数组加链表加红黑树\n"
+        "  - 数组长度为2的幂\n"
+        "  - 链表长度超过8转红黑树\n"
+        "- 说明一下 TCP 三次握手的过程\n"
+        "- 注意力机制是什么\n"
+        "- MySQL 索引为什么用 B+ 树\n"
+        "- Redis 持久化方式有哪些\n"
+        "二面\n"
+        "- 线程池的核心参数有哪些\n"
+    )
+    items = chunk_v2(md)["items"]
+    qs = [it["q"] for it in items]
+    assert "数组长度为2的幂" not in qs and "链表长度超过8转红黑树" not in qs
+    assert qs[:3] == ["讲讲 HashMap 的底层实现原理", "说明一下 TCP 三次握手的过程", "注意力机制是什么"]
+    assert "链表长度超过8转红黑树" in items[0]["a"]
+
+
+def test_bullet_qlist_sub_bullets_under_narrative_parent_do_not_become_questions():
+    md = (
+        "一面\n"
+        "- 全程自己讲了很多\n"
+        "    - Spring 事务传播行为有哪些\n"
+        "- 讲讲 HashMap 的底层实现原理\n"
+        + _NESTED_TAIL
+    )
+    qs = _qs(md)
+    assert "Spring 事务传播行为有哪些" not in qs
+    assert qs[0] == "讲讲 HashMap 的底层实现原理"
+
+
+def test_bullet_qlist_flat_indented_list_is_still_all_questions():
+    """整体缩进一致（相对缩进为 0）的题单不能被误判成子列表。"""
+    md = (
+        "一面\n"
+        "  - 讲讲 HashMap 的底层实现原理\n"
+        "  - Redis 持久化方式有哪些\n"
+        "  - JVM 垃圾回收算法有哪些\n"
+        "  - MySQL 索引为什么用 B+ 树\n"
+        "  - 线程池的核心参数有哪些\n"
+        "二面\n"
+        "  - TCP 三次握手的过程是什么\n"
+    )
+    assert len(_qs(md)) == 6
+
+
+def test_bullet_qlist_tab_indented_sub_bullets():
+    md = (
+        "一面\n"
+        "- 讲讲 HashMap 的底层实现原理\n"
+        "\t- 数组加链表\n"
+        + _NESTED_TAIL
+    )
+    qs = _qs(md)
+    assert "数组加链表" not in qs and len(qs) == 5
+
+
+def test_chunk_exposes_single_qlist_gate_result():
+    """chunk_v2 复用 chunk() 的门控结果，不再用另一套行集重判。"""
+    from mianjing_kb.chunker import chunk
+
+    qlist = "一面\n- A 是什么\n- B 是什么\n- C 是什么\n- D 是什么\n- E 是什么\n- F 是什么\n二面\n- G 是什么\n"
+    assert chunk(qlist, split_long=False)["qlist_mode"] is True
+    assert chunk(qlist)["qlist_mode"] is True
+    plain = "1. 什么是 A？\n答：aaa\n2. 什么是 B？\n答：bbb\n"
+    assert chunk(plain, split_long=False)["qlist_mode"] is False

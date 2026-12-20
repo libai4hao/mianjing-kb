@@ -34,11 +34,12 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -79,9 +80,25 @@ def _now() -> str:
     return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
 
 
+_ms_lock = threading.Lock()
+_last_ms = datetime.min
+
+
 def _now_ms() -> str:
-    """驳回日志的时间戳：到毫秒。秒级主键会让同一秒的两次判定互相覆盖。"""
-    return datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
+    """驳回日志的时间戳：到毫秒，且进程内严格递增。
+
+    `q_reject_log` 主键是 (qid, created_at)：秒级会让同一秒的两次判定互相覆盖；
+    纯毫秒在快机器上同一题连续两次驳回会落在同一毫秒 → UNIQUE 冲突（测试里随机失败）。
+    同一毫秒内再取时顺延 1ms，格式不变。
+    """
+    global _last_ms
+    with _ms_lock:
+        now = datetime.now()
+        now = now.replace(microsecond=now.microsecond // 1000 * 1000)
+        if now <= _last_ms:
+            now = _last_ms + timedelta(milliseconds=1)
+        _last_ms = now
+        return now.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
 
 
 def pick_targets(conn, limit: int = 0, states: tuple[str, ...] | None = None,
@@ -166,7 +183,9 @@ def reject(conn, items: dict[int, str], *, source: str = "manual", allow_source_
     rolled = 0
     logged = 0
     has_record = "record_status" in {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
-    rec_sql = ", record_status='excluded'" if has_record else ""
+    # retired（源文档已退役）优先于 excluded：驳回不能把 retired 降级（与 answer_state.apply_state 同口径）。
+    rec_sql = (", record_status=CASE WHEN COALESCE(record_status,'active')='retired' "
+               "THEN 'retired' ELSE 'excluded' END") if has_record else ""
     with conn:
         for qid, reason in items.items():
             qrow = conn.execute(

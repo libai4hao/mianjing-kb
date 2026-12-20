@@ -123,6 +123,51 @@ def apply_state(conn, qid: int, state: str, *, has_record: bool | None = None) -
     ).rowcount
 
 
+# 034 迁移的不变式：answer_state ∈ {rejected, toc_noise} 的题，record_status 不能是 active。
+_EXCLUDING_STATES = (REJECTED, TOC)
+
+
+def status_inconsistencies(conn, *, sample: int = 10) -> dict:
+    """只读：数 answer_state 与 record_status 不一致的行（canonical / question_freq 以 record_status 为准）。
+
+    - `should_be_excluded`：`record_status='active'` 但 answer_state 是 rejected/toc_noise
+      （apply_state 只在状态“变化”时写，历史脏行再调一次也不会被修，需用 `reconcile_record_status`）；
+    - `excluded_but_state_ok`：`record_status='excluded'` 但 answer_state 已不是 rejected/toc_noise
+      （重新分类后“不自动复活”的遗留）。只报告，不自动修——复活要走人工/退役流程。
+    """
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
+    if "record_status" not in cols or "answer_state" not in cols:
+        return {"supported": False, "should_be_excluded": 0, "excluded_but_state_ok": 0,
+                "sample_qids": {"should_be_excluded": [], "excluded_but_state_ok": []}}
+    marks = ",".join("?" for _ in _EXCLUDING_STATES)
+    a = [r[0] for r in conn.execute(
+        "SELECT qid FROM questions WHERE COALESCE(record_status,'active')='active' "
+        f"AND COALESCE(answer_state,'') IN ({marks}) ORDER BY qid", _EXCLUDING_STATES)]
+    b = [r[0] for r in conn.execute(
+        "SELECT qid FROM questions WHERE COALESCE(record_status,'active')='excluded' "
+        f"AND COALESCE(answer_state,'') NOT IN ({marks}) ORDER BY qid", _EXCLUDING_STATES)]
+    return {"supported": True, "should_be_excluded": len(a), "excluded_but_state_ok": len(b),
+            "sample_qids": {"should_be_excluded": a[:sample], "excluded_but_state_ok": b[:sample]}}
+
+
+def reconcile_record_status(conn, *, apply: bool = False) -> dict:
+    """把“answer_state 已是 rejected/toc_noise 却仍 active”的历史脏行标成 excluded（与 034 同口径，幂等）。
+
+    默认只统计；`apply=True` 才写（调用方负责事务、备份与写锁）。不碰 retired，也不复活 excluded。
+    """
+    found = status_inconsistencies(conn)
+    out = dict(found, applied=False, fixed=0)
+    if not apply or not found["supported"] or not found["should_be_excluded"]:
+        return out
+    marks = ",".join("?" for _ in _EXCLUDING_STATES)
+    out["fixed"] = conn.execute(
+        "UPDATE questions SET record_status='excluded' "
+        "WHERE COALESCE(record_status,'active')='active' "
+        f"AND COALESCE(answer_state,'') IN ({marks})", _EXCLUDING_STATES).rowcount
+    out["applied"] = True
+    return out
+
+
 def backfill(conn, apply_result: dict, dry: bool = False) -> dict:
     """把归类写进 questions.answer_state（含 record_status 同步）；幂等。
 
