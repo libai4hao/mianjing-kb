@@ -215,6 +215,31 @@ def test_save_baseline_persists_refusal_snapshot_and_manifest_hides_it(tmp_path)
     assert "refusal_snapshot" not in manifest_summary and manifest_summary["refusal"]["queries"] == 1
 
 
+def test_warn_records_pending_baseline_event_and_pass_clears_it(tmp_path):
+    """G9 WARN 不覆盖旧滚动基线，但必须落待处理事件；下次 PASS 更新基线并清除事件。"""
+    import json
+    bl = tmp_path / GR.DEFAULT_BASELINE_NAME
+    GR.save_baseline(bl, {"a": 0.4}, "hybrid", golden_sha="h")
+    warn_gate = {"id": "G9", "state": "WARN",
+                 "warns": ["G9 锚点基线失效（too_few_common，累计漂移保护未生效）"],
+                 "detail": {"mode": "hybrid", "per_query": {"a": 0.5},
+                            "golden_sha256": "h",
+                            "regression_warnings": ["G9 锚点基线失效（too_few_common，累计漂移保护未生效）"]}}
+    msg = R._save_golden_baseline(tmp_path, [warn_gate], note="t")
+    assert "WARN" in msg and "未更新" in msg and R.GOLDEN_PENDING_NAME in msg
+    assert GR.load_baseline(bl)["per_query"] == {"a": 0.4}       # 旧快照保留
+    pending_file = tmp_path / R.GOLDEN_PENDING_NAME
+    pending = json.loads(pending_file.read_text(encoding="utf-8"))
+    assert pending["state"] == "WARN" and "锚点" in pending["warnings"][0]
+    assert pending["golden_sha256"] == "h"
+    pass_gate = {"id": "G9", "state": "PASS",
+                 "detail": {"mode": "hybrid", "per_query": {"a": 0.5},
+                            "golden_sha256": "h"}}
+    assert R._save_golden_baseline(tmp_path, [pass_gate], note="t") is None
+    assert GR.load_baseline(bl)["per_query"] == {"a": 0.5}
+    assert not pending_file.exists()
+
+
 def test_g9_refusal_unchecked_warn_message_is_not_anchor_wording(env):
     """无期望查询未做弃答判定也会走 WARN，但提示必须写“弃答”，不能误报成锚点基线失效。"""
     tmp, state = env

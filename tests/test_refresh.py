@@ -341,11 +341,18 @@ def test_snapshot_reclaims_crash_leftover_tmp_and_names_in_utc(tmp_path):
     d.mkdir()
     stale_tmp = d / "面经库-20260101-000000-000000.db.tmp"
     stale_wal = d / "面经库-20260101-000000-000000.db.tmp-wal"
+    fresh_tmp = d / "面经库-20260101-000000-000001.db.tmp"
     stale_tmp.write_bytes(b"partial")
     stale_wal.write_bytes(b"wal")
+    fresh_tmp.write_bytes(b"in-progress")
+    old = _time.time() - kbdb.STALE_TMP_AGE_SEC - 60
+    os.utime(stale_tmp, (old, old))
+    os.utime(stale_wal, (old, old))
     snap = rf._snapshot(online)
     assert snap is not None and snap.exists()
     assert not stale_tmp.exists() and not stale_wal.exists()
+    # 龄期未到的临时文件可能属于并发刷新/备份，不能删
+    assert fresh_tmp.exists()
     stamp = snap.name.removeprefix("面经库-").removesuffix(".db")
     snap_dt = datetime.strptime(stamp, "%Y%m%d-%H%M%S-%f").replace(tzinfo=timezone.utc)
     delta = abs((datetime.now(timezone.utc) - snap_dt).total_seconds())

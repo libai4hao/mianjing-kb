@@ -38,6 +38,41 @@ from . import config, events, status
 SCHEMA_FILE = Path(config.META_DIR) / "schema" / "001_init.sql"
 NOW_FMT = "%Y-%m-%dT%H:%M:%S"
 BACKUP_KEEP = 5
+# 崩溃残留临时文件的回收龄期：只清超过该期限的 .tmp 文件，避免并发备份互删正在写的临时文件。
+STALE_TMP_AGE_SEC = 600
+
+
+def _is_stale_tmp(p: Path, *, min_age: float = STALE_TMP_AGE_SEC,
+                  now: float | None = None) -> bool:
+    try:
+        if not p.is_file():
+            return False
+        age = (time.time() if now is None else now) - p.stat().st_mtime
+    except OSError:
+        return False
+    return age >= min_age
+
+
+def _cleanup_stale_tmp_files(directory: Path, pattern: str, *,
+                             skip: set[Path] | None = None,
+                             min_age: float = STALE_TMP_AGE_SEC) -> int:
+    """回收匹配 pattern 且 mtime 超过 min_age 的临时文件，返回删除个数。
+
+    旧实现无条件删除同 stem 的全部 `.db.tmp-*`：若另一个进程正并发备份/镜像复制，
+    会删掉其尚在写入的临时文件，导致对方后续 `os.replace` 失败。按龄期过滤后，
+    正常进行中的临时文件保留，只有崩溃残留（或长时间卡死的旧临时文件）被回收。
+    """
+    removed = 0
+    skip = skip or set()
+    for p in directory.glob(pattern):
+        if p in skip or not _is_stale_tmp(p, min_age=min_age):
+            continue
+        try:
+            p.unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            pass
+    return removed
 BACKUP_DAILY_KEEP = 14
 BACKUP_WEEKLY_KEEP = 8
 BEGIN_RETRIES = 5
@@ -1381,13 +1416,9 @@ def _mirror_backup(dst: Path, mdir: Path, keep: int = BACKUP_KEEP) -> Path:
     tmp = mdir / f"{dst.name}.tmp-{os.getpid()}"
     try:
         mdir.mkdir(parents=True, exist_ok=True)
-        # 崩溃残留的镜像临时文件（历史 pid）不会被 _prune_backups 的 *.db glob 回收，这里清掉
-        for stale in mdir.glob(f"{stem}-*.db.tmp-*"):
-            if stale.is_file() and stale != tmp:
-                try:
-                    stale.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        # 崩溃残留的镜像临时文件（历史 pid）不会被 _prune_backups 的 *.db glob 回收，这里清掉；
+        # 只清超过龄期的残留，跳过当前 pid 的临时文件，避免并发镜像备份互删。
+        _cleanup_stale_tmp_files(mdir, f"{stem}-*.db.tmp-*", skip={tmp})
         shutil.copy2(dst, tmp)
         if tmp.stat().st_size != dst.stat().st_size or _file_sha256(tmp) != _file_sha256(dst):
             raise OSError("镜像校验失败（大小或 sha256 不一致）")
@@ -1428,12 +1459,8 @@ def backup_db(db_path: Path | str, backup_dir: Path | str | None = None,
         raise FileNotFoundError(f"数据库不存在：{src_path}")
     bdir = Path(backup_dir) if backup_dir else src_path.parent / "backups"
     bdir.mkdir(parents=True, exist_ok=True)
-    for stale in bdir.glob(f".{src_path.stem}-*.db.tmp-*"):
-        if stale.is_file():
-            try:
-                stale.unlink(missing_ok=True)
-            except OSError:
-                pass
+    # 只回收超过龄期的本地临时残留；新写入中的临时文件（可能来自并发备份）不动。
+    _cleanup_stale_tmp_files(bdir, f".{src_path.stem}-*.db.tmp-*")
     ts = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     safe_label = re.sub(r"[^0-9A-Za-z_.\-\u4e00-\u9fff]+", "_", (label or "").strip())
     safe_label = safe_label.strip("_")[:40]

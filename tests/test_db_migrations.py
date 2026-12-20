@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
 """db.migrate 回归：007 label_facts 打标事实源 + staging/questions 伴随列（B1 修复）。"""
+import os
+import time
+
 import pytest
 
 from mianjing_kb.kb import db
@@ -385,14 +388,21 @@ def test_backup_db_cleans_crash_leftover_tmp_files(tmp_path, monkeypatch):
     mirror.mkdir()
     stale_local = bdir / ".kb-20260101-000000-000000.db.tmp-99999"
     stale_mirror = mirror / "kb-20260101-000000-000000.db.tmp-99999"
-    stale_local.write_bytes(b"partial")
-    stale_mirror.write_bytes(b"partial")
+    fresh_local = bdir / ".kb-20260101-000000-000001.db.tmp-88888"
+    fresh_mirror = mirror / "kb-20260101-000000-000001.db.tmp-88888"
+    for p in (stale_local, stale_mirror, fresh_local, fresh_mirror):
+        p.write_bytes(b"partial")
+    old = time.time() - db.STALE_TMP_AGE_SEC - 60
+    os.utime(stale_local, (old, old))
+    os.utime(stale_mirror, (old, old))
     monkeypatch.setenv("KB_BACKUP_MIRROR_DIR", str(mirror))
     backup = db.backup_db(src, bdir, keep=1)
     assert backup.is_file()
     assert not stale_local.exists() and not stale_mirror.exists()
-    assert not list(bdir.glob(".*.db.tmp-*"))
-    assert not list(mirror.glob("*.db.tmp-*"))
+    # 龄期未到的临时文件可能属于并发备份，必须保留
+    assert fresh_local.exists() and fresh_mirror.exists()
+    assert sorted(p.name for p in bdir.glob(".*.db.tmp-*")) == [fresh_local.name]
+    assert sorted(p.name for p in mirror.glob("*.db.tmp-*")) == [fresh_mirror.name]
 
 
 def test_fresh_and_upgraded_schema_identical(tmp_path):

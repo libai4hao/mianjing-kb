@@ -6,6 +6,11 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-20（Review P3 收尾：临时文件龄期保护、G9 告警待处理事件）
+
+- **备份/快照临时文件按龄期回收**：`kb/db.py` 新增 `STALE_TMP_AGE_SEC=600`、`_is_stale_tmp`、`_cleanup_stale_tmp_files`；`backup_db` / `_mirror_backup` 与 `refresh._cleanup_snapshot_tmps` 改为只清 mtime 超过 10 分钟的 `.db.tmp*` 残留（镜像清理同时跳过当前 pid 临时文件），避免并发备份/镜像复制互删正在写入的临时文件；测试补「陈旧残留被清、龄期内临时文件保留」。
+- **G9 回归告警待处理事件**：`refresh._save_golden_baseline` 在 G9 状态为告警级（`regression_warnings` 非空）且无发布 PASS 时保留旧滚动基线，同时原子写 `build/golden_baseline_pending.json`（含告警文本、金标哈希、模式与说明），下次 G9 PASS 发布更新基线后自动删除；返回告警文本进入发布 warnings。`docs/73` 同步。
+
 ## 2026-12-20（R3 复核提交 Review 自检修复）
 
 - **G9 WARN 文案分项**：`g9_golden_queries` 的告警详情区分「锚点基线失效」与「弃答判定未生效」，避免无期望查询未做弃答判定时被误报成锚点问题；新增接线测试。

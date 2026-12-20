@@ -69,6 +69,7 @@ SHRINK_MIN_SAMPLE = 50
 # G9 回归门：基线 = 上次成功发布时的逐条 Recall@5（见 golden_regress.py）。
 GOLDEN_BASELINE_DIR = "golden_baselines"   # 每次发布留一份历史基线，供阈值回放/复盘
 GOLDEN_BASELINE_KEEP = 10
+GOLDEN_PENDING_NAME = "golden_baseline_pending.json"  # G9 WARN 导致滚动基线未更新时留痕，PASS 后清除
 ACCEPT_REASON_MIN_LEN = 8                  # --accept-golden-regression 的原因至少 8 个字符
 
 
@@ -157,17 +158,8 @@ def _snapshot_path(d: Path, stem: str) -> Path:
 
 
 def _cleanup_snapshot_tmps(d: Path, stem: str) -> int:
-    """回收崩溃残留的 `<快照>.db.tmp` 及其侧车（旧实现的 glob 只认 *.db，永远清不到）。"""
-    removed = 0
-    for p in d.glob(f"{stem}-*.db.tmp*"):
-        if not p.is_file():
-            continue
-        try:
-            p.unlink(missing_ok=True)
-            removed += 1
-        except OSError:
-            pass
-    return removed
+    """回收崩溃残留的 `<快照>.db.tmp` 及其侧车（只清超过龄期的，避免并发刷新互删临时文件）。"""
+    return kbdb._cleanup_stale_tmp_files(d, f"{stem}-*.db.tmp*")
 
 
 def _snapshot(online: Path) -> Path | None:
@@ -410,7 +402,26 @@ def _save_golden_baseline(build_dir: Path, gates: list[dict], note: str) -> str 
     g9 = next((g for g in gates if g.get("id") == "G9"), {})
     d = g9.get("detail") or {}
     per_query = d.get("per_query")
-    if g9.get("state") != "PASS" or not per_query:
+    state = g9.get("state")
+    if state == "WARN" and per_query:
+        # 保守策略：WARN 时保留旧滚动基线，但不能静默——落一份待处理事件，下一次 G9 PASS
+        # 发布更新基线时自动清除，避免旧快照长期生效却无人看到。
+        warnings = list(g9.get("warns") or d.get("regression_warnings") or [])
+        pending = {
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "state": state,
+            "mode": d.get("mode"),
+            "golden_sha256": d.get("golden_sha256"),
+            "warnings": warnings,
+            "note": ("G9 WARN 时滚动基线保持旧快照，待 G9 PASS 发布后自动更新并清除本文件；"
+                     "如为锚点失效需运行 seed_golden_baseline.py --rebase-anchor 重建"),
+        }
+        try:
+            _atomic_write_json(build_dir / GOLDEN_PENDING_NAME, pending)
+        except OSError as ex:
+            return f"G9 状态 WARN，滚动基线未更新（待处理事件写入失败：{ex}）"
+        return f"G9 状态 WARN，滚动基线未更新（待处理事件：{GOLDEN_PENDING_NAME}）"
+    if state != "PASS" or not per_query:
         return "G9 无逐条结果，回归基线未更新"
     try:
         refusal = d.get("refusal_snapshot")
@@ -423,6 +434,7 @@ def _save_golden_baseline(build_dir: Path, gates: list[dict], note: str) -> str 
                          golden_sha=d.get("golden_sha256"), refusal=refusal)
         for old in sorted(hist.glob("golden_baseline-*.json"))[:-GOLDEN_BASELINE_KEEP]:
             old.unlink(missing_ok=True)
+        (build_dir / GOLDEN_PENDING_NAME).unlink(missing_ok=True)
     except Exception as ex:  # noqa: BLE001 —— 切换已成功，基线写失败只降级为告警
         return f"G9 回归基线写入失败：{type(ex).__name__}: {str(ex)[:120]}"
     return None
