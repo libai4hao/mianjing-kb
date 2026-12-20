@@ -57,6 +57,9 @@ def validate_result(res: dict, min_recall: float = GOLDEN_MIN_RECALL) -> list[st
     recall = res.get("recall_at_5")
     if recall is None or recall < min_recall:
         fails.append(f"Recall@5 {recall} < {min_recall}")
+    if res.get("mode") == "hybrid" and res.get("refusal_false_sufficient"):
+        fails.append("弃答回归：" + "；".join(str(q) for q in res["refusal_false_sufficient"][:3])
+                     + " 未判 insufficient")
     return fails
 
 
@@ -113,11 +116,13 @@ def main(argv=None) -> int:
         return 1
     pq = GR.per_query_recalls(res)
     note = args.note or f"seeded from {db.name} ({mode})"
-    GR.save_baseline(out, pq, mode, note=note, golden_sha=GR.golden_sha256(golden))
+    GR.save_baseline(out, pq, mode, note=note, golden_sha=GR.golden_sha256(golden),
+                     refusal=GR.extract_refusal(res))
     payload = {
         "out": str(out), "mode": mode, "queries": len(pq),
         "recall_at_5": res.get("recall_at_5"),
         "mean_per_query": round(sum(pq.values()) / len(pq), 4) if pq else None,
+        "refusal": GR.extract_refusal(res),
         "note": note,
     }
     print(json.dumps(payload, ensure_ascii=False, indent=1))

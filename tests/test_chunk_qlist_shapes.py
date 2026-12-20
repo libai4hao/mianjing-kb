@@ -283,3 +283,54 @@ def test_chunk_exposes_single_qlist_gate_result():
     assert chunk(qlist)["qlist_mode"] is True
     plain = "1. 什么是 A？\n答：aaa\n2. 什么是 B？\n答：bbb\n"
     assert chunk(plain, split_long=False)["qlist_mode"] is False
+
+
+def test_detect_strategy_dispatches_bullet_colon_and_default():
+    """形态判定集中到 detect_chunk_strategy，chunk() 按 mode 分发整篇题单扫描。"""
+    from mianjing_kb.chunker import detect_chunk_strategy
+
+    bullet = list("一面\n- A 是什么\n- B 是什么\n- C 是什么\n- D 是什么\n- E 是什么\n- F 是什么\n二面\n- G 是什么".splitlines())
+    colon = ["面试过程", "1: 请介绍一下 HashMap 的实现原理?", "2: 请介绍一下 JVM 的内存区域?"]
+    plain = ["1. 什么是 A？", "答：aaa", "2. 什么是 B？", "答：bbb"]
+    sb = detect_chunk_strategy(bullet)
+    sc = detect_chunk_strategy(colon)
+    sp = detect_chunk_strategy(plain)
+    assert (sb.mode, sb.is_qlist) == ("bullet_qlist", True)
+    assert (sc.mode, sc.is_qlist) == ("colon_qlist", True)
+    assert (sp.mode, sp.is_qlist) == ("default", False)
+    assert sp.qlist_para_gap == 2
+    # PDF 双空行题单：para_gap 随主导行距抬高（闭包进策略，不再散落主循环）。
+    spaced = "\n\n\n".join(bullet).splitlines()
+    assert detect_chunk_strategy(spaced).qlist_para_gap == 3
+
+
+def test_qlist_strategy_scan_matches_chunk_output():
+    """策略扫描函数独立调用即可产出与 chunk() 一致的题单题界。"""
+    from mianjing_kb.chunker import (
+        _scan_bullet_qlist_lines,
+        _split_inline_hierarchical_lines,
+        chunk,
+        detect_chunk_strategy,
+    )
+
+    md = (
+        "一面\n"
+        "- 讲讲 HashMap 的底层实现原理\n"
+        "    - 数组加链表\n"
+        "- Redis 持久化方式有哪些\n"
+        "- JVM 垃圾回收算法有哪些\n"
+        "- MySQL 索引为什么用 B+ 树\n"
+        "- 线程池的核心参数有哪些\n"
+        "二面\n"
+        "- TCP 三次握手的过程是什么\n"
+    )
+    lines, _ = _split_inline_hierarchical_lines(md)
+    st = detect_chunk_strategy(lines)
+    kinds = ["text"] * len(lines)
+    bounds: list = []
+    consumed: set = set()
+    _scan_bullet_qlist_lines(lines, kinds, bounds, consumed, st.qlist_para_gap)
+    res = chunk(md, split_long=False)
+    qs_from_bounds = [bd["parts"][-1][1] for bd in bounds]
+    assert qs_from_bounds == [b["q_text"] for b in res["blocks"] if b["q_text"]]
+    assert len(qs_from_bounds) == 6

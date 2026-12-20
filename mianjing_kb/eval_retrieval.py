@@ -249,7 +249,24 @@ def _one_query(con, item: dict, k: int, mode: str, live: set[str] | None = None,
                visible: set[str] | None = None) -> dict:
     q = item["query"]
     fn = {"kw": S.keyword_search, "vec": S.vector_search, "hybrid": S.hybrid_search}[mode]
-    rows = fn(con, q, **_search_kwargs(item, k))
+    diag: dict | None = {} if mode == "hybrid" else None
+    if diag is not None:
+        rows = fn(con, q, diagnostics=diag, **_search_kwargs(item, k))
+    else:
+        rows = fn(con, q, **_search_kwargs(item, k))
+    # P0-3 弃答判定的三态（仅 hybrid 有相关性下限）：True 判过且不足 / False 判过且足够 /
+    # None 没判过（kw、向量不可用、OOV 碰撞降级等）。基线/回归门据此保护 6 条域外查询，
+    # 也保护 RELEVANCE_FLOOR 阈值不被静默改动。
+    if mode == "hybrid":
+        checked = bool(diag.get("relevance_checked"))
+        insufficient = (True if diag.get("insufficient") else False) if checked else None
+        relevance_floor = diag.get("relevance_floor", S.RELEVANCE_FLOOR)
+        best_distance = diag.get("best_distance")
+    else:
+        checked = False
+        insufficient = None
+        relevance_floor = None
+        best_distance = None
     keys = [str(r.get("q_key") or "") for r in rows]
     # #20：同一归一题干跨文档是同一相关项——按身份去重（保首次出现序），
     # 否则重复身份在 DCG 里多次记分而 IDCG 只算一份，nDCG 会超过 1。
@@ -305,6 +322,10 @@ def _one_query(con, item: dict, k: int, mode: str, live: set[str] | None = None,
         "expected": sorted(relevant), "top_q_keys": keys[:10],
         "recall_at_5": recall5, "mrr_at_10": mrr10, "ndcg_at_10": ndcg10,
         "no_answer_false_positive": (bool(rows) if not relevant and not declared else None),
+        "insufficient": insufficient,
+        "relevance_checked": checked,
+        "relevance_floor": relevance_floor,
+        "best_distance": best_distance,
         "stale_expectations": stale,
         "hidden_expectations": hidden,
         "reanchored_expectations": reanchored,
@@ -345,11 +366,19 @@ def evaluate_golden(db: Path, queries: list[dict], k: int = 10, mode: str = "kw"
     unscoreable = [d["query"] for d in details
                    if d.get("stale_expectations") and d["recall_at_5"] is None
                    and d["no_answer_false_positive"] is None]
+    refusal_false_sufficient = [
+        d["query"] for d in no_answer
+        if d.get("no_answer_false_positive") or d.get("insufficient") is False]
     return {
         "queries": len(queries), "k": k, "mode": mode,
         "recall_at_5": mean(recalls), "mrr_at_10": mean(mrr), "ndcg_at_10": mean(ndcg),
         "no_answer_false_positive_rate": mean(
             [1.0 if d["no_answer_false_positive"] else 0.0 for d in no_answer]),
+        "relevance_floor": S.RELEVANCE_FLOOR if mode == "hybrid" else None,
+        "no_answer_queries": len(no_answer),
+        "refusal_checked": sum(1 for d in no_answer if d.get("insufficient") is not None),
+        "refusal_insufficient": sum(1 for d in no_answer if d.get("insufficient") is True),
+        "refusal_false_sufficient": refusal_false_sufficient,
         "per_topic_recall_at_5": per_topic,
         "reviewed_count": sum(1 for d in details if d.get("reviewed") is True),
         "scored_queries": len(answered),

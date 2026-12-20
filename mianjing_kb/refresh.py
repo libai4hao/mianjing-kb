@@ -401,7 +401,8 @@ def _gate_input_identities(build_dir: Path) -> dict:
 def _golden_summary(gates: list[dict]) -> dict:
     """发布清单里的 G9 摘要：召回、通道、回归比较结果、放行原因；不含逐条明细。"""
     g9 = next((g for g in gates if g.get("id") == "G9"), {})
-    return {k: v for k, v in (g9.get("detail") or {}).items() if k != "per_query"}
+    return {k: v for k, v in (g9.get("detail") or {}).items()
+            if k not in ("per_query", "refusal_snapshot")}
 
 
 def _save_golden_baseline(build_dir: Path, gates: list[dict], note: str) -> str | None:
@@ -412,12 +413,14 @@ def _save_golden_baseline(build_dir: Path, gates: list[dict], note: str) -> str 
     if g9.get("state") != "PASS" or not per_query:
         return "G9 无逐条结果，回归基线未更新"
     try:
+        refusal = d.get("refusal_snapshot")
         GR.save_baseline(build_dir / GR.DEFAULT_BASELINE_NAME, per_query,
-                         d.get("mode") or "kw", note=note, golden_sha=d.get("golden_sha256"))
+                         d.get("mode") or "kw", note=note, golden_sha=d.get("golden_sha256"),
+                         refusal=refusal)
         hist = build_dir / GOLDEN_BASELINE_DIR
         GR.save_baseline(hist / f"golden_baseline-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}.json",
                          per_query, d.get("mode") or "kw", note=note,
-                         golden_sha=d.get("golden_sha256"))
+                         golden_sha=d.get("golden_sha256"), refusal=refusal)
         for old in sorted(hist.glob("golden_baseline-*.json"))[:-GOLDEN_BASELINE_KEEP]:
             old.unlink(missing_ok=True)
     except Exception as ex:  # noqa: BLE001 —— 切换已成功，基线写失败只降级为告警
@@ -756,6 +759,25 @@ def g9_golden_queries(shadow: Path, baseline_path: Path | None = None,
     if reviewed < (res.get("queries") or 0):
         return {**base, "state": "FAIL", "details": details, "detail": detail,
                 "fails": ["Golden Query 尚未全量人工审核，阻断发布"]}
+    # 2026-12-20：无期望（域外弃答类）查询的弃答回归保护——6 条在 hybrid 下必须 insufficient=True。
+    no_answer_n = res.get("no_answer_queries") or 0
+    refusal_false = res.get("refusal_false_sufficient") or []
+    refusal_summary = {
+        "queries": no_answer_n,
+        "checked": res.get("refusal_checked") or 0,
+        "insufficient": res.get("refusal_insufficient") or 0,
+        "false_sufficient": len(refusal_false),
+        "relevance_floor": res.get("relevance_floor"),
+    }
+    if no_answer_n:
+        detail["refusal"] = refusal_summary
+        details.append(f"refusal={refusal_summary['insufficient']}/{no_answer_n} insufficient"
+                       f"（checked={refusal_summary['checked']}，floor={res.get('relevance_floor')}）")
+    if mode == "hybrid" and refusal_false:
+        return {**base, "state": "FAIL", "details": details, "detail": detail,
+                "fails": [f"弃答回归：{len(refusal_false)} 条无期望查询未判 insufficient"
+                          f"（{', '.join(str(q) for q in refusal_false[:3])}）；"
+                          "核查 relevance_floor 与向量通道，不应把域外问题当资料充分"]}
     if recall is None or recall < GOLDEN_MIN_RECALL:
         return {**base, "state": "FAIL", "details": details, "detail": detail,
                 "fails": [f"Recall@5 {recall} < {GOLDEN_MIN_RECALL}"]}
@@ -769,6 +791,9 @@ def g9_golden_queries(shadow: Path, baseline_path: Path | None = None,
         details += reg["details"]
         detail["regression"] = reg["summary"]
         detail["per_query"] = reg["per_query"]
+        detail["refusal_snapshot"] = reg.get("refusal")
+        if reg["summary"].get("refusal") is not None:
+            detail["refusal"] = reg["summary"]["refusal"]
         if reg.get("golden_sha256"):
             detail["golden_sha256"] = reg["golden_sha256"]
         if reg["fails"]:

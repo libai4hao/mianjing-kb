@@ -6,6 +6,12 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-20（R3 复核收尾：形态策略分发、G9 弃答回归保护、归档与验收）
+
+- **`chunk()` 形态判定→策略分发**：新增 `ChunkStrategy` 与 `detect_chunk_strategy(lines)` 集中判定 `exam_mode` / `coding_exam` / `qlist_doc` / 题单模式与段落空行阈值；`- ` 列表题单与 `1：` 冒号题单拆为 `_scan_bullet_qlist_lines` / `_scan_colon_qlist_lines` 两个独立策略扫描函数，通用行分类主循环不再叠题单布尔分支；`chunk()` 仅按 `strategy.mode` 分发，`qlist_mode` 与 `_assemble_blocks` 复用 `strategy.is_qlist`。旧新 `chunk()` 对 1,307 篇（eval fixtures + tests fixtures + 生产 `20-题库MD` 1,295 篇）逐篇对比 **0 差异**（其中 6 篇题单文档）；`tests/test_chunk_qlist_shapes.py` 新增策略模式/阈值/独立扫描一致性 3 例。
+- **G9 弃答回归与 `relevance_floor` 保护**：`eval_retrieval.evaluate_golden` 在 hybrid 下透出每条查询的 `insufficient` 三态、`best_distance`、`relevance_floor` 与无期望查询统计；G9 对 6 条域外弃答类查询要求 `insufficient=True`（任一条返回结果或判成资料充分 → FAIL；未做弃答判定记 `regression_warnings` 告警）；基线新增 `refusal` 快照（`relevance_floor` + 逐条弃答结果），阈值相对基线变化 → FAIL，需人工放行/重建基线；`seed_golden_baseline.py` 校验并写入弃答快照，`refresh._save_golden_baseline` 持久化到主/历史基线，`_golden_summary` 不透出逐条快照。`docs/15`/`32`/`33`/`73` 同步。
+- **评审/落地记录归档与《进度概览》口径**：外部复核归档新增 `2026-12-20-R3复核补丁与遗留项处理.md`，汇总 R3 报告逐项处置、两笔提交、生产对账与验证结果；经检索仓库、复核包 zip 与外部归档均不存在《进度概览》文件，已在归档文档记录口径结论：复核包 `00-复核包说明` 的待续审清单是当前唯一可追溯清单，后续打包须在 `03-进度` 生成单一来源的《进度概览》，避免「余下 2 条 vs 表内 12 项」式不一致。
+
 ## 2026-12-20（R3 复核遗留项收口：门禁接线、题单命中留痕、G9 锚点告警、抽检/备份口径、形态分层）
 
 - **G10 双写一致性断言**：`verify_ledger.g10_answer_availability` 新增 `kb_conn` 参数（`refresh.run_gates` / `verify_ledger` 主流程传入事实源）：事实源 `answer_state ∈ {rejected,toc_noise}` 却 `record_status='active'` → 硬 FAIL（防 canonical/频次把脏行当有效题）；反向遗留（已 `excluded` 但状态不再是噪声）只进 WARN 报数；旧库缺列报 `supported=false` 不改判定。`docs/15`/`docs/32` G10 同步。
@@ -16,7 +22,7 @@
 - **`spot_audit` 口径修正**：去掉分层轮转抽样不成立的「95% 置信区间 ±13%」表述，明确不计算置信区间；`_locate` 两边统一 NFKC + 去空白并保留归一字符→原文下标映射，解决库内题干已归一、原文全角导致「未定位」；`_stored_shapes`/`_doc_meta` 的 `IN (?,…)` 按 500 分批，兼容 SQLite 旧版 999 参数上限。
 - **备份/快照小修**：`refresh._snapshot_path` 改 UTC 时间戳（防本地时区/夏令时回拨破坏字典序）；快照与异机镜像清理崩溃残留的 `.db.tmp*` / `.db.tmp-<pid>`；`backup_db` 改为先写 `.<快照>.db.tmp-<pid>`、`quick_check` 通过再 `os.replace`，半成品不再以正式 `.db` 出现在保留策略 glob 里；`backup_db` docstring 注明镜像同步复制会拉长写锁持有时间（默认 fail-closed 不回退异步）。
 - **`chunk_regress` 按形态分层出数**：每篇记 `shape`（复用 `chunk_seed.guess_doc_shape` 启发式），结果/基线新增 `by_shape` 分桶（文档数 + 六项指标 + prod 指标），文本输出每形态一行、`--json` 带当前/基线分桶；测试守住分桶与总数闭合。
-- **未做/待定**：`chunk()` 「形态判定→策略分发」整体重构（需通读 3k 行 chunker 并重标，单独立项）；评审/落地记录整体归档与外部复核包「进度概览」口径修正（`进度概览`不在本仓库内，未找到落点）。
+- **后续收口**：见上方《2026-12-20（R3 复核收尾：形态策略分发、G9 弃答回归保护、归档与验收）》；`chunk()` 策略分发与 G9 弃答回归已落地，评审归档与《进度概览》落点结论已记入外部归档文档。
 
 ## 2026-12-20（R3 复核补丁处理：题单嵌套要点归属、门控单次计算、`record_status` 对账）
 

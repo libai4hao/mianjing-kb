@@ -69,6 +69,42 @@ def test_evaluate_golden_counts_hits_and_no_answer_false_positive(tmp_path):
     assert out["per_topic_recall_at_5"]["MySQL"]["recall_at_5"] == 1.0
 
 
+def test_evaluate_golden_exposes_refusal_diagnostics_for_no_answer(tmp_path, monkeypatch):
+    """2026-12-20：hybrid 评测透出 insufficient 三态 / best_distance / floor，供 G9 保护弃答。"""
+    db = tmp_path / "mini.db"
+    _mini_db(db)
+    calls = []
+
+    def fake_hybrid(con, q, **kwargs):
+        calls.append(q)
+        diag = kwargs.get("diagnostics")
+        if q == "唐宋八大家":
+            if diag is not None:
+                diag.update({"relevance_checked": True, "insufficient": True,
+                             "best_distance": 0.93, "relevance_floor": 0.85})
+            return []
+        if diag is not None:
+            diag.update({"relevance_checked": True, "best_distance": 0.41})
+        return [{"q_key": "d1:q1", "qid": 1, "q_text": "MySQL 索引为什么用 B+ 树"}]
+
+    monkeypatch.setattr(R.S, "hybrid_search", fake_hybrid)
+    queries = [
+        {"query": "MySQL 索引", "category": "exact",
+         "expect_q_keys": ["d1:q1"], "relevance": [{"q_key": "d1:q1", "grade": 3}],
+         "reviewed": True},
+        {"query": "唐宋八大家", "category": "no_answer",
+         "expect_q_keys": [], "relevance": [], "reviewed": True},
+    ]
+    out = R.evaluate_golden(db, queries, k=10, mode="hybrid")
+    assert calls == ["MySQL 索引", "唐宋八大家"]
+    detail = out["details"][1]
+    assert detail["insufficient"] is True and detail["best_distance"] == 0.93
+    assert detail["relevance_checked"] is True and detail["relevance_floor"] == 0.85
+    assert out["no_answer_queries"] == 1 and out["refusal_checked"] == 1
+    assert out["refusal_insufficient"] == 1 and out["refusal_false_sufficient"] == []
+    assert out["relevance_floor"] == R.S.RELEVANCE_FLOOR
+
+
 def test_reviewed_requires_boolean_true(tmp_path):
     """#22：非布尔 truthy 值（"yes"/1）不得被算作已人工审核（G9 前提）。"""
     db = tmp_path / "mini.db"

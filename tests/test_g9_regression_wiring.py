@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import sys
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -175,3 +176,40 @@ def test_short_accept_reason_is_rejected_before_any_lock(capsys):
     assert R.main(["--accept-golden-regression", "短"]) == 2
     out = capsys.readouterr().out
     assert "至少 8 个字符" in out and "ABORT" in out
+
+
+def test_g9_fails_on_no_answer_refusal_regression(env):
+    """6 条无期望查询在 hybrid 下未判 insufficient → 直接 FAIL（不是 WARN/不阻断）。"""
+    tmp, state = env
+    con = sqlite3.connect(str(tmp / "shadow.db"))
+    con.execute("CREATE TABLE vec_questions(x)")
+    con.commit()
+    con.close()
+    res = _res(0.6, no_answer_queries=6, refusal_checked=6, refusal_insufficient=5,
+               refusal_false_sufficient=["域外题A"], relevance_floor=0.85)
+    res["details"].append({
+        "query": "域外题A", "recall_at_5": None, "no_answer_false_positive": True,
+        "insufficient": False, "relevance_checked": True, "relevance_floor": 0.85,
+        "best_distance": 0.6,
+    })
+    state["res"] = res
+    g = R.g9_golden_queries(tmp / "shadow.db")
+    assert g["state"] == "FAIL"
+    assert any("弃答回归" in f for f in g["fails"])
+    assert g["detail"]["refusal"]["insufficient"] == 5
+    assert g["detail"]["refusal"]["relevance_floor"] == 0.85
+
+
+def test_save_baseline_persists_refusal_snapshot_and_manifest_hides_it(tmp_path):
+    snap = {"relevance_floor": 0.85, "queries": 1,
+            "per_query": {"域外题": {"insufficient": True, "false_positive": False,
+                                     "checked": True, "best_distance": 0.9}}}
+    gates = [{"id": "G9", "state": "PASS",
+              "detail": {"mode": "hybrid", "per_query": {"a": 0.5}, "golden_sha256": "h",
+                         "refusal": {"queries": 1, "insufficient": 1, "relevance_floor": 0.85},
+                         "refusal_snapshot": snap}}]
+    assert R._save_golden_baseline(tmp_path, gates, note="t") is None
+    base = GR.load_baseline(tmp_path / GR.DEFAULT_BASELINE_NAME)
+    assert base["refusal"] == snap
+    manifest_summary = R._golden_summary(gates)
+    assert "refusal_snapshot" not in manifest_summary and manifest_summary["refusal"]["queries"] == 1

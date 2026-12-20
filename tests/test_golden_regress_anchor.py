@@ -141,3 +141,74 @@ def test_anchor_mode_upgrade_also_warns(tmp_path):
     anchor = GR.save_baseline(tmp_path / GR.ANCHOR_BASELINE_NAME, _pq(), "kw")
     r = GR.check_regression(_res(_pq()), "hybrid", rolling, anchor_path=anchor)
     assert r["fails"] == [] and r["warns"] and r["summary"]["anchor_warning"] is True
+
+
+# ---------- 2026-12-20：6 条无期望查询的弃答回归与 relevance_floor 阈值保护 ----------
+
+def _refusal_res(insufficient=True, floor=0.85, *, false_positive=False, unchecked=False):
+    d = [{"query": q, "recall_at_5": r} for q, r in _pq().items()]
+    for i in range(6):
+        d.append({
+            "query": f"no_answer_{i}",
+            "recall_at_5": None,
+            "no_answer_false_positive": false_positive if i == 0 else False,
+            "insufficient": (None if unchecked else insufficient),
+            "relevance_checked": not unchecked,
+            "relevance_floor": floor,
+            "best_distance": 0.90 if insufficient else 0.60,
+        })
+    return {"details": d, "relevance_floor": floor, "no_answer_queries": 6}
+
+
+def test_refusal_baseline_roundtrip_and_pass(tmp_path):
+    res = _refusal_res()
+    bl = GR.save_baseline(tmp_path / "b.json", _pq(), "hybrid",
+                          refusal=GR.extract_refusal(res))
+    payload = json.loads(bl.read_text(encoding="utf-8"))
+    assert payload["refusal"]["relevance_floor"] == 0.85
+    assert len(payload["refusal"]["per_query"]) == 6
+    r = GR.check_regression(res, "hybrid", bl)
+    assert r["fails"] == []
+    assert r["summary"]["refusal"]["queries"] == 6
+    assert r["summary"]["refusal"]["insufficient"] == 6
+    assert any("refusal: 6/6 insufficient" in d for d in r["details"])
+
+
+def test_refusal_false_sufficient_fails(tmp_path):
+    base = GR.save_baseline(tmp_path / "b.json", _pq(), "hybrid",
+                            refusal=GR.extract_refusal(_refusal_res()))
+    r = GR.check_regression(_refusal_res(insufficient=False, false_positive=True),
+                            "hybrid", base)
+    assert any("弃答回归" in f for f in r["fails"])
+    assert r["summary"]["refusal"]["false_sufficient"] == 6
+
+
+def test_refusal_false_sufficient_fails_even_without_baseline(tmp_path):
+    r = GR.check_regression(_refusal_res(insufficient=False),
+                            "hybrid", tmp_path / "missing.json")
+    assert any("弃答回归" in f for f in r["fails"])
+
+
+def test_refusal_unchecked_warns_not_fails(tmp_path):
+    base = GR.save_baseline(tmp_path / "b.json", _pq(), "hybrid",
+                            refusal=GR.extract_refusal(_refusal_res()))
+    r = GR.check_regression(_refusal_res(unchecked=True), "hybrid", base)
+    assert r["fails"] == []
+    assert any("未做弃答判定" in w for w in r["warns"])
+    assert r["summary"]["refusal"]["unchecked"] == 6
+    assert r["summary"].get("refusal_warning") is True
+
+
+def test_refusal_relevance_floor_drift_fails(tmp_path):
+    base = GR.save_baseline(tmp_path / "b.json", _pq(), "hybrid",
+                            refusal=GR.extract_refusal(_refusal_res(floor=0.85)))
+    r = GR.check_regression(_refusal_res(floor=0.80), "hybrid", base)
+    assert any("relevance_floor 变化" in f for f in r["fails"])
+
+
+def test_kw_mode_does_not_enforce_refusal_check(tmp_path):
+    """kw 通道没有相关性下限（insufficient=None），不能按 hybrid 口径判失败。"""
+    base = GR.save_baseline(tmp_path / "b.json", _pq(), "kw")
+    res = _refusal_res(insufficient=None, unchecked=True, floor=None)
+    r = GR.check_regression(res, "kw", base)
+    assert r["fails"] == []

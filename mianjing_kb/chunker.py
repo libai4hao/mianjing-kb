@@ -105,6 +105,7 @@ import bisect
 import re
 import unicodedata
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -1952,10 +1953,22 @@ def _assemble_blocks(md_text: str, lines: List[str], starts: List[int], kinds: L
     return blocks, leftovers, head_drops
 
 
-def chunk(md_text: str, *, split_long: bool = True) -> Dict:
-    lines, starts = _split_inline_hierarchical_lines(md_text)
-    n = len(lines)
-    total = starts[n]
+@dataclass(frozen=True)
+class ChunkStrategy:
+    """文档形态判定结果：`chunk()` 据此分发整篇题单扫描策略，避免主循环里叠布尔分支。"""
+
+    mode: str          # "bullet_qlist" | "colon_qlist" | "default"
+    exam_mode: bool
+    coding_exam: bool
+    qlist_doc: bool
+    qlist_para_gap: int = 2
+
+    @property
+    def is_qlist(self) -> bool:
+        return self.mode in ("bullet_qlist", "colon_qlist")
+
+
+def detect_chunk_strategy(lines: Sequence[str]) -> ChunkStrategy:
     # 试卷/真题型文档：空括号、下划线、A-D 选项行密集，编号行默认是题。
     # 只用绝对计数：实测加密度条件会让 4 篇长题库（87e8e690/496d8f48/34cf2454/65c8c775）
     # 丢掉 182 道真题并把答案片段提成题，净损失远大于收益（2026-12-05 消融）。
@@ -1964,10 +1977,168 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
     # 编号陈述句是题，不能按答案列表降级。
     coding_exam = _is_coding_doc(lines)
     qlist_doc = _is_question_list_doc(lines)
-    # 12-19 复核：两种整篇题单门控（`- ` 列表题 / `1：` 冒号编号），只对命中文档启用
-    bullet_qlist_doc = _is_bullet_qlist_doc(lines)
-    colon_qlist_doc = bool(not bullet_qlist_doc and _is_colon_qlist_doc(lines))
-    qlist_para_gap = _qlist_para_gap(lines) if (bullet_qlist_doc or colon_qlist_doc) else 2
+    # 12-19 复核：两种整篇题单门控（`- ` 列表题 / `1：` 冒号编号），只对命中文档启用；
+    # bullet 命中优先于 colon。
+    if _is_bullet_qlist_doc(lines):
+        mode = "bullet_qlist"
+    elif _is_colon_qlist_doc(lines):
+        mode = "colon_qlist"
+    else:
+        mode = "default"
+    qlist_para_gap = _qlist_para_gap(lines) if mode != "default" else 2
+    return ChunkStrategy(
+        mode=mode,
+        exam_mode=exam_mode,
+        coding_exam=coding_exam,
+        qlist_doc=qlist_doc,
+        qlist_para_gap=qlist_para_gap,
+    )
+
+
+def _scan_bullet_qlist_lines(
+    lines: Sequence[str],
+    kinds: List[str],
+    bounds: List[dict],
+    qlist_consumed: set,
+    qlist_para_gap: int,
+) -> None:
+    """`- ` 整篇题单策略：逐行归类并直接产出题界（契约同原 `chunk()` 内嵌分支）。"""
+    bullet_cont_ok = False
+    bullet_in_answer = False
+    bullet_parent_indent: Optional[int] = None
+    bullet_parent_is_q = False
+    blank_run = 0
+    for i, ln in enumerate(lines):
+        s0 = ln.strip()
+        if not s0:
+            blank_run += 1
+            if blank_run >= qlist_para_gap:
+                bullet_cont_ok = False
+            continue
+        blank_run = 0
+        bm = RE_BULLET_LINE.match(ln)
+        if bm:
+            b_indent = _bullet_indent(ln)
+            if (bullet_parent_indent is not None
+                    and b_indent >= bullet_parent_indent + QLIST_SUB_INDENT):
+                # 嵌套子列表：题下的答案要点（父条目成题）或叙述/技能行的附属行（不成题）。
+                # 不新开题、不复位 bullet_in_answer 之外的题单状态。
+                if bullet_parent_is_q:
+                    if kinds[i] == "section":
+                        kinds[i] = "text"
+                    bullet_in_answer = True
+                else:
+                    kinds[i] = "section"
+                bullet_cont_ok = False
+                continue
+            body = bm.group(1).strip()
+            bullet_in_answer = False
+            bullet_parent_indent = b_indent
+            if _is_narrative_bullet(body) or RE_BULLET_SKILL.match(body):
+                kinds[i] = "section"
+                bullet_cont_ok = False
+                bullet_parent_is_q = False
+            else:
+                bounds.append({"line": i, "parts": [(None, body)], "style": "标题"})
+                bullet_cont_ok = True
+                bullet_parent_is_q = True
+            continue
+        if _is_round_header(s0) or _looks_section_line(s0) or _is_qlist_fig_or_rule(s0) or RE_BOLD_LINE.match(s0):
+            kinds[i] = "section"
+            bullet_cont_ok = False
+            bullet_in_answer = False
+            bullet_parent_indent = None
+            bullet_parent_is_q = False
+            continue
+        if bullet_in_answer:
+            if kinds[i] == "section":
+                kinds[i] = "text"
+            continue
+        if RE_ANSWER_LEAD.match(s0):
+            if kinds[i] == "section":
+                kinds[i] = "text"
+            bullet_cont_ok = False
+            bullet_in_answer = True
+            continue
+        if bullet_cont_ok and bounds and kinds[i] in ("text", "code"):
+            qid, prev = bounds[-1]["parts"][-1]
+            prev_s = prev.rstrip()
+            # 上一条已是完整问句（问号收尾）或两条都是短标签（如“自我介绍”后接
+            # 小标题“计算机网络”）时不接续，按章节行处理，避免把标题拼进题干。
+            if (prev_s.endswith(("?", "？", "!", "！", "。"))
+                    or (len(prev_s) <= 8 and len(s0) <= 8)):
+                kinds[i] = "section"
+                bullet_cont_ok = False
+                continue
+            bounds[-1]["parts"][-1] = (qid, _join_stem(prev, s0))
+            kinds[i] = "section"            # 已并入题干：不再进答案区
+            qlist_consumed.add(i)
+            continue
+        kinds[i] = "section"
+        bullet_cont_ok = False
+        bullet_in_answer = False
+
+
+def _scan_colon_qlist_lines(
+    lines: Sequence[str],
+    kinds: List[str],
+    bounds: List[dict],
+    qlist_consumed: set,
+    qlist_para_gap: int,
+) -> None:
+    """`1：` 整篇题单策略：逐行归类并直接产出题界（契约同原 `chunk()` 内嵌分支）。"""
+    colon_cont_ok = False
+    colon_in_answer = False
+    blank_run = 0
+    for i, ln in enumerate(lines):
+        s0 = ln.strip()
+        if not s0:
+            blank_run += 1
+            if blank_run >= qlist_para_gap:
+                colon_cont_ok = False
+            continue
+        blank_run = 0
+        cm = RE_COLON_NUM.match(ln)
+        if cm and len(cm.group(2).strip()) >= 4:
+            qid = int(cm.group(1))
+            bounds.append({"line": i, "parts": [(qid, cm.group(2).strip())], "style": "题号"})
+            colon_cont_ok = True
+            colon_in_answer = False
+            continue
+        if _is_round_header(s0) or _looks_section_line(s0) or _is_qlist_fig_or_rule(s0) or RE_BOLD_LINE.match(s0):
+            kinds[i] = "section"
+            colon_cont_ok = False
+            colon_in_answer = False
+            continue
+        if colon_in_answer:
+            if kinds[i] == "section":
+                kinds[i] = "text"
+            continue
+        if RE_ANSWER_LEAD.match(s0):
+            if kinds[i] == "section":
+                kinds[i] = "text"
+            colon_cont_ok = False
+            colon_in_answer = True
+            continue
+        if colon_cont_ok and bounds and kinds[i] in ("text", "code"):
+            qid, prev = bounds[-1]["parts"][-1]
+            bounds[-1]["parts"][-1] = (qid, _join_stem(prev, s0))
+            kinds[i] = "section"
+            qlist_consumed.add(i)
+            continue
+        kinds[i] = "section"
+        colon_cont_ok = False
+        colon_in_answer = False
+
+
+def chunk(md_text: str, *, split_long: bool = True) -> Dict:
+    lines, starts = _split_inline_hierarchical_lines(md_text)
+    n = len(lines)
+    total = starts[n]
+    strategy = detect_chunk_strategy(lines)
+    exam_mode = strategy.exam_mode
+    coding_exam = strategy.coding_exam
+    qlist_doc = strategy.qlist_doc
     # 句中问号行被摘掉的尾巴（行号 → 文本），组块时放回答案区首行。
     inline_tails: Dict[int, str] = {}
     # head_drops（题干后首行被当成水印/页码吞掉的记录）由 _assemble_blocks 产出。
@@ -1995,142 +2166,17 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
     list_pending = False        # 上一行是“如下/以下/四个要素”等列表引导
     last_hier_was_section = False   # F3：上一个层级行是否被判为章节（章节运行上下文）
     next_nonblank = 0               # #82：连续空行 run 的下一个非空行缓存（只扫一次）
-    bullet_cont_ok = False          # 列表题单：上一题还能接续行（折行题干）
-    colon_cont_ok = False           # 冒号题单：同上
-    bullet_in_answer = False        # 题单里遇到“答：/答案：”后的正文，归上一题答案区
-    bullet_parent_indent: Optional[int] = None   # 最近一条顶层 bullet 的缩进（题级或叙述/技能行）
-    bullet_parent_is_q = False      # 该顶层 bullet 是否成题；子列表据此决定归答案区还是丢进 section
-    colon_in_answer = False
     qlist_consumed: set = set()     # 题单折行续段：已并入题干，组装时不再进答案区/算丢行
-    blank_run = 0
-    for i, ln in enumerate(lines):
-        s0 = ln.strip()
-        if not s0:
-            blank_run += 1
-            if (bullet_qlist_doc or colon_qlist_doc) and blank_run >= qlist_para_gap:
-                bullet_cont_ok = False
-                colon_cont_ok = False
+    if strategy.is_qlist:
+        if strategy.mode == "bullet_qlist":
+            _scan_bullet_qlist_lines(
+                lines, kinds, bounds, qlist_consumed, strategy.qlist_para_gap)
         else:
-            blank_run = 0
-        if s0 and bullet_qlist_doc:
-            bm = RE_BULLET_LINE.match(ln)
-            if bm:
-                b_indent = _bullet_indent(ln)
-                if (bullet_parent_indent is not None
-                        and b_indent >= bullet_parent_indent + QLIST_SUB_INDENT):
-                    # 嵌套子列表：题下的答案要点（父条目成题）或叙述/技能行的附属行（不成题）。
-                    # 不新开题、不复位 bullet_in_answer 之外的题单状态。
-                    if bullet_parent_is_q:
-                        if kinds[i] == "section":
-                            kinds[i] = "text"
-                        bullet_in_answer = True
-                    else:
-                        kinds[i] = "section"
-                    bullet_cont_ok = False
-                    prev_blank = False
-                    continue
-                body = bm.group(1).strip()
-                bullet_in_answer = False
-                bullet_parent_indent = b_indent
-                if _is_narrative_bullet(body) or RE_BULLET_SKILL.match(body):
-                    kinds[i] = "section"
-                    bullet_cont_ok = False
-                    bullet_parent_is_q = False
-                else:
-                    bounds.append({"line": i, "parts": [(None, body)], "style": "标题"})
-                    bullet_cont_ok = True
-                    bullet_parent_is_q = True
-                last_qid = None
-                list_active = False
-                list_pending = False
-                prev_blank = False
-                last_problem_mark = False
-                continue
-            if _is_round_header(s0) or _looks_section_line(s0) or _is_qlist_fig_or_rule(s0) or RE_BOLD_LINE.match(s0):
-                kinds[i] = "section"
-                bullet_cont_ok = False
-                bullet_in_answer = False
-                bullet_parent_indent = None
-                bullet_parent_is_q = False
-                last_qid = None
-                prev_blank = False
-                continue
-            if bullet_in_answer:
-                if kinds[i] == "section":
-                    kinds[i] = "text"
-                prev_blank = False
-                continue
-            if RE_ANSWER_LEAD.match(s0):
-                if kinds[i] == "section":
-                    kinds[i] = "text"
-                bullet_cont_ok = False
-                bullet_in_answer = True
-                prev_blank = False
-                continue
-            if bullet_cont_ok and bounds and kinds[i] in ("text", "code"):
-                qid, prev = bounds[-1]["parts"][-1]
-                prev_s = prev.rstrip()
-                # 上一条已是完整问句（问号收尾）或两条都是短标签（如“自我介绍”后接
-                # 小标题“计算机网络”）时不接续，按章节行处理，避免把标题拼进题干。
-                if (prev_s.endswith(("?", "？", "!", "！", "。"))
-                        or (len(prev_s) <= 8 and len(s0) <= 8)):
-                    kinds[i] = "section"
-                    bullet_cont_ok = False
-                    prev_blank = False
-                    continue
-                bounds[-1]["parts"][-1] = (qid, _join_stem(prev, s0))
-                kinds[i] = "section"            # 已并入题干：不再进答案区
-                qlist_consumed.add(i)
-                prev_blank = False
-                continue
-            kinds[i] = "section"
-            bullet_cont_ok = False
-            bullet_in_answer = False
-            prev_blank = False
-            continue
-        elif s0 and colon_qlist_doc:
-            cm = RE_COLON_NUM.match(ln)
-            if cm and len(cm.group(2).strip()) >= 4:
-                qid = int(cm.group(1))
-                bounds.append({"line": i, "parts": [(qid, cm.group(2).strip())], "style": "题号"})
-                last_qid = qid
-                colon_cont_ok = True
-                colon_in_answer = False
-                list_active = False
-                list_pending = False
-                prev_blank = False
-                last_problem_mark = False
-                continue
-            if _is_round_header(s0) or _looks_section_line(s0) or _is_qlist_fig_or_rule(s0) or RE_BOLD_LINE.match(s0):
-                kinds[i] = "section"
-                colon_cont_ok = False
-                colon_in_answer = False
-                prev_blank = False
-                continue
-            if colon_in_answer:
-                if kinds[i] == "section":
-                    kinds[i] = "text"
-                prev_blank = False
-                continue
-            if RE_ANSWER_LEAD.match(s0):
-                if kinds[i] == "section":
-                    kinds[i] = "text"
-                colon_cont_ok = False
-                colon_in_answer = True
-                prev_blank = False
-                continue
-            if colon_cont_ok and bounds and kinds[i] in ("text", "code"):
-                qid, prev = bounds[-1]["parts"][-1]
-                bounds[-1]["parts"][-1] = (qid, _join_stem(prev, s0))
-                kinds[i] = "section"
-                qlist_consumed.add(i)
-                prev_blank = False
-                continue
-            kinds[i] = "section"
-            colon_cont_ok = False
-            colon_in_answer = False
-            prev_blank = False
-            continue
+            _scan_colon_qlist_lines(
+                lines, kinds, bounds, qlist_consumed, strategy.qlist_para_gap)
+    # 整篇题单由独立策略扫描完毕，通用行分类主循环不再参与（空序列 == 零次迭代）。
+    scan_lines: Sequence[str] = () if strategy.is_qlist else lines
+    for i, ln in enumerate(scan_lines):
         if kinds[i] != "text" or ln.strip() in watermark:
             # 页码/目录/页眉/水印只是"扣除区"，不能消费块级空行；否则 `12\n3. 下一题`
             # 会把空行前置条件清掉，导致下一题被并进上一题。
@@ -2615,7 +2661,7 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
     blocks, leftovers, head_drops = _assemble_blocks(
         md_text, lines, starts, kinds, watermark, bounds, consumed,
         hier_section_lines, inline_tails,
-        qlist_mode=bullet_qlist_doc or colon_qlist_doc)
+        qlist_mode=strategy.is_qlist)
 
     # 诊断（不改切题结果）：`_match_question` 命中却最终没有成为任何 bound、也没被
     # D1 续行回接消费掉的编号行。规模大但成因杂（章节说明 / 答案列举 / hier_section
@@ -2634,7 +2680,7 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
         return {"blocks": blocks, "leftovers": leftovers, "dropped_qnos": dropped,
                 "head_drops": head_drops,
                 "unrecognized_numbered": unrecognized_numbered,
-                "qlist_mode": bool(bullet_qlist_doc or colon_qlist_doc)}
+                "qlist_mode": strategy.is_qlist}
 
     # ---- R8 超长块续切 ----
     out: List[dict] = []
@@ -2673,7 +2719,7 @@ def chunk(md_text: str, *, split_long: bool = True) -> Dict:
     return {"blocks": out, "leftovers": leftovers, "dropped_qnos": dropped,
             "head_drops": head_drops,
             "unrecognized_numbered": unrecognized_numbered,
-            "qlist_mode": bool(bullet_qlist_doc or colon_qlist_doc)}
+            "qlist_mode": strategy.is_qlist}
 
 
 def head_len_of(md_text: str, start: int) -> int:
