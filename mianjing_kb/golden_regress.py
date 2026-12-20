@@ -195,7 +195,7 @@ def compare(baseline: dict, current: dict[str, float], mode: str, *,
             fails.append(
                 f"{tag}弃答阈值 relevance_floor 变化：{base_floor} → {cur_floor}"
                 "（有意调整检索口径请人工放行并重建基线）")
-        elif base_ref is None and cur_floor is not None:
+        elif base_ref is None and cur_floor is not None and base_pq:
             details.append(f"{tag}refusal=note（旧基线未记弃答阈值 {cur_floor}，下次发布写入）")
 
     # 金标集变更（期望项重锚 / 增删条目）后，同名 query 的期望已不同，不可直接比较。

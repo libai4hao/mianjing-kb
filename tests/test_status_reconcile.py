@@ -119,3 +119,12 @@ def test_script_entrypoint_survives_cp1252_stdout(tmp_path):
                         capture_output=True, text=True, encoding="utf-8", env=env)
     assert p2.returncode == 2, p2.stderr
     assert "数据库不存在" in p2.stdout
+
+
+def test_script_malformed_db_exits_2_without_traceback(tmp_path, capsys):
+    """坏库/非 SQLite 文件属于“库错误”退出码 2，不能冒泡成 1 与“只读发现脏行”混淆。"""
+    bad = tmp_path / "not_a_db.sqlite"
+    bad.write_text("not sqlite", encoding="utf-8")
+    assert rrs.main(["--db", str(bad)]) == 2
+    out = json.loads(capsys.readouterr().out)
+    assert out["verdict"] == "ABORT" and "DatabaseError" in out["why"]

@@ -6,6 +6,12 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-20（R3 复核提交 Review 自检修复）
+
+- **G9 WARN 文案分项**：`g9_golden_queries` 的告警详情区分「锚点基线失效」与「弃答判定未生效」，避免无期望查询未做弃答判定时被误报成锚点问题；新增接线测试。
+- **对账脚本退出码契约**：`scripts/reconcile_record_status.py` 捕获坏库/权限/备份失败并输出 `ABORT` JSON、退出码 2（与只读发现脏行的退出码 1 区分），不再冒泡 traceback 被误判为 1；新增坏库用例。
+- **`spot_audit` NFKC 组合字符口径**：`_norm` / `_norm_indexed` 按 starter + combining（含半角浊点 `ｶﾞ` 等 NFKC 后成为组合字符的码位）分组做 NFKC，修复逐字符归一与整体归一结果不一致导致 `_locate` 定位失败；新增组合字符定位用例。
+
 ## 2026-12-20（R3 复核收尾：形态策略分发、G9 弃答回归保护、归档与验收）
 
 - **`chunk()` 形态判定→策略分发**：新增 `ChunkStrategy` 与 `detect_chunk_strategy(lines)` 集中判定 `exam_mode` / `coding_exam` / `qlist_doc` / 题单模式与段落空行阈值；`- ` 列表题单与 `1：` 冒号题单拆为 `_scan_bullet_qlist_lines` / `_scan_colon_qlist_lines` 两个独立策略扫描函数，通用行分类主循环不再叠题单布尔分支；`chunk()` 仅按 `strategy.mode` 分发，`qlist_mode` 与 `_assemble_blocks` 复用 `strategy.is_qlist`。旧新 `chunk()` 对 1,307 篇（eval fixtures + tests fixtures + 生产 `20-题库MD` 1,295 篇）逐篇对比 **0 差异**（其中 6 篇题单文档）；`tests/test_chunk_qlist_shapes.py` 新增策略模式/阈值/独立扫描一致性 3 例。

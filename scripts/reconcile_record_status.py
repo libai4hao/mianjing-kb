@@ -36,12 +36,12 @@ def main(argv=None) -> int:
         print(json.dumps({"error": f"数据库不存在：{path}"}, ensure_ascii=False))
         return 2
     lock = nullcontext()
-    if args.apply:
-        lock = wlock.write_lock("kb", tool="reconcile_record_status",
-                                build_dir=path.parent, wait_sec=30.0, target=path)
+    backup = None
     try:
+        if args.apply:
+            lock = wlock.write_lock("kb", tool="reconcile_record_status",
+                                    build_dir=path.parent, wait_sec=30.0, target=path)
         with lock:
-            backup = None
             if args.apply:
                 probe = kbdb.connect(path, create=False, readonly=True)
                 try:
@@ -62,6 +62,10 @@ def main(argv=None) -> int:
                 conn.close()
     except wlock.LockHeld as ex:
         print(json.dumps({"verdict": "ABORT", "why": str(ex)}, ensure_ascii=False, indent=1))
+        return 2
+    except Exception as ex:  # noqa: BLE001 —— 坏库/权限/备份失败按退出码 2，不冒泡成 1（与"发现脏行"区分）
+        print(json.dumps({"verdict": "ABORT",
+                          "why": f"{type(ex).__name__}: {ex}"}, ensure_ascii=False, indent=1))
         return 2
     res["db"] = str(path)
     if backup:

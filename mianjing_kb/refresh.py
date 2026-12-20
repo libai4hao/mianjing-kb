@@ -806,9 +806,14 @@ def g9_golden_queries(shadow: Path, baseline_path: Path | None = None,
             detail["regression_accepted"] = reason
         warns = reg.get("warns") or []
         if warns:
-            # 锚点基线失效（金标重锚/通道升级后不可比）：回归门仍 PASS/放行，但累计漂移
-            # 保护已经静默没了，按 WARN 写进 verify_report，提示显式 --rebase-anchor 重建。
-            details.append("regression=WARN（锚点基线失效：累计漂移保护未生效）")
+            # 告警级回归项（锚点不可比 / 无期望查询未做弃答判定）：回归门仍 PASS/放行，
+            # 但对应保护已失效，按 WARN 写进 verify_report 并分项说明原因。
+            if any("锚点" in str(w) for w in warns):
+                details.append("regression=WARN（锚点基线失效：累计漂移保护未生效）")
+            if any(("弃答" in str(w) or "未做弃答" in str(w)) for w in warns):
+                details.append("regression=WARN（弃答判定未生效：域外查询回归保护不完整）")
+            if not any("regression=WARN" in d for d in details):
+                details.append("regression=WARN（回归告警）")
             detail["regression_warnings"] = warns
             return {**base, "state": "WARN", "details": details, "detail": detail,
                     "fails": [], "warns": warns}

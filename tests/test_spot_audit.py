@@ -344,6 +344,15 @@ def test_locate_matches_nfkc_normalized_question_and_returns_raw_offset():
     assert raw[pos:pos + 5] == "问题：什么"
 
 
+def test_locate_normalizes_combining_sequences_same_as_query():
+    """组合字符（半角假名+浊点）必须整体归一：逐字符 NFKC 会匹配不上整体归一后的查询。"""
+    raw = "封面\n前言\n说明：ｶﾞ 是什么？\n答案\n"
+    assert sa._norm("ｶﾞ") == sa._norm("ガ") == "ガ"
+    pos = sa._locate(raw, "ガ 是什么?", "")
+    assert pos == raw.index("ｶﾞ")
+    assert raw[pos:pos + 2] == "ｶﾞ"
+
+
 def test_stored_shapes_and_doc_meta_batch_over_old_sqlite_in_limit(tmp_path, monkeypatch):
     """IN 参数超过 999 的旧 SQLite 上限不能报错：分批查询结果仍完整合并。"""
     p = tmp_path / "kb_many.sqlite"

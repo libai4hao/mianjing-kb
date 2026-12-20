@@ -213,3 +213,27 @@ def test_save_baseline_persists_refusal_snapshot_and_manifest_hides_it(tmp_path)
     assert base["refusal"] == snap
     manifest_summary = R._golden_summary(gates)
     assert "refusal_snapshot" not in manifest_summary and manifest_summary["refusal"]["queries"] == 1
+
+
+def test_g9_refusal_unchecked_warn_message_is_not_anchor_wording(env):
+    """无期望查询未做弃答判定也会走 WARN，但提示必须写“弃答”，不能误报成锚点基线失效。"""
+    tmp, state = env
+    con = sqlite3.connect(str(tmp / "shadow.db"))
+    con.execute("CREATE TABLE vec_questions(x)")
+    con.commit()
+    con.close()
+    bl = tmp / "golden_baseline.json"
+    GR.save_baseline(bl, {f"q{i}": 0.6 for i in range(50)}, "hybrid")
+    res = _res(0.6, no_answer_queries=1, refusal_checked=0, refusal_insufficient=0,
+               refusal_false_sufficient=[], relevance_floor=0.85)
+    res["details"].append({
+        "query": "域外题B", "recall_at_5": None, "no_answer_false_positive": False,
+        "insufficient": None, "relevance_checked": False, "relevance_floor": 0.85,
+        "best_distance": None,
+    })
+    state["res"] = res
+    g = R.g9_golden_queries(tmp / "shadow.db", baseline_path=bl)
+    assert g["state"] == "WARN" and g["fails"] == []
+    assert any("弃答" in d and "regression=WARN" in d for d in g["details"])
+    assert not any("锚点基线失效" in d for d in g["details"])
+    assert g["detail"]["regression_warnings"]

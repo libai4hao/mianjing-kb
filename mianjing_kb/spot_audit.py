@@ -19,7 +19,6 @@ from __future__ import annotations
 import argparse
 import json
 import random
-import re
 import secrets
 import sqlite3
 import sys
@@ -49,18 +48,41 @@ SMOKE_NOTE = ("本表是**冒烟检查**（默认 {n} 题；按来源/状态分�
 
 def _norm(s: str) -> str:
     """NFKC + 去空白：库内 q_text 已 NFKC，原文常保留全角/兼容字符，两边必须同口径再比。"""
-    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", s or ""))
+    return _norm_indexed(s)[0]
 
 
 def _norm_indexed(s: str) -> tuple[str, list[int]]:
-    """逐字符 NFKC 去空白并保留「归一字符 → 原文下标」映射，定位结果仍能回原文字符偏移。"""
+    """NFKC 去空白并保留「归一字符 → 原文下标」映射，定位结果仍能回原文字符偏移。
+
+    组合字符必须和它前面的基字符一起做 NFKC：逐字符归一化会把半角 `ｶﾞ` 拆成
+    `カ` + 组合浊点，与整体归一结果 `ガ` 不等；按 starter+combining 分组后
+    `_norm` 与 `_norm_indexed` 口径一致，且仍保持线性复杂度。
+    """
     chars: list[str] = []
     idx_map: list[int] = []
-    for i, ch in enumerate(s or ""):
-        for c in unicodedata.normalize("NFKC", ch):
+    group: list[str] = []
+    start_i = 0
+
+    def flush() -> None:
+        if not group:
+            return
+        for c in unicodedata.normalize("NFKC", "".join(group)):
             if not c.isspace():
                 chars.append(c)
-                idx_map.append(i)
+                idx_map.append(start_i)
+        group.clear()
+
+    for i, ch in enumerate(s or ""):
+        if group:
+            single = unicodedata.normalize("NFKC", ch)
+            # 半角浊点（U+FF9E）本身 combining()==0，但 NFKC 后变成组合字符，也必须随基字符分组。
+            if unicodedata.combining(ch) or (single and unicodedata.combining(single[0])):
+                group.append(ch)
+                continue
+        flush()
+        start_i = i
+        group.append(ch)
+    flush()
     return "".join(chars), idx_map
 
 
