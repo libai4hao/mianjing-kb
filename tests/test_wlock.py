@@ -2,6 +2,7 @@
 """跨进程 OS 写锁：互斥、持有者可见、进程崩溃自动释放。"""
 import json
 import multiprocessing
+import os
 import threading
 import time
 from contextlib import contextmanager
@@ -159,3 +160,95 @@ def test_online_database_writers_are_mutually_exclusive(tmp_path):
             with wlock.write_lock("online", tool="refresh-like", build_dir=tmp_path, target=online):
                 pass
     assert ei.value.holder.get("tool") == "extract-like"
+
+
+def test_write_lock_refuses_symlinked_lock_file(tmp_path):
+    """2026-12-22 评审 P0-4：锁文件本身是链接时必须拒绝。
+
+    `os.open` 会跟随符号链接/junction，随后的"写首字节 + ftruncate"会把**链接目标**
+    截断——预置一个 `build/locks/kb.lock -> 任意文件` 就能破坏任意文件。
+    `_reject_links_below` 只查目录链，从不查最终锁文件。
+    """
+    build = tmp_path / "build"
+    build.mkdir()
+    victim = tmp_path / "victim.txt"
+    body = "重要内容" * 200
+    victim.write_text(body, encoding="utf-8")
+    lock = wlock.lock_dir(build) / "kb.lock"
+    try:
+        lock.symlink_to(victim)
+    except (OSError, NotImplementedError) as ex:
+        pytest.skip(f"当前环境不允许创建符号链接：{type(ex).__name__}")
+
+    with pytest.raises(ValueError, match="链接"):
+        with wlock.write_lock("kb", tool="pytest", build_dir=build):
+            pass
+    assert victim.read_text(encoding="utf-8") == body, "链接目标不得被截断/改写"
+
+
+def test_inspect_lock_reports_unknown_for_symlinked_lock_file(tmp_path):
+    """探测同样不跟随链接：按"无法可靠探测"返回 (None, None)，不去读链接目标。"""
+    build = tmp_path / "build"
+    build.mkdir()
+    victim = tmp_path / "victim.json"
+    victim.write_text('{"pid": 1, "tool": "伪造"}', encoding="utf-8")
+    lock = wlock.lock_dir(build) / "kb.lock"
+    try:
+        lock.symlink_to(victim)
+    except (OSError, NotImplementedError) as ex:
+        pytest.skip(f"当前环境不允许创建符号链接：{type(ex).__name__}")
+
+    assert wlock.inspect_lock(lock) == (None, None)
+
+
+def test_write_lock_still_works_for_normal_lock_file(tmp_path):
+    """回归护栏：普通锁文件照常可拿、可重入。"""
+    with wlock.write_lock("kb", tool="pytest", build_dir=tmp_path) as p:
+        assert p.exists() and not p.is_symlink()
+        with wlock.write_lock("kb", tool="pytest", build_dir=tmp_path):   # 同线程重入
+            pass
+
+
+def test_dangling_symlink_lock_file_is_rejected(tmp_path):
+    """2026-12-22 复核 P1-3：悬空链接 `exists()` 为假，旧实现会当成"无人持锁"。"""
+    build = tmp_path / "build"
+    build.mkdir()
+    lock = wlock.lock_dir(build) / "kb.lock"
+    try:
+        lock.symlink_to(tmp_path / "不存在.txt")
+    except (OSError, NotImplementedError) as ex:
+        pytest.skip(f"当前环境不允许创建符号链接：{type(ex).__name__}")
+
+    with pytest.raises(ValueError, match="链接"):
+        with wlock.write_lock("kb", tool="pytest", build_dir=build):
+            pass
+    assert wlock.inspect_lock(lock) == (None, None)
+
+
+def test_fd_must_match_path_after_open(tmp_path):
+    """2026-12-22 复核 P1-1：跟随链接打开的 fd 必须被句柄级复核拦下。
+
+    Windows 没有 O_NOFOLLOW，路径级检查挡不住"检查后被换成链接"的窗口；
+    `fstat(fd)` 与 `lstat(path)` 的 (dev, ino) 不一致即拒绝。
+    """
+    victim = tmp_path / "victim.txt"
+    victim.write_text("重要内容" * 50, encoding="utf-8")
+    link = tmp_path / "kb.lock"
+    try:
+        link.symlink_to(victim)
+    except (OSError, NotImplementedError) as ex:
+        pytest.skip(f"当前环境不允许创建符号链接：{type(ex).__name__}")
+
+    fd = os.open(str(link), os.O_RDWR)
+    try:
+        with pytest.raises(ValueError, match="句柄与路径不一致"):
+            wlock._assert_fd_matches_path(fd, link)
+    finally:
+        os.close(fd)
+
+    # 普通文件：fd 与路径一致，不拦
+    fd2 = os.open(str(victim), os.O_RDWR)
+    try:
+        wlock._assert_fd_matches_path(fd2, victim)
+    finally:
+        os.close(fd2)

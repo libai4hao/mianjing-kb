@@ -206,6 +206,65 @@ def test_overlay_skips_rejected(tmp_path, monkeypatch):
     conn.close()
 
 
+def test_overlay_skips_excluded_and_retired(tmp_path, monkeypatch):
+    """2026-12-22 评审 P0-1：`record_status` 为 excluded/retired 的题不套覆盖表。
+
+    覆盖表只该补答案：把排除/退役题写回 `answer_state='ok'` 会让 record_status 停在
+    excluded/retired，正好落进 `answer_state.reconcile_record_status` 要抓的不一致。
+    """
+    corpus, build = _env(tmp_path, monkeypatch)
+    conn = kbdb.connect(build / "kb.sqlite")
+    h, p = _seed(conn, corpus, "a.md", MD)
+    extract.store(conn, h, extract.extract_doc(h, p))
+    conn.commit()
+    q = conn.execute("SELECT qid, q_key, q_norm_hash FROM questions ORDER BY qid").fetchone()
+    full = "人工择优后的完整答案（更长版本）"
+    AO.upsert(conn, [{
+        "q_key": q["q_key"], "q_norm_hash": q["q_norm_hash"], "a_text": full,
+        "a_text_sha256": AO.sha256_text(full), "batch": "test", "note": None,
+        "created_at": "2026-12-22T00:00:00"}])
+    conn.execute("UPDATE questions SET record_status='excluded' WHERE qid=?", (q["qid"],))
+    conn.commit()
+    assert extract.apply_answer_overlays(conn, h) == 0
+    got = conn.execute("SELECT a_text, answer_state, record_status FROM questions WHERE qid=?",
+                       (q["qid"],)).fetchone()
+    assert got["a_text"] != full and got["record_status"] == "excluded"
+
+    conn.execute("UPDATE questions SET record_status='retired' WHERE qid=?", (q["qid"],))
+    conn.commit()
+    assert extract.apply_answer_overlays(conn, h) == 0
+    got = conn.execute("SELECT a_text, record_status FROM questions WHERE qid=?",
+                       (q["qid"],)).fetchone()
+    assert got["a_text"] != full and got["record_status"] == "retired"
+    conn.close()
+
+
+def test_overlay_skips_toc_noise(tmp_path, monkeypatch):
+    """2026-12-22 复核 P2-2：`toc_noise`（目录噪声）同样不被覆盖表翻回 ok。
+
+    原护栏只挡 `rejected`；`toc_noise` 且 record_status 仍是 active 的历史脏行会被
+    覆盖表写成 `answer_state='ok'`，与"人工结论不被翻回"的意图不符。
+    """
+    corpus, build = _env(tmp_path, monkeypatch)
+    conn = kbdb.connect(build / "kb.sqlite")
+    h, p = _seed(conn, corpus, "a.md", MD)
+    extract.store(conn, h, extract.extract_doc(h, p))
+    conn.commit()
+    q = conn.execute("SELECT qid, q_key, q_norm_hash FROM questions ORDER BY qid").fetchone()
+    full = "人工择优后的完整答案（更长版本）"
+    AO.upsert(conn, [{
+        "q_key": q["q_key"], "q_norm_hash": q["q_norm_hash"], "a_text": full,
+        "a_text_sha256": AO.sha256_text(full), "batch": "test", "note": None,
+        "created_at": "2026-12-22T00:00:00"}])
+    conn.execute("UPDATE questions SET answer_state='toc_noise' WHERE qid=?", (q["qid"],))
+    conn.commit()
+    assert extract.apply_answer_overlays(conn, h) == 0
+    got = conn.execute("SELECT a_text, answer_state FROM questions WHERE qid=?",
+                       (q["qid"],)).fetchone()
+    assert got["answer_state"] == "toc_noise" and got["a_text"] != full
+    conn.close()
+
+
 def test_list_reports_entries_and_orphans(tmp_path, monkeypatch, capsys):
     """--list 列出覆盖表条目、库内是否已套回，并暴露 q_key 悬空的孤儿（复核 F4/F7）。"""
     import json

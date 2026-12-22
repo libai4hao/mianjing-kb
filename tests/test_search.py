@@ -881,3 +881,89 @@ def test_cli_rag_invalid_budget_fails(mini_db, capsys):
                    "--max-context-chars", "-5"]) == 2
     assert S.main(["手写LRU", "--format", "rag", "--db", db_path,
                    "--max-answer-chars", "-1"]) == 2
+
+
+def test_oversample_plan_scales_cap_with_pool():
+    """2026-12-22 评审 P1-8：补采上限不能把初始请求截断。
+
+    旧实现的补采循环条件是 `k < VEC_MAX_CANDIDATES`（512），而 RAG 路径 pool=300 时
+    初始 k=1200 —— 循环永不进入（死代码），声明的"过采样上限"也被实际取数突破。
+    """
+    assert S._oversample_plan(10, False) == (10, 10)
+    assert S._oversample_plan(10, True) == (40, 512)          # 小 pool：与旧行为一致
+    k0, cap = S._oversample_plan(300, True)                    # RAG pool
+    assert k0 == 1200 and cap == 2400                          # 不截断初始请求，且留补采余量
+    assert cap > k0                                            # 补采循环真的能进
+    # 2026-12-22 复核 P2-7：绝对硬顶，CLI --limit 无上界时也不能把 k 放大到全表
+    assert S._oversample_plan(5000, True) == (S.VEC_HARD_CAP, S.VEC_HARD_CAP)
+
+
+def _post_filter_vec_db(n_near_other: int, n_far_match: int):
+    """旧 schema 向量表（无 metadata → 全部后过滤）：近处全是别的 topic，远处才是目标 topic。"""
+    sqlite_vec = pytest.importorskip("sqlite_vec")
+    from mianjing_kb import embed_questions as E
+
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.enable_load_extension(True)
+    sqlite_vec.load(con)
+    con.enable_load_extension(False)
+    con.executescript(
+        "CREATE TABLE questions(qid INTEGER PRIMARY KEY, doc_hash TEXT, q_text TEXT, a_text TEXT, "
+        "qtype TEXT, topic TEXT, difficulty INTEGER, tags_json TEXT, position TEXT, quality TEXT, "
+        "q_key TEXT);"
+        "CREATE TABLE documents(doc_hash TEXT PRIMARY KEY, file_name TEXT);"
+        "CREATE TABLE doc_contents(doc_id INTEGER PRIMARY KEY, md_rel TEXT, doc_hash TEXT, "
+        "mirror_hash TEXT, content TEXT);"
+        "CREATE TABLE question_tags(qid INTEGER, tag TEXT, tag_norm TEXT);"
+        f"CREATE VIRTUAL TABLE vec_questions USING vec0(embedding float[{E.DIM}]);")
+
+    def vec(first: float, second: float) -> list[float]:
+        vals = [0.0] * E.DIM
+        vals[0], vals[1] = first, second
+        return vals
+
+    qid = 0
+    for i in range(n_near_other):
+        qid += 1
+        con.execute("INSERT INTO questions(qid, doc_hash, q_text, a_text, qtype, topic, difficulty, q_key) "
+                    "VALUES (?, 'h', ?, '答案', '八股', 'B', 3, ?)", (qid, f"近{qid}", f"h:{qid}"))
+        con.execute("INSERT INTO vec_questions(rowid, embedding) VALUES (?,?)",
+                    (qid, sqlite_vec.serialize_float32(vec(1.0, 0.01 + i / 100000))))
+    for i in range(n_far_match):
+        qid += 1
+        con.execute("INSERT INTO questions(qid, doc_hash, q_text, a_text, qtype, topic, difficulty, q_key) "
+                    "VALUES (?, 'h', ?, '答案', '八股', 'A', 3, ?)", (qid, f"远{qid}", f"h:{qid}"))
+        con.execute("INSERT INTO vec_questions(rowid, embedding) VALUES (?,?)",
+                    (qid, sqlite_vec.serialize_float32(vec(1.0, 0.5 + i / 100000))))
+    con.commit()
+    return con, E, vec
+
+
+def test_vector_search_rag_pool_can_grow_beyond_legacy_cap(monkeypatch):
+    """RAG 规模（pool=300）下补采必须真的能发生，否则后过滤一重就静默返回 0 条。"""
+    con, E, vec = _post_filter_vec_db(1500, 500)
+    monkeypatch.setattr(E, "embed_texts", lambda texts: [vec(1.0, 0.0) for _ in texts])
+    diag: dict = {}
+    try:
+        rows = S.vector_search(con, "任意", 300, topic="A", diagnostics=diag)
+    finally:
+        con.close()
+    # 初始 k=1200 只够到 1500 条更近的 B；补采到 2400 才能覆盖到 A。
+    assert len(rows) == 300
+    assert {r["topic"] for r in rows} == {"A"}
+    assert diag["vec_k"] == 2400 and diag["vec_pool_short"] == 0
+
+
+def test_vector_search_reports_shortfall_in_diagnostics(monkeypatch):
+    """候选不够时如实报出缺口，不再静默少给。"""
+    con, E, vec = _post_filter_vec_db(30, 2)
+    monkeypatch.setattr(E, "embed_texts", lambda texts: [vec(1.0, 0.0) for _ in texts])
+    diag: dict = {}
+    try:
+        rows = S.vector_search(con, "任意", 5, topic="A", diagnostics=diag)
+    finally:
+        con.close()
+    assert len(rows) == 2
+    assert diag["vec_pool_short"] == 3
+    assert diag["vec_k"] >= 40

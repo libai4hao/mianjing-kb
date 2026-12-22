@@ -961,3 +961,110 @@ def test_swap_refuses_to_strip_sidecars_of_online_db_in_use(mini_env, monkeypatc
     con = sqlite3.connect(str(online))
     assert con.execute("SELECT q_text FROM questions WHERE qid=1").fetchone()[0] == "WAL_ONLY_SENTINEL"
     con.close()
+
+
+def test_post_swap_verify_fail_is_not_reported_as_pass(mini_env, monkeypatch):
+    """2026-12-22 评审 P0-2：切换后实跑门禁 FAIL 不得再报 verdict=PASS + 退出码 0。
+
+    旧实现把 `_stamp_verify_report` 的 FAIL 塞进 summary 后，仍无条件
+    `summary.update({"verdict": "PASS"})` 并 `return 0`——自动化只看退出码就会把
+    "线上库没过门禁"当成发布成功，而 build/verify_report.json 里写着 FAIL。
+    不回滚（切换已完成），但必须非零退出并把清单终态改成 published_verify_failed。
+    """
+    monkeypatch.setattr(rf, "run_gates", _all_pass)
+    monkeypatch.setattr(rf, "_stamp_verify_report", lambda _build, _online: {
+        "verdict": "FAIL", "hard_fail": ["G1"], "gates": {"G1": "FAIL"},
+        "report": "verify_report.json", "elapsed_sec": 0.1})
+
+    assert rf.main([]) == 1
+    build = mini_env["build"]
+    last_log = json.loads((build / rf.LOG_NAME).read_text(encoding="utf-8").splitlines()[-1])
+    assert last_log["verdict"] == "VERIFY_FAIL"
+    assert last_log["publish_status"] == "published_verify_failed"
+    assert "G1" in last_log["note"]
+    manifest = json.loads((build / rf.PUBLISH_MANIFEST).read_text(encoding="utf-8"))
+    assert manifest["publish_status"] == "published_verify_failed"
+    assert manifest["publishable"] is False
+    # 同一 build_id 被标两次（pending → published → published_verify_failed），状态迁移要留痕
+    assert [h["status"] for h in manifest.get("status_history", [])] == ["pending", "published"]
+    # 线上库保持已切换状态（不回滚），但退出码已经把它标成需要人工复核
+    assert mini_env["online"].exists()
+
+
+def test_swap_only_aborts_when_shadow_wal_cannot_be_checkpointed(mini_env, monkeypatch, capsys):
+    """2026-12-22 复核 P1-4：--swap-only 必须先 checkpoint 再删影子侧车。
+
+    旧实现直接 `_remove_shadow_sidecars` —— 还没落回主文件的已提交帧会被一起删掉。
+    """
+    import shutil
+    shadow = mini_env["build"] / rf.SHADOW_NAME
+    shutil.copy2(mini_env["online"], shadow)
+    rf._write_publish_manifest(mini_env["build"], shadow, _all_pass(None))
+    monkeypatch.setattr(rf, "run_gates", _all_pass)
+    monkeypatch.setattr(rf, "_checkpoint_shadow",
+                        lambda _s: "影子库 WAL 正被其他连接占用，checkpoint 未完成")
+    before = hashlib.sha256(mini_env["online"].read_bytes()).hexdigest()
+
+    assert rf.main(["--swap-only"]) == 2
+    out = capsys.readouterr().out
+    assert '"verdict": "ABORT"' in out and "影子库 WAL" in out
+    assert hashlib.sha256(mini_env["online"].read_bytes()).hexdigest() == before
+
+
+def test_checkpoint_shadow_reports_busy_when_reader_holds_wal(tmp_path):
+    """2026-12-22 评审 P1-10：影子库 WAL 被别的连接占用时必须报出来。
+
+    旧实现 `PRAGMA wal_checkpoint(TRUNCATE)` 不看返回值：busy 时已提交帧仍留在 -wal，
+    主文件并不完整，清单 sha256 却照记不误。
+    """
+    shadow = tmp_path / "shadow.db"
+    writer = sqlite3.connect(str(shadow), isolation_level=None)
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.execute("PRAGMA wal_autocheckpoint=0")
+    writer.execute("CREATE TABLE t(x)")
+    writer.execute("INSERT INTO t VALUES (1)")
+    holder = sqlite3.connect(str(shadow), isolation_level=None)
+    holder.execute("BEGIN")
+    holder.execute("SELECT * FROM t").fetchall()        # 读者钉住快照
+    writer.execute("INSERT INTO t VALUES (2)")           # 新帧留在 WAL
+    try:
+        assert rf._checkpoint_shadow(shadow) is not None
+    finally:
+        holder.execute("COMMIT")
+        holder.close()
+        writer.close()
+    assert rf._checkpoint_shadow(shadow) is None          # 读者走了就能落回主文件
+
+
+def test_write_publish_manifest_refuses_uncheckpointed_shadow(mini_env, monkeypatch):
+    """清单的 db_sha256 必须对应"可替换的单文件"：checkpoint 没落干净就不发凭证。"""
+    monkeypatch.setattr(rf, "_checkpoint_shadow", lambda _s: "影子库 WAL 正被其他连接占用")
+    with pytest.raises(RuntimeError, match="拒绝写发布清单"):
+        rf._write_publish_manifest(mini_env["build"], mini_env["build"] / rf.SHADOW_NAME,
+                                   _all_pass(None))
+
+
+def test_main_aborts_when_shadow_wal_cannot_be_checkpointed(mini_env, monkeypatch, capsys):
+    """主路径必须在 os.replace 之前收口影子库 WAL；线上库不动。"""
+    monkeypatch.setattr(rf, "run_gates", _all_pass)
+    monkeypatch.setattr(rf, "_checkpoint_shadow",
+                        lambda _s: "影子库 WAL 正被其他连接占用，checkpoint 未完成")
+    before = hashlib.sha256(mini_env["online"].read_bytes()).hexdigest()
+
+    assert rf.main([]) == 1
+    out = capsys.readouterr().out
+    assert '"verdict": "ABORT"' in out and "影子库 WAL" in out
+    assert hashlib.sha256(mini_env["online"].read_bytes()).hexdigest() == before
+
+
+def test_main_aborts_when_shadow_sidecars_cannot_be_removed(mini_env, monkeypatch, capsys):
+    """影子库侧车删不掉时同样拒绝切换（旧实现只有 --swap-only 路径清影子侧车）。"""
+    monkeypatch.setattr(rf, "run_gates", _all_pass)
+    monkeypatch.setattr(rf, "_remove_shadow_sidecars",
+                        lambda _s: ["面经库_shadow.db-wal: PermissionError"])
+    before = hashlib.sha256(mini_env["online"].read_bytes()).hexdigest()
+
+    assert rf.main([]) == 1
+    out = capsys.readouterr().out
+    assert '"verdict": "ABORT"' in out and "影子库侧车删不掉" in out
+    assert hashlib.sha256(mini_env["online"].read_bytes()).hexdigest() == before

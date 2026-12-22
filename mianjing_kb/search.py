@@ -220,7 +220,25 @@ _SELECT = ("SELECT q.qid, q.q_key, q.doc_hash, q.q_text, q.qtype, q.topic, q.dif
            f"COALESCE(d.file_name, {_MD_PICK}) AS source, "
            f"{_MD_PICK} AS source_path, q.a_text ")
 VEC_OVERSAMPLE = 4          # 多选/标签只能在 KNN 后过滤，先过采样再截断
-VEC_MAX_CANDIDATES = 512    # 过采样上限，防止极端过滤把 k 放大到全表
+VEC_MAX_CANDIDATES = 512    # 小 pool 的补采上限（同时是补采下限，避免 k 只涨到几十）
+# 2026-12-22 评审 P1-8：大 pool（RAG pool=300 → 初始 k=1200）本来就超过 VEC_MAX_CANDIDATES，
+# 旧实现的补采循环 `while ... k < VEC_MAX_CANDIDATES` 永不进入（死代码），声明的上限也被
+# 实际取数突破。补采上限按"初始 k × 该系数"与 VEC_MAX_CANDIDATES 取大：既不截断初始请求，
+# 也给大 pool 留一次补采的余量。
+VEC_GROW_HEADROOM = 2
+# 2026-12-22 复核 P2-7：系数让上限随请求线性增长，CLI `--limit` 无上界时仍可能逼近全表；
+# 加一道绝对硬顶（与"防止极端过滤把 k 放大到全表"的原意一致）。
+VEC_HARD_CAP = 4096
+
+
+def _oversample_plan(limit: int, post: bool) -> tuple[int, int]:
+    """(初始 k, 补采上限)。无后过滤时两者都等于 limit（k=limit 就是精确结果）。"""
+    limit = max(1, int(limit))
+    if not post:
+        return limit, limit
+    k0 = min(max(limit * VEC_OVERSAMPLE, limit), VEC_HARD_CAP)
+    cap = min(max(VEC_MAX_CANDIDATES, k0 * VEC_GROW_HEADROOM), VEC_HARD_CAP)
+    return k0, max(cap, k0)
 
 
 def _tag_values(tags) -> list[str]:
@@ -351,7 +369,7 @@ def has_vec_table(con) -> bool:
 def vector_search(con, query: str, limit: int = 10, topic: str | None = None,
                   qtype: str | None = None, difficulty: int | None = None,
                   position: str | None = None, quality: str | None = None,
-                  tags=None) -> list[dict]:
+                  tags=None, diagnostics: dict | None = None) -> list[dict]:
     """向量通道：vec_questions 上的 KNN。
 
     L8：`vec_questions` 是 vec0 虚表，没有 sqlite_vec 扩展时连 SELECT 都做不到。
@@ -408,11 +426,18 @@ def vector_search(con, query: str, limit: int = 10, topic: str | None = None,
         return [{k2: v2 for k2, v2 in dict(r).items() if k2 != "_qid"} for r in rows]
 
     # 只有后过滤时才放大候选；没有后过滤时 k=limit 就是精确结果。
-    k = int(limit) if not post else max(int(limit) * VEC_OVERSAMPLE, int(limit))
+    # 2026-12-22 评审 P1-8：上限按请求量取 max（见 `_oversample_plan`），并在 diagnostics
+    # 里如实报出"取了多大 k / 还差多少条"，不再让"池被截断"静默发生。
+    k, cap = _oversample_plan(limit, post)
     rows = run(k)
-    while post and len(rows) < limit and k < VEC_MAX_CANDIDATES:
-        k = min(k * 2, VEC_MAX_CANDIDATES)
+    while post and len(rows) < limit and k < cap:
+        k = min(k * 2, cap)
         rows = run(k)
+    if diagnostics is not None:
+        diagnostics["vec_k"] = k
+        # 向量通道**自己**的候选池缺口（不是 hybrid/rag 最终返回条数的缺口）；
+        # 与 refresh 的 `kind: "vec_short"`（向量表行数不足）同名异义，故加 pool_ 前缀。
+        diagnostics["vec_pool_short"] = max(0, int(limit) - len(rows))
     return rows[:limit]
 
 
@@ -538,7 +563,12 @@ def hybrid_search(con, query: str, limit: int = 10, topic: str | None = None,
             diagnostics["relevance_checked"] = False
         return kw_fallback()
     try:
-        vs = vector_search(con, query, pool, topic, qtype, difficulty, position, quality, tags)
+        if diagnostics is not None:
+            vs = vector_search(con, query, pool, topic, qtype, difficulty, position, quality, tags,
+                               diagnostics=diagnostics)
+        else:
+            # 2026-12-22 复核 P2-8：diagnostics 缺省时不传 kwarg，兼容固定签名的外部替身/包装
+            vs = vector_search(con, query, pool, topic, qtype, difficulty, position, quality, tags)
     except VectorUnavailable as ex:
         # 模型/推理不可用 → 关键词降级；向量表损坏等其它错误不吞。
         if diagnostics is not None:

@@ -67,7 +67,7 @@ def test_golden_export_dedupes_same_hash_across_docs(tmp_path):
         it["topic_gold"] = "Java基础"
     out.write_text(json.dumps({"sampled": len(items), "items": items}, ensure_ascii=False),
                    encoding="utf-8")
-    assert bl.golden_load(conn, out)["ok"] is True
+    assert bl.golden_load(conn, out, annotator="assistant-review")["ok"] is True
     conn.close()
 
 

@@ -116,12 +116,14 @@ def test_manual_template_and_import(conn, tmp_path):
         w.writeheader()
         w.writerows(rows)
 
-    res = bl.manual_import(conn, path)
+    res = bl.manual_import(conn, path, annotator="张三")
     assert res["imported"] == 1 and res["rejected"] == 1
     assert "qid=999" in res["errors"][0]
-    staged = conn.execute("SELECT topic, position, tags, tag_norm_hits, provider, review_state "
-                          "FROM labels_staging WHERE qid=?", (int(rows[0]["qid"]),)).fetchone()
+    staged = conn.execute("SELECT topic, position, tags, tag_norm_hits, provider, model, "
+                          "review_state FROM labels_staging WHERE qid=?",
+                          (int(rows[0]["qid"]),)).fetchone()
     assert staged["topic"] == "JVM" and staged["provider"] == "manual"
+    assert staged["model"] == "human:张三"                   # 写库主体原样落进 model
     assert json.loads(staged["position"]) == ["后端"]
     assert json.loads(staged["tags"]) == ["类加载"]      # JVM GC → JVM，JVM 是 topic 被剔除
     assert staged["tag_norm_hits"] == 1 and staged["review_state"] is None
@@ -133,8 +135,30 @@ def test_manual_import_bad_qtype_rejected(conn, tmp_path):
         w = csv.DictWriter(fh, fieldnames=bl.MANUAL_COLUMNS)
         w.writeheader()
         w.writerow({"qid": 1, "topic": "JVM", "qtype": "玄学", "difficulty": 3})
-    res = bl.manual_import(conn, path, dry_run=True)
+    res = bl.manual_import(conn, path, annotator="张三", dry_run=True)
     assert res["imported"] == 0 and "第2行" in res["errors"][0]
+
+
+def test_manual_import_requires_explicit_annotator(conn, tmp_path):
+    """写库主体（--annotator）必须显式：函数缺省与 CLI 漏传都拒绝，不再回落 `human`。"""
+    res = bl.manual_import(conn, tmp_path / "absent.csv")
+    assert res["ok"] is False and "annotator" in res["errors"][0]
+
+    db_path = tmp_path / "kb.sqlite"
+    path = tmp_path / "manual.csv"
+    with path.open("w", encoding="utf-8-sig", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=bl.MANUAL_COLUMNS)
+        w.writeheader()
+        w.writerow({"qid": 1, "topic": "JVM", "qtype": "八股", "difficulty": 3})
+    conn.commit()
+    rc = bl.main(["--manual-import", str(path), "--db", str(db_path)])
+    assert rc == 1
+    assert conn.execute("SELECT COUNT(*) FROM labels_staging").fetchone()[0] == 0
+
+    rc = bl.main(["--manual-import", str(path), "--annotator", "张三", "--db", str(db_path)])
+    assert rc == 0
+    row = conn.execute("SELECT model FROM labels_staging WHERE provider='manual'").fetchone()
+    assert row["model"] == "human:张三"
 
 
 def test_offline_rule_label(conn):

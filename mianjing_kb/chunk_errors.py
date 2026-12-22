@@ -149,6 +149,9 @@ def collect_candidates(conn, corpus_root: Path, manifest: dict, *,
         if state != "ok" and not allow_current_text:
             continue
         lines = prod_text.splitlines()
+        # 2026-12-22 复核 P1-5：按文档算一次行首偏移，别让每个 item 都重扫全文
+        # （`item_bounds` 缺省会自己 `line_starts(text)`，逐 item 调用是 O(N·L)）。
+        starts = chunk_gold.line_starts(prod_text)
         v2 = C.chunk_v2(prod_text)
         for idx, it in enumerate(v2.get("items") or []):
             cat = classify_item(it)
@@ -156,7 +159,8 @@ def collect_candidates(conn, corpus_root: Path, manifest: dict, *,
                 continue
             q = it.get("q") or ""
             a = it.get("a") or ""
-            start, _end = chunk_gold.item_bounds(prod_text, lines, it.get("span") or (0, 0))
+            start, _end = chunk_gold.item_bounds(prod_text, lines, it.get("span") or (0, 0),
+                                                starts)
             out.append({
                 "doc_hash": dh,
                 "doc_shape_guess": meta.get("doc_shape_guess") or "",

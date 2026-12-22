@@ -68,15 +68,19 @@ def test_payload_roles_and_line_counts(er):
     assert len(payloads) == 4
     roles = {f["role"] for f in payloads["llm_client"]["files"]}
     assert roles == {"primary", "context"}
-    # 行数与 docs/68 §2.2 的六文件表一致（单元化后依赖只随主模块发一次）
+    # 行数与 docs/68 §2.2 的六文件表一致（单元化后依赖只随主模块发一次）。
+    # 这是"载荷快照"钉值：改了被审模块就要同步这里，并重跑该单元的外发审阅。
+    # 2026-12-22 评审：P0-4 给 wlock 补锁文件防链接（282 → 305），复核再加句柄级复核
+    # （→ 337）；P1-7 给 llm_client 补"回环≠本机可信进程"（766 → 819），复核再补严格模式
+    # 与 num_ctx 解耦（→ 833）。
     lines = {f["path"]: f["lines"] for p in payloads.values() for f in p["files"]}
     assert lines == {
         "mianjing_kb/privacy_scan.py": 261,
         "mianjing_kb/kb/paths.py": 410,
         "mianjing_kb/kb/hashing.py": 110,
-        "mianjing_kb/llm_client.py": 766,
+        "mianjing_kb/llm_client.py": 833,
         "mianjing_kb/probe_provider.py": 288,
-        "mianjing_kb/kb/wlock.py": 282,
+        "mianjing_kb/kb/wlock.py": 337,
     }
 
 

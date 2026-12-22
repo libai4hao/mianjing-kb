@@ -123,3 +123,48 @@ def test_limit_helpers_reject_negative_before_io(tmp_path):
         ingest_queue.fetch(object(), -1)
     with pytest.raises(ValueError, match="limit"):
         backfill_convert.convert(-1)
+
+
+def test_every_cli_command_main_accepts_argv():
+    """2026-12-22 评审 P0-6：`cli` 分发时统一 `entry(rest)`。
+
+    `reconcile.main()` 原先没有形参，`kb reconcile` 一跑就 TypeError，而
+    `python -m mianjing_kb.reconcile` 仍可用——故障只在 `kb` 入口出现，很难发现。
+    这里对 `COMMANDS` 里每个模块做签名守卫：main 必须能接受一个位置参数。
+    """
+    import importlib
+    import inspect
+
+    from mianjing_kb import cli
+
+    bad = []
+    for cmd, mod_name in cli.COMMANDS.items():
+        entry = getattr(importlib.import_module(f"mianjing_kb.{mod_name}"), "main", None)
+        if entry is None:            # chunker 之类没有 main 的模块由 cli 明确报错，不算缺陷
+            continue
+        try:
+            params = list(inspect.signature(entry).parameters.values())
+        except (TypeError, ValueError):
+            continue
+        accepts = any(p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.VAR_POSITIONAL)
+                      for p in params)
+        if not accepts:
+            bad.append(cmd)
+    assert bad == []
+
+
+def test_cli_dispatch_passes_rest_to_reconcile(monkeypatch):
+    """`kb reconcile [args]` 必须把剩余参数原样交给模块 main（回归 P0-6 的崩溃路径）。"""
+    from mianjing_kb import cli, reconcile
+
+    seen = {}
+
+    def fake(argv=None):
+        seen["argv"] = argv
+        return 0
+
+    monkeypatch.setattr(reconcile, "main", fake)
+    assert cli.main(["reconcile"]) == 0
+    assert seen["argv"] == []
+    assert cli.main(["reconcile", "--unknown"]) == 0
+    assert seen["argv"] == ["--unknown"]

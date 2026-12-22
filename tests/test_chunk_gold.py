@@ -78,6 +78,49 @@ def test_line_of_and_digest_format():
     assert len(d.split("_")) == 16
 
 
+def test_line_numbers_follow_splitlines_for_exotic_breaks():
+    """2026-12-22 评审 P1-9：行号必须与 `splitlines()` 同口径。
+
+    旧 `line_of` 只数 `\\n`，而 `lines` 来自 `splitlines()`——后者还会按
+    \\x0b \\x0c \\x1c-\\x1e \\x85 \\u2028 \\u2029 断行，文本含这些字符时行号与
+    `lines` 下标整体错位；holdout 工作纸与 llm_shadow 本来就用 splitlines 口径，
+    人工标注与评分坐标系因此天然对不上。
+    """
+    text = "第一行\x0c第二行\n第三行\n"
+    lines = text.splitlines()
+    assert len(lines) == 3
+    assert cg.exotic_line_breaks(text) == ["\x0c"]
+
+    starts = cg.line_starts(text)
+    # 旧口径会把"第二行"算成第 1 行（它前面没有 \n）
+    assert cg.line_of(text, text.index("第二行"), starts) == 2
+    assert cg.line_of(text, text.index("第三行"), starts) == 3
+    assert cg.line_of(text, 0, starts) == 1
+    # 不传 starts 也要同口径
+    assert cg.line_of(text, text.index("第三行")) == 3
+
+    # item_bounds / _line_col 同样按 splitlines 定位
+    s, e = cg.item_bounds(text, lines, (text.index("第二行"), len(text)), starts)
+    assert (s, e) == (2, 3)
+    assert cg._line_col(text, text.index("第三行"), starts) == (3, 1)
+
+
+def test_predict_lines_line_start_indexes_splitlines():
+    """预测的 line_start 必须能直接索引 `text.splitlines()`（金标/影子/工作纸共用口径）。"""
+    text = MD.replace("## 2.", "\x0c## 2.")          # 在第 2 题前塞一个额外断行字符
+    lines = text.splitlines()
+    preds = cg.predict_lines(text)
+    assert preds
+    for p in preds:
+        assert 1 <= p["line_start"] <= len(lines)
+        core = p["q"].strip().splitlines()[0][:4] if p["q"].strip() else ""
+        assert not core or core in lines[p["line_start"] - 1]
+    # 旧口径（只数 \n）会把第 2 题算到更靠前的行，与 lines 下标错位
+    pos = text.index("## 2.")
+    assert text.count("\n", 0, pos) + 1 != cg.line_of(text, pos)
+    assert cg.line_of(text, pos) == lines.index("## 2. Redis 为什么快？") + 1
+
+
 def test_migrate_exact_unique_and_boundary(tmp_path):
     conn, _root, _p, _prod, items = _setup(tmp_path)
     try:

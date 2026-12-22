@@ -10,9 +10,11 @@
 
 1. `--out review.csv`：出待核清单，`verdict`/`reason` 两列留空给人工填
    （`ok` = 通过，`bad` = 驳回，留空 = 还没看）。
-2. `--apply review.csv`：按填好的判定分流——`bad` 走 `answer_backfill.reject`（清正文 +
-   标 rejected + 写理由），`ok` 走 `accept`（转 `llm` + 记复核人）。
+2. `--apply review.csv --confirmer <确认人>`：按填好的判定分流——`bad` 走 `answer_backfill.reject`
+   （清正文 + 标 rejected + 写理由），`ok` 走 `accept`（转 `llm` + 记复核人）。
    **留空的行一律不动**：没判定不等于通过，自动转正会把"没看"伪装成"看过且认可"。
+   2026-12-22 起 `--confirmer` 必须显式且可归因（`kb/attribution.require_confirmer`，
+   不再回落 git 用户名），缺参/占位值 CLI 直接报错退出 2。
 """
 from __future__ import annotations
 
@@ -144,7 +146,11 @@ def read_verdicts(path: Path) -> tuple[list[int], dict[int, str], int]:
 
 
 def apply(conn, path: Path, *, confirmer: str = "", source: str = "review") -> dict:
-    """按 CSV 分流。留空的行不动——没判定 ≠ 通过。"""
+    """按 CSV 分流。留空的行不动——没判定 ≠ 通过。
+
+    2026-12-22 第三批：`confirmer` 必须显式给出且可归因（不再回落 git 用户名），
+    否则 `ok` 行不会转正——"人工复核通过"必须能指认到人。
+    """
     ok, bad, pending = read_verdicts(path)
     out = {"csv": str(path), "ok": len(ok), "bad": len(bad), "pending": pending}
     if bad:
@@ -167,7 +173,8 @@ def main(argv=None) -> int:
     ap.add_argument("--seed", type=int, default=None,
                     help="抽样种子；缺省每次随机轮换（输出 seed 便于复现），同种子同结果")
     ap.add_argument("--limit", type=int, default=0, help="清单最多多少行（0 = 不限）")
-    ap.add_argument("--confirmer", default="", help="配合 --apply：记谁背的书")
+    ap.add_argument("--confirmer", default="",
+                    help="配合 --apply：记谁背的书（必须显式给出且可归因，2026-12-22 起无回落）")
     ap.add_argument("--source", default="review", help="配合 --apply：只作用于被驳回的行，写进 q_reject_log.source")
     args = ap.parse_args(argv)
 
@@ -181,6 +188,10 @@ def main(argv=None) -> int:
         review_csv = Path(args.apply)
         if not review_csv.is_file():
             ap.error(f"--apply 指向的清单不存在：{review_csv}")
+        try:
+            confirmer = ab.attribution.require_confirmer(args.confirmer)
+        except ValueError as ex:
+            ap.error(str(ex))
         lock = (lambda: wlock.write_lock("kb", tool="answer_review", build_dir=path.parent,
                                          wait_sec=30.0, target=path))
         try:
@@ -188,9 +199,7 @@ def main(argv=None) -> int:
                 conn = db.connect(path, create=False)
                 try:
                     db.migrate(conn)
-                    res = apply(conn, review_csv,
-                                confirmer=args.confirmer.strip() or ab._default_confirmer(),
-                                source=args.source)
+                    res = apply(conn, review_csv, confirmer=confirmer, source=args.source)
                 finally:
                     conn.close()
         except wlock.LockHeld as ex:

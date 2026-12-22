@@ -2,7 +2,8 @@
 
 `--golden-sample` / `--golden-export` 产出的 `golden_todo.json` 是嵌套 JSON，
 500 条手改 JSON 极易坏（逗号、引号、转义）。本工具把它摊平成一张表，
-填完再合回同构 JSON，交回 `--golden-load` 做唯一一次校验与落库。
+填完再合回同构 JSON，交回 `--golden-load` 做唯一一次校验与落库
+（2026-12-22 起回灌必须显式带 `--annotator <写库主体>`，输出的 `next` 已含该占位符）。
 
 用法：
     python scripts/golden_todo_csv.py --to-csv build/golden_todo.json \
@@ -306,7 +307,8 @@ def to_json(csv_path: Path, src: Path, out: Path, *, allow_partial: bool = False
                        encoding="utf-8")
     return {"ok": True, "rows": total, "filled": filled, "out": str(out),
             "sheets": len(files),
-            "next": f"python -m mianjing_kb.batch_label --golden-load {out}"}
+            "next": (f"python -m mianjing_kb.batch_label --golden-load {out} "
+                     "--annotator <写库主体>")}
 
 
 def main(argv: list[str] | None = None) -> int:

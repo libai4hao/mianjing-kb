@@ -1564,3 +1564,118 @@ def test_extract_records_qlist_gate_hits_and_only_first_time_is_new(tmp_env, cap
     out2 = json.loads(capsys.readouterr().out)
     assert out2["qlist_gate"]["hits"] == 1 and out2["qlist_gate"]["new_hits"] == 0
     assert out2["qlist_gate"]["review_sample"] == []
+
+
+def _state_of(conn, doc_hash):
+    """seq → (answer_state, record_status, a_text)。"""
+    return {r["seq"]: (r["answer_state"], r["record_status"], r["a_text"])
+            for r in conn.execute(
+                "SELECT seq, answer_state, record_status, a_text FROM questions WHERE doc_hash=?",
+                (doc_hash,))}
+
+
+def test_reextract_keeps_retired_record_status(tmp_env):
+    """2026-12-22 评审 P0-1：重抽必须继承 record_status。
+
+    旧实现既不读也不写这一列，新行落库时吃 DB 默认 'active'——`retire_questions`
+    的软退役与 `answer_backfill --reject` 的排除结论会被一次重抽静默复活，
+    重新进 canonical / question_freq / 检索库。
+    """
+    corpus, conn = tmp_env
+    h, p = _seed_doc(conn, corpus, "state.md", MD_A)
+    extract.store(conn, h, extract.extract_doc(h, p))
+    conn.commit()
+    assert {seq: st[1] for seq, st in _state_of(conn, h).items()} == {1: "active", 2: "active"}
+
+    conn.execute("UPDATE questions SET record_status='retired' WHERE doc_hash=? AND seq=2", (h,))
+    conn.commit()
+
+    extract.store(conn, h, extract.extract_doc(h, p))
+    conn.commit()
+    got = _state_of(conn, h)
+    assert got[1][1] == "active"
+    assert got[2][1] == "retired"
+
+
+def test_reextract_keeps_human_rejected_state(tmp_env):
+    """2026-12-22 评审 P0-1：源文这次切出了答案，也不得把人工 rejected 翻回 ok。
+
+    旧实现在"新 a_text 非空"分支无条件写 `answer_state='ok'`，把 `rejected` /
+    `toc_noise` 的人工判定丢掉；034 的不变式（这类行 record_status 不得为 active）
+    随之失效，且 `reconcile_record_status` 查不出来（状态已经变回 ok）。
+    """
+    corpus, conn = tmp_env
+    h, p = _seed_doc(conn, corpus, "reject.md", MD_A)
+    extract.store(conn, h, extract.extract_doc(h, p))
+    conn.commit()
+    # 模拟 `answer_backfill --reject --allow-source-answer`：清答案 + 标 rejected/excluded
+    conn.execute(
+        "UPDATE questions SET a_text='', answer_state='rejected', record_status='excluded' "
+        "WHERE doc_hash=? AND seq=1", (h,))
+    conn.commit()
+
+    extract.store(conn, h, extract.extract_doc(h, p))
+    conn.commit()
+    got = _state_of(conn, h)
+    assert got[1][0] == "rejected" and got[1][1] == "excluded"
+    # 没被驳回的那题不受影响
+    assert got[2][0] == "ok" and got[2][1] == "active"
+
+
+def test_reextract_new_row_defaults_to_active(tmp_env):
+    """全新题（无旧行可继承）必须显式写 record_status='active'，不能留 NULL。"""
+    corpus, conn = tmp_env
+    h, p = _seed_doc(conn, corpus, "fresh.md", MD_A)
+    extract.store(conn, h, extract.extract_doc(h, p))
+    conn.commit()
+    rows = conn.execute(
+        "SELECT record_status FROM questions WHERE doc_hash=?", (h,)).fetchall()
+    assert rows and all(r[0] == "active" for r in rows)
+
+
+def test_reextract_explicit_none_record_status_does_not_violate_not_null(tmp_env):
+    """2026-12-22 复核 P2-2：调用方显式传 None 时不能写 NULL（列是 NOT NULL）。"""
+    corpus, conn = tmp_env
+    h, p = _seed_doc(conn, corpus, "none.md", MD_A)
+    rows = extract.extract_doc(h, p)
+    for r in rows:
+        r["record_status"] = None
+    extract.store(conn, h, rows)
+    conn.commit()
+    got = conn.execute(
+        "SELECT record_status FROM questions WHERE doc_hash=?", (h,)).fetchall()
+    assert got and all(r[0] == "active" for r in got)
+
+
+def test_reextract_conflicting_record_status_takes_conservative(tmp_env):
+    """2026-12-22 复核 P1-6：同 hash 多行 record_status 冲突时取最保守的那个。
+
+    旧实现按 qid 最小那行静默取一条——等于随机"复活退役题"或"把有效题静默退役"。
+    """
+    corpus, conn = tmp_env
+    h, p = _seed_doc(conn, corpus, "conflict.md", MD_A)
+    extract.store(conn, h, extract.extract_doc(h, p))
+    conn.commit()
+    # 造一条同 q_norm_hash、治理字段一致但 record_status='retired' 的重复行（q_key 不同以避开唯一索引）
+    q = conn.execute(
+        "SELECT qid FROM questions WHERE doc_hash=? AND seq=1", (h,)).fetchone()
+    conn.execute(
+        "INSERT INTO questions (doc_hash, seq, q_text, a_text, qtype, conf, q_norm, q_norm_hash, "
+        "q_key, simhash, span_start, span_end, extracted_at, answer_state, answer_source, "
+        "answer_model, answered_at, topic, difficulty, tags, position, quality, canonical_q, "
+        "record_status) "
+        "SELECT doc_hash, 99, q_text, a_text, qtype, conf, q_norm, q_norm_hash, q_key || '-dup', "
+        "simhash, span_start, span_end, extracted_at, answer_state, answer_source, answer_model, "
+        "answered_at, topic, difficulty, tags, position, quality, canonical_q, 'retired' "
+        "FROM questions WHERE qid=?",
+        (q["qid"],))
+    conn.commit()
+
+    loss: dict = {}
+    extract.store(conn, h, extract.extract_doc(h, p), loss_report=loss)
+    conn.commit()
+
+    got = _state_of(conn, h)
+    assert got[1][1] == "retired"                      # 保守：退役态不被复活
+    assert loss["record_status_conflicts"]             # 冲突如实上报
+    assert loss["record_status_inherited"].get("retired") == 1

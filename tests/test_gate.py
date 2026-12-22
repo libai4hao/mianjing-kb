@@ -378,6 +378,60 @@ def test_md_dir_ledger_still_cleans_same_dir(tmp_path):
     assert left == 0
 
 
+def test_md_dir_main_writes_ledger_unless_no_db(tmp_path, capsys):
+    """2026-12-22 评审 P0-5：`--md-dir` 必须真的写四态台账。
+
+    旧条件是 `not args.no_db and args.audit`，而 --md-dir 与 --audit 互斥，
+    `_write_md_dir_ledger` 在 main 里永远进不去（docstring 与 docs/33 都说会写）。
+    """
+    from mianjing_kb.kb import db as kbdb
+    md = tmp_path / "md"
+    write(md / "a.md", "中文内容占绝大多数，这里只是测试台账写入。" * 20)
+    db_path = tmp_path / "kb.sqlite"
+    kbdb.connect(db_path).close()
+
+    assert main(["--md-dir", str(md), "--db", str(db_path),
+                 "--out", str(tmp_path / "r.json")]) == 0
+    capsys.readouterr()
+    conn = kbdb.connect(db_path, create=False, readonly=True)
+    rows = conn.execute("SELECT md_path, doc_hash, verdict FROM gate_results").fetchall()
+    conn.close()
+    assert len(rows) == 1
+    assert rows[0]["md_path"].endswith("a.md")
+    assert rows[0]["doc_hash"] is None          # --md-dir 行归自己所有（T51）
+    assert rows[0]["verdict"]
+
+
+def test_md_dir_no_db_skips_ledger(tmp_path, capsys):
+    """--no-db 仍然不写台账（只出报告）。"""
+    from mianjing_kb.kb import db as kbdb
+    md = tmp_path / "md"
+    write(md / "a.md", "中文内容占绝大多数，这里只是测试台账写入。" * 20)
+    db_path = tmp_path / "kb2.sqlite"
+    kbdb.connect(db_path).close()
+
+    assert main(["--md-dir", str(md), "--db", str(db_path), "--no-db",
+                 "--out", str(tmp_path / "r2.json")]) == 0
+    capsys.readouterr()
+    conn = kbdb.connect(db_path, create=False, readonly=True)
+    n = conn.execute("SELECT COUNT(*) FROM gate_results").fetchone()[0]
+    conn.close()
+    assert n == 0
+
+
+def test_md_dir_without_ledger_db_only_reports(tmp_path, capsys):
+    """台账库不存在时只出报告并告警——gate 不该顺手建一个空 kb.sqlite。"""
+    md = tmp_path / "md"
+    write(md / "a.md", "中文内容占绝大多数，这里只是测试台账写入。" * 20)
+    missing = tmp_path / "nope.sqlite"
+
+    assert main(["--md-dir", str(md), "--db", str(missing),
+                 "--out", str(tmp_path / "r3.json")]) == 0
+    err = capsys.readouterr().err
+    assert "台账库不存在" in err
+    assert not missing.exists()
+
+
 # ---------- 评审 T51 / T52 回归 ----------
 
 def test_md_dir_ledger_does_not_clobber_audit_row(tmp_path, capsys):

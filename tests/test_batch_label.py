@@ -740,7 +740,7 @@ def test_golden_load_validates_and_inserts(mini_db, tmp_path):
     first_created = r[7]
     archived = next(tmp_path.glob("golden_todo.loaded-*.json"))   # 载入成功后原文件已归档
     # 默认拒绝覆盖：归档副本重灌不再幂等
-    out2 = bl.golden_load(mini_db, archived)
+    out2 = bl.golden_load(mini_db, archived, annotator="assistant-review")
     assert not out2["ok"] and "不覆盖" in out2["note"]
     assert mini_db.execute("SELECT annotator FROM golden_labels").fetchone()[0] == "张三"
     # 不给理由不放行
@@ -793,7 +793,7 @@ def test_golden_load_three_state(mini_db, tmp_path):
     ]}
     p = tmp_path / "three.json"
     p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
-    out = bl.golden_load(mini_db, p)
+    out = bl.golden_load(mini_db, p, annotator="assistant-review")
     assert out["ok"] and out["loaded"] == 3 and out["skipped"] == 0
     assert out["topic_skipped"] == 1
     assert out["agree"] == 1 and out["disagree"] == 1
@@ -809,7 +809,7 @@ def test_golden_load_three_state(mini_db, tmp_path):
     mini_db.commit()
     p2 = tmp_path / "same.json"
     p2.write_text(json.dumps(same, ensure_ascii=False), encoding="utf-8")
-    out2 = bl.golden_load(mini_db, p2)
+    out2 = bl.golden_load(mini_db, p2, annotator="assistant-review")
     assert not out2["ok"] and any("与当前预测相同" in e for e in out2["errors"])
 
 
@@ -822,14 +822,14 @@ def test_golden_load_rejects_blind_agree_and_skip_cap(mini_db, tmp_path):
     blind = {"items": [{"q_norm_hash": "hash1", "blind": True, "topic_verdict": "agree"}]}
     p = tmp_path / "blind.json"
     p.write_text(json.dumps(blind, ensure_ascii=False), encoding="utf-8")
-    out = bl.golden_load(mini_db, p)
+    out = bl.golden_load(mini_db, p, annotator="assistant-review")
     assert not out["ok"] and any("盲标" in e for e in out["errors"])
     skips = {"items": [{"q_norm_hash": "hash1", "topic_verdict": "skip"},
                        {"q_norm_hash": "hash2", "topic_verdict": "skip"},
                        {"q_norm_hash": "hash3", "topic_verdict": "agree"}]}
     p2 = tmp_path / "skip.json"
     p2.write_text(json.dumps(skips, ensure_ascii=False), encoding="utf-8")
-    out2 = bl.golden_load(mini_db, p2)
+    out2 = bl.golden_load(mini_db, p2, annotator="assistant-review")
     assert not out2["ok"] and any("skip" in e for e in out2["errors"])
     assert mini_db.execute("SELECT COUNT(*) FROM golden_labels").fetchone()[0] == 0
     # 盲标行直接填 gold 可以入库，且 blind=1
@@ -837,7 +837,7 @@ def test_golden_load_rejects_blind_agree_and_skip_cap(mini_db, tmp_path):
           "items": [{"q_norm_hash": "hash1", "blind": True, "topic_gold": "JVM"}]}
     p3 = tmp_path / "blind-ok.json"
     p3.write_text(json.dumps(ok, ensure_ascii=False), encoding="utf-8")
-    out3 = bl.golden_load(mini_db, p3)
+    out3 = bl.golden_load(mini_db, p3, annotator="assistant-review")
     assert out3["ok"] and out3["blind"] == 1
     assert mini_db.execute("SELECT blind, verdict FROM golden_labels "
                            "WHERE q_norm_hash='hash1'").fetchone()[:] == (1, "gold")
@@ -903,7 +903,7 @@ def test_golden_load_rejects_invalid_whole_batch(mini_db, tmp_path):
     ]}
     p = tmp_path / "bad.json"
     p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
-    out = bl.golden_load(mini_db, p)
+    out = bl.golden_load(mini_db, p, annotator="assistant-review")
     assert not out["ok"] and out["rejected"] == 3 and len(out["errors"]) <= 10
     assert mini_db.execute("SELECT COUNT(*) FROM golden_labels").fetchone()[0] == 0
 
@@ -914,13 +914,13 @@ def test_golden_load_rejects_stale_hash_and_duplicates(mini_db, tmp_path):
     todo = {"items": [{"q_norm_hash": "hash1", "topic_gold": "Java基础"}]}
     p = tmp_path / "ok.json"
     p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
-    assert bl.golden_load(mini_db, p)["ok"]
+    assert bl.golden_load(mini_db, p, annotator="assistant-review")["ok"]
     # 陈旧 hash（questions 里没有）想替换既有金标
     stale = {"items": [{"q_norm_hash": "hash1", "topic_gold": "Redis"},
                        {"q_norm_hash": "ghost", "topic_gold": "JVM"}]}
     p2 = tmp_path / "stale.json"
     p2.write_text(json.dumps(stale, ensure_ascii=False), encoding="utf-8")
-    out = bl.golden_load(mini_db, p2)
+    out = bl.golden_load(mini_db, p2, annotator="assistant-review")
     assert not out["ok"]
     assert any("不存在" in e for e in out["errors"])
     assert mini_db.execute("SELECT topic_gold FROM golden_labels WHERE q_norm_hash='hash1'"
@@ -930,7 +930,7 @@ def test_golden_load_rejects_stale_hash_and_duplicates(mini_db, tmp_path):
                      {"q_norm_hash": "hash1", "topic_gold": "MySQL"}]}
     p3 = tmp_path / "dup.json"
     p3.write_text(json.dumps(dup, ensure_ascii=False), encoding="utf-8")
-    out3 = bl.golden_load(mini_db, p3)
+    out3 = bl.golden_load(mini_db, p3, annotator="assistant-review")
     assert not out3["ok"] and any("重复" in e for e in out3["errors"])
     assert mini_db.execute("SELECT topic_gold FROM golden_labels WHERE q_norm_hash='hash1'"
                            ).fetchone()[0] == "Java基础"
@@ -943,7 +943,7 @@ def test_golden_load_rejects_malformed_scalar_fields(mini_db, tmp_path):
                       {"q_norm_hash": "hash1", "topic_gold": "JVM", "difficulty_gold": True}]}
     p = tmp_path / "bad-shape.json"
     p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
-    out = bl.golden_load(mini_db, p)
+    out = bl.golden_load(mini_db, p, annotator="assistant-review")
     assert not out["ok"] and out["rejected"] == 3
     assert mini_db.execute("SELECT COUNT(*) FROM golden_labels").fetchone()[0] == 0
 
@@ -1537,7 +1537,7 @@ def test_golden_load_archives_todo_file(mini_db, tmp_path):
     todo = {"items": [{"q_norm_hash": "hash1", "topic_gold": "JVM"}]}
     p = tmp_path / "golden_todo.json"
     p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
-    assert bl.golden_load(mini_db, p)["ok"]
+    assert bl.golden_load(mini_db, p, annotator="assistant-review")["ok"]
     assert not p.exists()
     archived = list(tmp_path.glob("golden_todo.loaded-*.json"))
     assert len(archived) == 1
@@ -1545,15 +1545,15 @@ def test_golden_load_archives_todo_file(mini_db, tmp_path):
 
 def test_golden_load_rejects_missing_or_malformed_file(mini_db, tmp_path):
     """Minor#2：文件缺失/JSON 坏/顶层非对象 → 优雅拒绝返回 {"ok": False}，不裸抛。"""
-    out = bl.golden_load(mini_db, tmp_path / "nope.json")
+    out = bl.golden_load(mini_db, tmp_path / "nope.json", annotator="assistant-review")
     assert not out["ok"] and out["errors"]
     bad = tmp_path / "bad.json"
     bad.write_text("{oops", encoding="utf-8")
-    out2 = bl.golden_load(mini_db, bad)
+    out2 = bl.golden_load(mini_db, bad, annotator="assistant-review")
     assert not out2["ok"] and out2["errors"]
     lst = tmp_path / "list.json"
     lst.write_text("[1,2]", encoding="utf-8")
-    out3 = bl.golden_load(mini_db, lst)
+    out3 = bl.golden_load(mini_db, lst, annotator="assistant-review")
     assert not out3["ok"] and out3["errors"]
 
 
@@ -1909,7 +1909,7 @@ def test_golden_load_rejects_out_of_vocab_topic_gold(mini_db, tmp_path):
     todo = {"items": [{"qid": 1, "q_norm_hash": "hash1", "topic_gold": "java基础"}]}
     p = tmp_path / "bad.json"
     p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
-    out = bl.golden_load(mini_db, p)
+    out = bl.golden_load(mini_db, p, annotator="assistant-review")
     assert not out["ok"] and any("topic_gold" in e or "词表" in e for e in out["errors"])
     assert mini_db.execute("SELECT COUNT(*) FROM golden_labels").fetchone()[0] == 0
 
@@ -2049,7 +2049,7 @@ def _seed_golden_row(conn, tmp_path, qid=1, topic="JVM", qtype="八股", diff=3)
          "difficulty_verdict": "agree"}]}
     p = tmp_path / "seed.json"
     p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
-    out = bl.golden_load(conn, p)
+    out = bl.golden_load(conn, p, annotator="assistant-review")
     assert out["ok"], out
     return p
 
@@ -2062,7 +2062,8 @@ def test_golden_load_dim_verdict_fixes_one_dim_on_agree_row(mini_db, tmp_path):
          "qtype_gold": "算法", "difficulty_verdict": "keep"}]}
     p = tmp_path / "fix.json"
     p.write_text(json.dumps(fix, ensure_ascii=False), encoding="utf-8")
-    out = bl.golden_load(mini_db, p, overwrite=True, reason="qtype 判错，topic/difficulty 不动")
+    out = bl.golden_load(mini_db, p, annotator="assistant-review", overwrite=True,
+                         reason="qtype 判错，topic/difficulty 不动")
     assert out["ok"], out
     assert out["overwritten"] == 1 and out["dim_disagree"]["qtype"] == 1
     row = mini_db.execute("SELECT topic_gold, qtype_gold, difficulty_gold, verdict, "
@@ -2087,7 +2088,8 @@ def test_golden_load_disagree_compares_stored_gold_not_live_prediction(mini_db, 
          "qtype_gold": "算法", "difficulty_verdict": "keep"}]}
     p = tmp_path / "fix2.json"
     p.write_text(json.dumps(fix, ensure_ascii=False), encoding="utf-8")
-    out = bl.golden_load(mini_db, p, overwrite=True, reason="gold 落后于修好的预测")
+    out = bl.golden_load(mini_db, p, annotator="assistant-review", overwrite=True,
+                         reason="gold 落后于修好的预测")
     assert out["ok"], out
     row = mini_db.execute("SELECT qtype_gold FROM golden_labels "
                           "WHERE q_norm_hash='hash1'").fetchone()
@@ -2103,7 +2105,7 @@ def test_golden_load_keep_requires_existing_gold(mini_db, tmp_path):
         {"q_norm_hash": "hash1", "topic_verdict": "agree", "qtype_verdict": "keep"}]}
     p = tmp_path / "keep.json"
     p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
-    out = bl.golden_load(mini_db, p)
+    out = bl.golden_load(mini_db, p, annotator="assistant-review")
     assert not out["ok"] and any("没有既有金标可保留" in e for e in out["errors"])
 
 
@@ -2115,7 +2117,8 @@ def test_golden_load_all_agree_cannot_overwrite(mini_db, tmp_path):
          "difficulty_verdict": "agree"}]}
     p = tmp_path / "again.json"
     p.write_text(json.dumps(again, ensure_ascii=False), encoding="utf-8")
-    out = bl.golden_load(mini_db, p, overwrite=True, reason="再确认一次")
+    out = bl.golden_load(mini_db, p, annotator="assistant-review", overwrite=True,
+                         reason="再确认一次")
     assert not out["ok"] and any("整行全 agree" in e for e in out["errors"])
 
 
@@ -2150,7 +2153,7 @@ def test_golden_load_picks_min_qid_row_and_reports_conflict(mini_db, tmp_path):
          "qtype_verdict": "agree"}]}
     p = tmp_path / "c.json"
     p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
-    out = bl.golden_load(mini_db, p)
+    out = bl.golden_load(mini_db, p, annotator="assistant-review")
     assert out["ok"], out
     assert out["hash_conflict"] == 1 and out["hash_conflict_qids"] == [1]
     row = mini_db.execute("SELECT topic_gold, qtype_gold FROM golden_labels "
@@ -2260,7 +2263,7 @@ def test_golden_load_keeps_row_when_only_topic_is_skipped(mini_db, tmp_path):
          "qtype_verdict": "disagree", "qtype_gold": "项目"}]}
     p = tmp_path / "c.json"
     p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
-    out = bl.golden_load(mini_db, p)
+    out = bl.golden_load(mini_db, p, annotator="assistant-review")
     assert out["ok"], out
     assert out["loaded"] == 1 and out["skipped"] == 0
     row = mini_db.execute("SELECT topic_gold, qtype_gold, topic_verdict, human_confirmed_at "
@@ -2275,7 +2278,7 @@ def test_golden_load_drops_row_when_all_dims_skipped(mini_db, tmp_path):
          "qtype_verdict": "skip", "difficulty_verdict": "skip"}]}
     p = tmp_path / "c.json"
     p.write_text(json.dumps(todo, ensure_ascii=False), encoding="utf-8")
-    out = bl.golden_load(mini_db, p)
+    out = bl.golden_load(mini_db, p, annotator="assistant-review")
     assert out["ok"], out
     assert out["loaded"] == 0 and out["skipped"] == 1
 
@@ -2328,3 +2331,20 @@ def test_g6b_reports_human_confirmed_coverage(mini_db):
     d = vl.g6b_golden(mini_db)["detail"]
     assert d["human_confirmed"] == 10
     assert d["topic_acc"] == 1.0             # 留痕不影响判定
+
+
+# ---------- 2026-12-22 第三批：写库 / 确认主体必须显式且可归因 ----------
+
+def test_golden_load_requires_explicit_annotator(mini_db, tmp_path):
+    """写库主体不再有默认值（旧的 `human`）——缺 annotator 直接整批拒绝。"""
+    out = bl.golden_load(mini_db, tmp_path / "nope.json")
+    assert not out["ok"] and "annotator" in out["errors"][0]
+
+
+def test_golden_confirm_rejects_placeholder_confirmer(mini_db):
+    """人工确认必须指认到人：占位值（human / agent 身份 / 空）一律拒绝。"""
+    for placeholder in ("human", "assistant-review", "unattributed"):
+        out = bl.golden_confirm(mini_db, ["hash1"], placeholder)
+        assert not out["ok"] and "不可归因" in out["errors"][0], placeholder
+    out2 = bl.golden_confirm(mini_db, ["hash1"], "")
+    assert not out2["ok"] and "为空" in out2["errors"][0]

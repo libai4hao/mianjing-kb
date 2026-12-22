@@ -269,14 +269,26 @@ def _remove_shadow_sidecars(shadow: Path) -> list[str]:
     return notes
 
 
-def _checkpoint_shadow(shadow: Path) -> None:
-    """把影子 WAL 落回主文件：发布清单的 sha256 必须对应可替换的单文件。"""
-    con = sqlite3.connect(str(shadow))
+def _checkpoint_shadow(shadow: Path) -> str | None:
+    """把影子 WAL 落回主文件：发布清单的 sha256 必须对应可替换的单文件。
+
+    2026-12-22 评审 P1-10：旧实现不检查 `wal_checkpoint` 的返回值——busy（影子库上还有
+    别的连接）时已提交帧仍留在 `-wal` 侧车里，主文件并不完整，清单 sha256 却照记不误；
+    随后 `os.replace` 只搬主文件，侧车成为孤儿，只在 WAL 里的内容（典型是刚 reembed 的
+    向量）静默丢失。成功返回 None，失败返回原因（与 `_checkpoint_online` 同口径）。
+    """
     try:
-        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        con.commit()
-    finally:
-        con.close()
+        con = sqlite3.connect(str(shadow))
+        try:
+            row = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            con.commit()
+        finally:
+            con.close()
+    except sqlite3.Error as ex:
+        return f"{type(ex).__name__}: {ex}"
+    if row and int(row[0] or 0):
+        return "影子库 WAL 正被其他连接占用，checkpoint 未完成"
+    return None
 
 
 def _db_sha256(p: Path) -> str:
@@ -442,7 +454,10 @@ def _save_golden_baseline(build_dir: Path, gates: list[dict], note: str) -> str 
 
 def _write_publish_manifest(build_dir: Path, shadow: Path, gates: list[dict]) -> Path:
     """门禁通过后写发布清单；--swap-only 只认这份清单，不认"文件存在"。"""
-    _checkpoint_shadow(shadow)
+    why = _checkpoint_shadow(shadow)
+    if why:
+        # 清单的 db_sha256 必须对应"可替换的单文件"：checkpoint 没落干净就不能发凭证。
+        raise RuntimeError(f"影子库 WAL 无法落回主文件，拒绝写发布清单：{why}")
     vec_count, qhash = _vec_state(shadow)
     counts = _counts(shadow)
     gate_ids = [str(g.get("id")) for g in gates]
@@ -488,6 +503,12 @@ def _mark_publish_status(build_dir: Path, manifest_path: Path, status: str,
         m = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    # 2026-12-22 复核 P2-3：同一 build_id 会被标多次（published → published_verify_failed），
+    # 历史文件按 build_id 覆盖会丢掉前一个终态；把状态迁移追加进 status_history 留痕。
+    prev_status = m.get("publish_status")
+    if prev_status and prev_status != status:
+        m.setdefault("status_history", []).append(
+            {"status": prev_status, "at": datetime.now().isoformat(timespec="seconds")})
     m.update(extra)
     m["publish_status"] = status
     if status == "published":
@@ -500,6 +521,10 @@ def _mark_publish_status(build_dir: Path, manifest_path: Path, status: str,
     elif status == "rollback_failed":
         m["publishable"] = False
         m["rollback_failed_at"] = datetime.now().isoformat(timespec="seconds")
+    elif status == "published_verify_failed":
+        # 切换已完成但切换后实跑门禁 FAIL：凭证必须不可再授权（防 --swap-only 重放）
+        m["publishable"] = False
+        m["verify_failed_at"] = datetime.now().isoformat(timespec="seconds")
     _atomic_write_json(Path(manifest_path), m)
     build_id = str(m.get("build_id") or Path(manifest_path).stem)
     hist = _publish_history_path(build_dir, build_id)
@@ -1214,6 +1239,16 @@ def main(argv=None) -> int:
                                  ensure_ascii=False, indent=1))
                 return 2
             manifest = build_dir / PUBLISH_MANIFEST
+            # 2026-12-22 复核 P1-4：先 checkpoint 再删侧车——直接删 -wal 会把还没落回主文件
+            # 的已提交帧一起丢掉（旧实现只删不 checkpoint）。
+            shadow_why = _checkpoint_shadow(shadow)
+            if shadow_why:
+                print(json.dumps({"verdict": "ABORT",
+                                  "why": f"影子库 WAL 无法落回主文件：{shadow_why}",
+                                  "note": f"线上 {ONLINE_NAME} 未动；影子库保留在 {shadow.name}，"
+                                          "修复后可用 --swap-only 重试"},
+                                 ensure_ascii=False, indent=1))
+                return 2
             stale = _remove_shadow_sidecars(shadow)
             if stale:
                 print(json.dumps({"verdict": "ABORT",
@@ -1328,6 +1363,29 @@ def main(argv=None) -> int:
                               "note": "线上 面经库.db 未动"}, ensure_ascii=False, indent=1))
             return 1
         pre = _counts(shadow)
+
+        # 2026-12-22 评审 P1-10：影子库自身也必须先 checkpoint + 清侧车（旧实现只有
+        # --swap-only 路径做 `_remove_shadow_sidecars`，主路径只靠写清单时那次不检查返回值
+        # 的 checkpoint）。侧车残留时 os.replace 只搬主文件 → 只在 WAL 里的内容静默丢失。
+        # 放在清单 sha256 复核之前：checkpoint 若真把帧落回主文件，sha 会变，随后的复核
+        # 会 fail-closed 拦下（宁可重跑 refresh，也不带着不完整的库上线）。
+        shadow_why = _checkpoint_shadow(shadow)
+        if shadow_why:
+            print(json.dumps({"verdict": "ABORT",
+                              "why": f"影子库 WAL 无法落回主文件：{shadow_why}",
+                              "note": f"线上 {ONLINE_NAME} 未动；影子库保留在 {shadow.name}，"
+                                      "修复后可用 --swap-only 重试"},
+                             ensure_ascii=False, indent=1))
+            return 1
+        stale_shadow = _remove_shadow_sidecars(shadow)
+        if stale_shadow:
+            print(json.dumps({"verdict": "ABORT",
+                              "why": "影子库侧车删不掉，拒绝在旧 WAL 上切换",
+                              "leftover_locked": stale_shadow,
+                              "note": f"线上 {ONLINE_NAME} 未动；影子库保留在 {shadow.name}，"
+                                      "修复后可用 --swap-only 重试"},
+                             ensure_ascii=False, indent=1))
+            return 1
 
         # #75：清单校验/quick_check/counts 都按路径名多次打开影子——发布前最后一刻
         # 再核一次 sha256，manifest 校验之后被换件的影子不得上线。
@@ -1448,21 +1506,42 @@ def main(argv=None) -> int:
                 warns.append(base_warn)
         # F3：报告必须晚于 _mark_indexed——回写会改 kb.sqlite 指纹，先写就又是 STALE。
         # 失败不回滚：切换本身已成功，报告写不出来只降级成"下次 status 仍提示跑 verify"。
+        verify_failed: list[str] = []
         try:
-            summary["verify_report"] = _stamp_verify_report(build_dir, online)
+            vr = _stamp_verify_report(build_dir, online)
+            summary["verify_report"] = vr
+            if (vr or {}).get("verdict") == "FAIL":
+                verify_failed = [str(x) for x in (vr.get("hard_fail") or [])] or ["未知硬门"]
         except Exception as ex:  # noqa: BLE001
             warns.append(f"verify_report 落盘失败：{type(ex).__name__}: {ex}")
         removed = _snapshot_gc(online)
+        verdict = "PASS"
+        rc = 0
+        note = ("影子库已原子切换为线上 面经库.db"
+                + (f"；旧库快照 {snapshot.name}（{ROLLBACK_DIR}/，回滚用）" if snapshot else ""))
+        if verify_failed:
+            # 2026-12-22 评审 P0-2：切换后实跑门禁 FAIL 不得再报 PASS + 退出码 0——
+            # 自动化只看退出码，会把"线上库没过门禁"当成发布成功，而 verify_report.json
+            # 里写着 FAIL。不回滚（切换已完成，回滚会丢掉已上线的新库），但必须非零退出
+            # 并把清单终态改成 published_verify_failed，留痕可查。
+            verdict = "VERIFY_FAIL"
+            rc = 1
+            note += (f"；切换后实跑门禁 FAIL：{'、'.join(verify_failed)}"
+                     "（线上库未回滚，见 build/verify_report.json）")
+            warns.append(f"切换后实跑门禁 FAIL：{verify_failed}")
+            if manifest:
+                _mark_publish_status(build_dir, manifest, "published_verify_failed",
+                                     verify_report=summary.get("verify_report"))
+            summary["publish_status"] = "published_verify_failed"
         summary.update({
-            "verdict": "PASS",
-            "note": ("影子库已原子切换为线上 面经库.db"
-                     + (f"；旧库快照 {snapshot.name}（{ROLLBACK_DIR}/，回滚用）" if snapshot else "")),
+            "verdict": verdict,
+            "note": note,
             "snapshot_gc": removed,
             "elapsed_sec": round(time.perf_counter() - started, 1),
         })
         _log(build_dir, summary)
         print(json.dumps(summary, ensure_ascii=False, indent=1, default=str))
-        return 0
+        return rc
     except Exception as ex:  # noqa: BLE001 —— 刷新失败必须保住线上库
         if swapped and not published:
             # 原子替换已经发生，但发布尚未完成（包括 counts/quick_check 自身抛异常）：

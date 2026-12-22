@@ -21,6 +21,8 @@ LLM_ALLOW_CONTENT_UPLOAD=1；--budget 是软上限，超限后不再提交新请
     python -m mianjing_kb.batch_label                          # 全量（断点续跑，预算封顶）
     python -m mianjing_kb.batch_label --sample 50              # 人工抽查清单
     python -m mianjing_kb.batch_label --merge                  # G6 复核 + 落库
+    python -m mianjing_kb.batch_label --golden-load build/golden_todo.json --annotator <写库主体>
+                                                               # --annotator 必须显式（agent 批次写 assistant-review）
 """
 from __future__ import annotations
 
@@ -41,7 +43,7 @@ from pathlib import Path
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mianjing_kb.kb import config, csvsafe, db, labelspec, taxonomy, wlock  # noqa: E402
+from mianjing_kb.kb import attribution, config, csvsafe, db, labelspec, taxonomy, wlock  # noqa: E402
 from mianjing_kb.kb.vocab import (  # noqa: E402
     OTHER_TOPIC,
     tag_stopwords,
@@ -1098,13 +1100,19 @@ def _split_multi(raw: str) -> list[str]:
             if x.strip()]
 
 
-def manual_import(conn, path: Path, annotator: str = "human", dry_run: bool = False) -> dict:
+def manual_import(conn, path: Path, annotator: str = "", dry_run: bool = False) -> dict:
     """回灌人工填好的 CSV 模板 → labels_staging（逐行校验，坏行单独拒绝并报行号）。
 
     必填 qid/topic/qtype/difficulty；position/quality/tags 用 `|` 分隔；
     qid 必须存在于 questions（防跨库/跨 extract 残留），canonical_q 空则回退题干。
+    写库主体 `annotator` 必须显式给出（`attribution.require_annotator`，不再回落 `human`；
+    agent 产出的批次写 `assistant-review`），写入 `model="human:<annotator>"`。
     """
     p = Path(path)
+    try:
+        annotator = attribution.require_annotator(annotator)
+    except ValueError as ex:
+        return {"ok": False, "errors": [str(ex)]}
     if not p.exists():
         return {"ok": False, "errors": [f"文件不存在: {p}"]}
     tax = taxonomy.load(conn)
@@ -1403,9 +1411,12 @@ def _verdict_field(it: dict, key: str, i: int, errs: list[str]) -> str:
     return v.strip()
 
 
-def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
+def golden_load(conn, path, annotator: str = "", overwrite: bool = False,
                 reason: str = "") -> dict:
     """批次二 G2：读回填好的 golden_todo.json → golden_labels（非法整批拒绝）。
+
+    2026-12-22 第三批：`annotator` 不再有默认值——写库主体必须显式给出
+    （人工写姓名；agent 产出的批次写 `assistant-review`），否则整批拒绝。
 
     三态标注（`docs/68` §1.3）：
     - `agree` → `topic_gold` 取**库内当前** topic（不是清单快照——实测旧清单有 10 条
@@ -1428,6 +1439,11 @@ def golden_load(conn, path, annotator: str = "human", overwrite: bool = False,
     回灌成功后把清单文件改名 golden_todo.loaded-<ts>.json 留档（评审 Important#4）
     ——此后 --golden-sample 可自由重抽，不会撞覆盖守卫。
     """
+    try:
+        annotator = attribution.require_annotator(annotator)
+    except ValueError as ex:
+        return {"ok": False, "errors": [str(ex)],
+                "note": "写库主体必须显式给出（--annotator）；agent 产出的批次写 assistant-review"}
     p = Path(path)
     if not p.exists():           # 评审 Minor#2：文件缺失/坏 JSON/顶层非对象优雅拒绝
         return {"ok": False, "errors": [f"文件不存在: {p}"],
@@ -1704,13 +1720,14 @@ def golden_confirm(conn, hashes, confirmer: str, dry_run: bool = False) -> dict:
     本命令只写 `human_confirmed_at` / `human_confirmer`：**不动 gold 值、不动 annotator、
     不改门禁判定**，G6b 只在 detail 里报确认覆盖率。
 
-    拒绝：`confirmer` 为空（留痕必须有主体）、hash 无对应金标行（没有 gold 可确认）。
+    拒绝：`confirmer` 为空或不可归因（留痕必须有具体主体）、hash 无对应金标行（没有 gold 可确认）。
     重复确认幂等（只刷新时间/主体），未确认过的行数单独报出来。
     注意：`--golden-overwrite` 重灌走 INSERT OR REPLACE，会连确认列一起清掉——重灌后需重跑本命令。
     """
-    who = (confirmer or "").strip()
-    if not who:
-        return {"ok": False, "errors": ["confirmer 为空：人工确认必须记下确认主体"]}
+    try:
+        who = attribution.require_confirmer(confirmer)
+    except ValueError as ex:
+        return {"ok": False, "errors": [str(ex)]}
     uniq = sorted({h.strip() for h in hashes if isinstance(h, str) and h.strip()})
     if not uniq:
         return {"ok": False, "errors": ["没有可确认的 q_norm_hash"]}
@@ -2416,7 +2433,9 @@ def main(argv=None) -> int:
                          "agree 不能覆盖，旧行留档到 golden_labels_history）")
     ap.add_argument("--golden-reason", default="",
                     help="--golden-overwrite 的改判理由（写进 golden_labels_history）")
-    ap.add_argument("--annotator", default="human", help="金标标注人（--golden-load 用）")
+    ap.add_argument("--annotator", default="",
+                    help="写库主体（--golden-load / --manual-import）/ 人工确认人（--golden-confirm）："
+                         "必须显式给出，没有默认值——人工写姓名，agent 产出的批次写 assistant-review")
     ap.add_argument("--golden-confirm", default="", metavar="PATH",
                     help="给已入库的金标补人工确认留痕（读 JSON 清单或人工填的 CSV 的 "
                          "q_norm_hash 列；需同时给 --annotator 作为确认人）")
@@ -2528,6 +2547,8 @@ def main(argv=None) -> int:
                              ensure_ascii=False, indent=1))
             return 0
         if args.manual_import:
+            # 写库主体必填（2026-12-22，与 --golden-load/--golden-confirm 同口径）：
+            # 不再回落 "human"，缺 --annotator 时 manual_import 返回 ok=False。
             out = manual_import(conn, Path(args.manual_import), annotator=args.annotator,
                                 dry_run=args.manual_dry_run)
             print(json.dumps(out, ensure_ascii=False, indent=1))

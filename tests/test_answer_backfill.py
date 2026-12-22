@@ -146,7 +146,7 @@ def test_accept_promotes_only_unverified(conn):
     conn.execute("UPDATE questions SET a_text='老答案', answer_source='llm' WHERE qid=2")
     conn.execute("UPDATE questions SET answer_source='llm_refused' WHERE qid=4")
     conn.commit()
-    res = ab.accept(conn, [1, 2, 4, 999])
+    res = ab.accept(conn, [1, 2, 4, 999], confirmer="li")
     assert res == {"requested": 4, "accepted": 1, "not_unverified": 3}
     assert conn.execute("SELECT answer_source FROM questions WHERE qid=1").fetchone()[0] == "llm"
     assert conn.execute("SELECT answer_source FROM questions WHERE qid=4").fetchone()[0] == "llm_refused"
@@ -446,7 +446,7 @@ def test_reject_skips_unknown_qid_and_accept_skips_blank(conn):
     assert res == {"rejected": 0, "logged": 0}
     assert conn.execute("SELECT COUNT(*) FROM q_reject_log WHERE qid=9999").fetchone()[0] == 0
     # 空壳转正会逃出 G10「llm_unverified 必须有正文」的硬判据
-    assert ab.accept(conn, [1])["accepted"] == 0
+    assert ab.accept(conn, [1], confirmer="li")["accepted"] == 0
     assert conn.execute("SELECT answer_source FROM questions WHERE qid=1").fetchone()[0] == "llm_unverified"
 
 
@@ -566,3 +566,29 @@ def test_run_refusal_keeps_answer_state(conn, monkeypatch):
     row = conn.execute("SELECT a_text, answer_source, answer_state FROM questions WHERE qid=2").fetchone()
     assert row["a_text"] == "" and row["answer_source"] == "llm_refused"
     assert row["answer_state"] == "boundary_gap"
+
+
+# ---------- 2026-12-22 第三批：人工背书主体必须显式且可归因 ----------
+
+def test_accept_requires_explicit_confirmer(conn):
+    """没有 confirmer 就不许转正——`answer_source=llm` 意味着"人工复核通过"。"""
+    conn.execute("UPDATE questions SET a_text='模型答案', answer_source='llm_unverified' WHERE qid=1")
+    conn.commit()
+    with pytest.raises(ValueError, match="为空"):
+        ab.accept(conn, [1])
+    for placeholder in ("human", "unattributed", "assistant-review"):
+        with pytest.raises(ValueError, match="不可归因"):
+            ab.accept(conn, [1], confirmer=placeholder)
+    # 仍然停在 llm_unverified，没被"无人认领的复核"转正
+    assert conn.execute("SELECT answer_source FROM questions WHERE qid=1").fetchone()[0] == "llm_unverified"
+
+
+def test_cli_accept_without_confirmer_is_rejected(conn, monkeypatch):
+    """CLI 层同样拒绝（退出码 2），不再回落 git config user.name。"""
+    conn.execute("UPDATE questions SET a_text='模型答案', answer_source='llm_unverified' WHERE qid=1")
+    conn.commit()
+    path = tmp_file(conn)
+    with pytest.raises(SystemExit) as exc:
+        ab.main(["--db", str(path), "--accept", "1"])
+    assert exc.value.code == 2
+    assert conn.execute("SELECT answer_source FROM questions WHERE qid=1").fetchone()[0] == "llm_unverified"

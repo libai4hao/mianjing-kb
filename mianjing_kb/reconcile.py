@@ -11,6 +11,7 @@
 
 输出：build/reconcile_p12.json + 控制台摘要
 """
+import argparse
 import csv
 import json
 import sys
@@ -40,7 +41,15 @@ def _ledger_lookup(sd_pair: dict[tuple[str, str], dict], sd_name: dict[str, list
     return lookup
 
 
-def main() -> int:
+def main(argv=None) -> int:
+    # 2026-12-22 评审 P0-6：cli.py 分发时统一 `entry(rest)`，本模块原先 `main()` 无形参，
+    # `kb reconcile` 一跑就 TypeError（`python -m mianjing_kb.reconcile` 仍可用，所以长期
+    # 没被发现）。这里接住 argv 并交给 argparse：显式传参时未知参数直接报错。
+    # 只解析显式传入的 argv：进程内调用 `reconcile.main()`（如 tests/test_readonly_modes.py）
+    # 不能去读 sys.argv，否则会把 pytest 的参数当未知参数。
+    ap = argparse.ArgumentParser(description="convert_log ok 件 vs 20-题库MD 实存 md 对账")
+    if argv is not None:
+        ap.parse_args(argv)
     log = json.loads((BUILD / "convert_log.json").read_text(encoding="utf-8"))
     ok = [r for r in log if r.get("ok")]
     actual_paths = {p.relative_to(MD_ROOT).as_posix() for p in MD_ROOT.rglob("*.md")}
@@ -123,4 +132,6 @@ def main() -> int:
 if __name__ == "__main__":
     from mianjing_kb.kb.stdio import configure_utf8_stdio
     configure_utf8_stdio()
-    raise SystemExit(main())
+    # 2026-12-22 复核 P2-10：显式传 argv——`python -m mianjing_kb.reconcile --xxx` 的参数
+    # 不再被静默忽略（进程内 `main()` 调用仍不读 sys.argv，见 main docstring）。
+    raise SystemExit(main(sys.argv[1:]))

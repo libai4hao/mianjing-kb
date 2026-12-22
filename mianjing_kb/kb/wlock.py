@@ -102,6 +102,44 @@ def _same_name(a: str, b: str) -> bool:
     return os.path.normcase(a) == os.path.normcase(b)
 
 
+def _reject_link_lock_file(p: Path) -> None:
+    """2026-12-22 评审 P0-4：锁文件本身必须是普通文件。
+
+    `build/locks/*.lock` 被预置成符号链接 / junction（junction 不需要管理员权限）时，
+    `os.open` 会跟随过去，随后"写首字节 + `ftruncate`"会把**链接目标**截断——
+    任意文件破坏。`_reject_links_below` 只查目录链，从不查最终锁文件；这里补上。
+
+    存在性用 `lstat` 判（悬空链接也算"有东西"，不能按"文件不存在"放过去）；
+    `FileNotFoundError` = 首次建锁/并发删除，直接返回；其它 `OSError` 按不可信拒绝
+    （与 `paths.is_link` 的 fail-closed 同口径，但错误信息要能看出是权限/IO 问题）。
+    """
+    try:
+        p.lstat()
+    except FileNotFoundError:
+        return                              # 首次建锁：还没有文件
+    except OSError as ex:
+        raise ValueError(f"锁文件属性取不到（拒绝继续）：{p}（{type(ex).__name__}: {ex}）") from ex
+    if is_link(p):
+        raise ValueError(f"锁文件是链接/reparse point（拒绝跟随，避免截断目标文件）：{p}")
+
+
+def _assert_fd_matches_path(fd: int, p: Path) -> None:
+    """打开后用**句柄**复核：fd 指向的对象必须就是路径本身（2026-12-22 复核 P1-1）。
+
+    路径级检查挡不住"检查通过 → 被换成链接 → os.open 跟随 → 再换回普通文件"的窗口
+    （Windows 没有 `O_NOFOLLOW`）。这里比 `fstat(fd)` 与 `lstat(path)` 的 (dev, ino)：
+    跟随链接打开时 fd 指向目标、lstat 指向链接本身，两者必然不一致。
+    局限：`st_ino` 恒为 0 的文件系统（FAT32/部分 SMB）上本检查会退化为空检查。
+    """
+    try:
+        st_path = p.lstat()
+    except FileNotFoundError as ex:
+        raise ValueError(f"锁文件在打开后消失（拒绝继续）：{p}") from ex
+    st_fd = os.fstat(fd)
+    if (st_fd.st_dev, st_fd.st_ino) != (st_path.st_dev, st_path.st_ino):
+        raise ValueError(f"锁文件句柄与路径不一致（疑似被换成链接，拒绝继续）：{p}")
+
+
 def _local_lock(path: Path) -> threading.RLock:
     key = str(path.resolve())
     with _LOCAL_GUARD:
@@ -173,6 +211,13 @@ def inspect_lock(path: Path | str) -> tuple[bool | None, dict | None]:
     None 表示无法可靠探测（例如权限问题）。永久保留的锁文件本身不代表活跃锁。
     """
     p = Path(path)
+    # 2026-12-22 复核 P1-3：链接检查必须在最前面——`p.exists()` 会漏掉**悬空链接**
+    # （返回 False → 旧实现报"无人持锁"，而 write_lock 对同一路径是拒绝的），且
+    # "本线程已持锁"的早退分支也不能先去 `_read_holder` 跟随链接读目标内容。
+    try:
+        _reject_link_lock_file(p)
+    except ValueError:
+        return None, None
     if not p.exists():
         return False, None
     local = _local_lock(p)
@@ -185,12 +230,16 @@ def inspect_lock(path: Path | str) -> tuple[bool | None, dict | None]:
         if hasattr(os, "O_BINARY"):
             flags |= os.O_BINARY
         fd = os.open(str(p), flags)
+        _assert_fd_matches_path(fd, p)
         if _try_os_lock(fd):
             _unlock(fd)
             return False, None
         return True, _read_holder(p)
     except FileNotFoundError:
         return False, None
+    except ValueError:
+        # 句柄与路径不一致 / 属性取不到：探测不可信，不去读链接目标
+        return None, None
     except OSError:
         return None, _read_holder(p)
     finally:
@@ -247,7 +296,13 @@ def write_lock(name: str = "kb", tool: str = "?", *, build_dir: Path | str | Non
         flags = os.O_CREAT | os.O_RDWR
         if hasattr(os, "O_BINARY"):
             flags |= os.O_BINARY
+        if hasattr(os, "O_NOFOLLOW"):       # POSIX：最终组件是符号链接时直接 ELOOP
+            flags |= os.O_NOFOLLOW
+        # 2026-12-22 评审 P0-4 / 复核 P1-1：路径级检查 + 打开后的**句柄级**复核。
+        # Windows 没有 O_NOFOLLOW，只靠路径检查挡不住"检查后被换成链接"的窗口。
+        _reject_link_lock_file(p)
         fd = os.open(str(p), flags, 0o600)
+        _assert_fd_matches_path(fd, p)
         # Windows byte-range locking 需要文件至少有一个字节；该字节不承载 JSON。
         if os.fstat(fd).st_size < 1:
             os.write(fd, b"\0")

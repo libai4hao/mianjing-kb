@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import bisect
 import collections
 import json
 import re
@@ -51,9 +52,39 @@ def _digest_text(text: str) -> str:
     return chunk_regress._digest(text.encode("utf-8"))
 
 
-def line_of(text: str, pos: int) -> int:
-    """字符偏移 → 1-based 行号。"""
-    return text.count("\n", 0, max(0, int(pos))) + 1
+# 2026-12-22 评审 P1-9：`splitlines()` 除了 `\n` 还会按这些字符断行，而旧 `line_of`
+# 只数 `\n`——文本含它们时行号与 `lines` 下标整体错位，金标/影子/工作纸三处坐标系互不一致。
+_EXOTIC_BREAKS = "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+
+
+def exotic_line_breaks(text: str) -> list[str]:
+    """文本里会被 splitlines 当断行、但旧口径（只数 `\\n`）不算断行的字符。
+
+    `\r\n` 两种口径都算一次断行，只有**孤立** `\r`（老 Mac 换行 / 部分 PDF 抽取产物）
+    才有差异——2026-12-22 复核 P1-3 补上，避免最需要告警的文档反而不告警。
+    """
+    found = {ch for ch in _EXOTIC_BREAKS if ch in text}
+    if "\r" in text.replace("\r\n", ""):
+        found.add("\r")
+    return sorted(found)
+
+
+def line_starts(text: str) -> list[int]:
+    """每行起始偏移 + 末尾哨兵（与 `chunker._line_starts` 同源：`splitlines(keepends=True)`）。"""
+    starts, pos = [], 0
+    for ln in text.splitlines(keepends=True):
+        starts.append(pos)
+        pos += len(ln)
+    starts.append(pos)
+    return starts
+
+
+def line_of(text: str, pos: int, starts: list[int] | None = None) -> int:
+    """字符偏移 → 1-based 行号（与 `splitlines()` 同一口径）。"""
+    st = starts if starts is not None else line_starts(text)
+    n_lines = max(1, len(st) - 1)
+    i = bisect.bisect_right(st, max(0, int(pos))) - 1
+    return max(1, min(i + 1, n_lines))
 
 
 RE_HRULE = re.compile(r"^[\-–—_=*·\s]{3,}$")
@@ -67,17 +98,20 @@ def _is_noise_line(line: str) -> bool:
     return bool(chunker.RE_PAGE.match(s) or RE_HRULE.match(s))
 
 
-def item_bounds(text: str, lines: list[str], span) -> tuple[int, int]:
+def item_bounds(text: str, lines: list[str], span,
+                starts: list[int] | None = None) -> tuple[int, int]:
     """item span（字符偏移，结束不含）→ (起始内容行, 最后非空内容行)，1-based。
 
     尾部页码/水平分割线不计入答案边界（chunk 的 span 有时带到分隔线，但 a 文本已清洗掉）。
+    `lines` 必须是 `text.splitlines()`（行号口径与之对齐）。
     """
     try:
         s, e = int(span[0]), int(span[1])
     except (TypeError, ValueError, IndexError):
         return 1, 1
-    raw_s = line_of(text, s)
-    raw_e = line_of(text, max(s, e - 1))
+    st = starts if starts is not None else line_starts(text)
+    raw_s = line_of(text, s, st)
+    raw_e = line_of(text, max(s, e - 1), st)
     start = raw_s
     for ln in range(raw_s, min(raw_e, len(lines)) + 1):
         if lines[ln - 1].strip():
@@ -91,26 +125,33 @@ def item_bounds(text: str, lines: list[str], span) -> tuple[int, int]:
     return start, end
 
 
-def _line_col(text: str, pos: int) -> tuple[int, int]:
-    """字符偏移 → (1-based 行号, 1-based 列号)。"""
-    pos = max(0, int(pos))
-    line_start = text.rfind("\n", 0, pos) + 1
-    return text.count("\n", 0, pos) + 1, pos - line_start + 1
+def _line_col(text: str, pos: int, starts: list[int] | None = None) -> tuple[int, int]:
+    """字符偏移 → (1-based 行号, 1-based 列号)，行号口径同 `line_of`。"""
+    st = starts if starts is not None else line_starts(text)
+    p = max(0, int(pos))
+    i = bisect.bisect_right(st, p) - 1
+    i = max(0, min(i, max(0, len(st) - 2)))
+    return i + 1, p - st[i] + 1
 
 
 def predict_lines(prod_text: str) -> list[dict]:
     """现行切题器在管线文本上的预测（行号 + 起列坐标）。"""
     lines = prod_text.splitlines()
+    starts = line_starts(prod_text)
+    exotic = exotic_line_breaks(prod_text)
+    if exotic:
+        print(f"[warn] 文本含 splitlines 额外断行字符 {exotic!r}：行号按 splitlines 口径计，"
+              "旧口径（只数 \\n）标注的行号不可直接混用", file=sys.stderr)
     items = chunker.chunk_v2(prod_text).get("items") or []
     out = []
     for it in items:
         span = it.get("span") or (0, 0)
-        start, end = item_bounds(prod_text, lines, span)
+        start, end = item_bounds(prod_text, lines, span, starts)
         try:
             raw_s = int(span[0])
         except (TypeError, ValueError, IndexError):
             raw_s = 0
-        raw_line, raw_col = _line_col(prod_text, raw_s)
+        raw_line, raw_col = _line_col(prod_text, raw_s, starts)
         if raw_line == start and 1 <= start <= len(lines):
             line_text = lines[start - 1]
             col = raw_col
@@ -236,6 +277,7 @@ def migrate_data(conn: sqlite3.Connection, corpus_root: Path, legacy_rows: list[
             continue
 
         lines = prod_text.splitlines()
+        starts = line_starts(prod_text)
         norm_lines = [normalize(x) for x in lines]
         items = chunker.chunk_v2(prod_text).get("items") or []
         exact_map: dict[str, list[int]] = collections.defaultdict(list)
@@ -251,7 +293,8 @@ def migrate_data(conn: sqlite3.Connection, corpus_root: Path, legacy_rows: list[
             qs = None
             exact_hits = exact_map.get(nq) or []
             if len(exact_hits) == 1:
-                qs, _ = item_bounds(prod_text, lines, items[exact_hits[0]].get("span") or (0, 0))
+                qs, _ = item_bounds(prod_text, lines, items[exact_hits[0]].get("span") or (0, 0),
+                                    starts)
                 rec["status"] = "exact_unique"
             else:
                 cands = _anchor_in_lines(norm_lines, nq)

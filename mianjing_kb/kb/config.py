@@ -76,7 +76,24 @@ NORMALIZER_VERSION = "nfkc-clean-v3"
 
 # ---------- 分类 ----------
 UNCLASSIFIED = "未分类"
-META_DIR = Path(os.environ.get("KB_META_DIR", str(Path(__file__).resolve().parents[2] / "meta")))
+def _validated_meta_dir() -> Path:
+    """`KB_META_DIR` 必须是绝对路径且不能是占位符（2026-12-22 第三批）。
+
+    旧实现直接 `Path(os.environ.get(...))`：相对路径随 cwd 漂移、占位符字面量会被当真。
+    `meta/schema/*.sql` 正是 001/004/005/007/008 迁移 DDL 的来源——换个目录等于换一套 DDL，
+    库与代码静默分叉（载荷指纹只能发现"变了"，这里先把明显错误的配置挡在导入期）。
+    """
+    raw = os.environ.get("KB_META_DIR")
+    if raw is None:
+        return Path(__file__).resolve().parents[2] / "meta"
+    if "<" in raw or ">" in raw:
+        raise RuntimeError(f"KB_META_DIR 仍是占位符字面量 {raw!r}：请设成真实绝对路径")
+    if not Path(raw).is_absolute():
+        raise RuntimeError(f"KB_META_DIR 必须是绝对路径，当前 {raw!r} 会随 cwd 漂移")
+    return Path(raw)
+
+
+META_DIR = _validated_meta_dir()
 TOPIC_RULES_FILE = META_DIR / "topic_rules.yaml"
 FOLDER_RULES_FILE = META_DIR / "folder_rules.yaml"
 LABEL_SCHEMA_FILE = META_DIR / "label_schema.yaml"     # T21：标签维度定义（prompt/G6 单一来源）

@@ -111,3 +111,42 @@ def test_duplicate_stems_keep_vectors_by_doc_hash(mini_db, monkeypatch):
     rc = cl.run_neighbor_vec(mini_db, dry_run=False)
     assert rc == 0
     assert mini_db.execute("SELECT topic FROM source_documents WHERE doc_hash='h3'").fetchone()[0] == "并发编程"
+
+
+# ---------- 2026-12-22 第三批：单近邻必须近似重复才自动落库 ----------
+
+@pytest.mark.parametrize("cos_value,expect_applied", [(0.9, False), (0.99, True)])
+def test_vec_single_hit_needs_near_duplicate(mini_db, monkeypatch, cos_value, expect_applied):
+    """语义通道单近邻的 conf 恒为 1.0（分母只含命中近邻），不能只靠 conf 放行。
+
+    只有近似重复（cos≥VEC_SINGLE_HIT_MIN_COS=0.95）才允许单近邻自动落库；
+    0.85~0.95 的单近邻提案一律进待人工清单。
+    """
+    import math
+
+    def emb(texts):
+        out = []
+        for t in texts:
+            if "多线程" in t:                      # 目标 h3
+                out.append([1.0, 0.0])
+            elif "并发编程" in t:                  # 唯一近邻 h1
+                out.append([cos_value, math.sqrt(max(0.0, 1 - cos_value ** 2))])
+            else:
+                out.append([0.0, 1.0])             # 与目标正交
+        return out
+
+    monkeypatch.setattr(embed_questions, "embed_texts", emb)
+    assert cl.run_neighbor_vec(mini_db, dry_run=False) == 0
+    got = mini_db.execute(
+        "SELECT topic FROM source_documents WHERE doc_hash='h3'").fetchone()[0]
+    assert (got != "未分类") is expect_applied, (cos_value, got)
+
+
+def test_vote_results_carry_n_hits():
+    """n_hits 必须随结果返回——抽检"单近邻自动落库"的量靠它留痕。"""
+    one = cl.vote_semantic([(0.9, "MySQL", "", "a.pdf")])
+    assert one["n_hits"] == 1 and one["confidence"] == 1.0
+    two = cl.vote_semantic([(0.9, "MySQL", "", "a.pdf"), (0.8, "MySQL", "", "b.pdf")])
+    assert two["n_hits"] == 2
+    assert cl.vote_semantic([])["n_hits"] == 0
+    assert cl.neighbor_vote("a.pdf", "题库", [])["n_hits"] == 0

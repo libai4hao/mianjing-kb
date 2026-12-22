@@ -1,10 +1,58 @@
 # 工程变更日志（CHANGELOG）
 
-> 状态：现行 · 最后更新：2026-12-20 · 适用版本：v2-R3
+> 状态：现行 · 最后更新：2026-12-22 · 适用版本：v2-R3
 >
 > 只记**工程变更**（代码、门禁、依赖、文档结构），不记数据快照——题数、库大小会随重建漂移，
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
+
+## 2026-12-22（评审 P0 修复：重抽治理状态继承、发布后门禁退出码、迁移破坏面、写锁防链接、CLI/门禁死代码）
+
+- **重抽继承 `record_status` 与人工结论（P0-1）**：`extract._prepare_rows_preserving_state` 新增 `status_cols`（`record_status`）并纳入 `select_cols`，按 `q_norm_hash` 继承软退役/排除态；"新 `a_text` 非空"分支不再无条件写 `answer_state='ok'`——旧 `rejected`/`toc_noise` 显式继承（034 不变式不再被一次重抽破坏，`reconcile_record_status` 也不会因状态已被翻回 `ok` 而查不出来）；新行显式写 `record_status='active'`，不留 NULL。`apply_answer_overlays` 追加 `record_status NOT IN ('excluded','retired')` 护栏（覆盖表只补答案，不复活人工结论/退役态）。测试：`tests/test_extract.py` +3、`tests/test_answer_overlay.py` +1。
+- **`refresh` 切换后门禁 FAIL 不再报 PASS（P0-2）**：`_stamp_verify_report` 返回 `verdict=FAIL` 时，`summary.verdict` 置 `VERIFY_FAIL`、发布清单终态改 `published_verify_failed`、退出码返回 1；不回滚（切换已完成，回滚会丢掉已上线的新库）。旧实现无条件 `verdict=PASS` + `return 0`，自动化只看退出码会把"线上库没过门禁"当成发布成功，而 `build/verify_report.json` 写着 FAIL。测试：`tests/test_refresh.py` +1。
+- **破坏性迁移 016 的破坏面全量登记 + 放行/备份进写锁（P0-3）**：`preview_destructive` 新增 `_preview_016_dependents`，把 `question_variants` / `canonical_dependents` / `canonical_questions` 的待删行算进 `unrecoverable_rows`（这些表的 `collection` / `answering_text` 在 `questions` 里没有对应物，删掉不可重建；旧预演只数 `questions`，题行不删时放行门与备份都被跳过）；预演 → 放行判定 → 备份整体移进 `_apply_one` 的 `BEGIN IMMEDIATE` 之内（`_destructive_guard`），不再在锁外判定（旧口径的 TOCTOU：预演读到 0 行 → 不设门不备份 → 别的进程插进重复题 → 锁内 DELETE 照删）。**未改 016 迁移体**——改已发布迁移的函数体会触发 checksum 漂移、已上线库开库即报错。测试：`tests/test_db_migrations.py` +4。
+- **写锁文件防链接（P0-4）**：`kb/wlock.py` 新增 `_reject_link_lock_file`；`write_lock` 在 `os.open` 前后各查一次锁文件是否为符号链接/junction（POSIX 另加 `O_NOFOLLOW`），`inspect_lock` 遇到链接按"无法可靠探测"返回 `(None, None)`。旧实现跟随链接，"写首字节 + `ftruncate`"会截断**链接目标**（预置 `build/locks/kb.lock` 即可破坏任意文件；`_reject_links_below` 只查目录链、从不查最终锁文件）。测试：`tests/test_wlock.py` +3；`tests/test_external_review.py` 的载荷行数钉值 282 → 305——`wlock` 属外发只读审阅单元，**该单元需重跑一次外发审阅**。
+- **`kb reconcile` 崩溃修复（P0-6）**：`reconcile.main()` 改为 `main(argv=None)`，只解析显式传入的 argv（进程内 `main()` 调用不读 `sys.argv`，避免把 pytest 参数当未知参数）；`cli` 分发统一 `entry(rest)`，旧实现 `main()` 无形参 → `kb reconcile` 必 `TypeError`（`python -m` 仍可用，所以长期没被发现）。新增入口守卫：`COMMANDS` 里每个模块的 `main` 必须能接受一个位置参数。测试：`tests/test_entry_guards.py` +2。
+- **`gate --md-dir` 四态台账恢复写入（P0-5）**：旧条件 `not args.no_db and args.audit` 让 `_write_md_dir_ledger` 永不可达（与 docstring、`docs/33` §3 矛盾，按 SOP 跑完以为台账刷新了、其实一行没写）；改为 `--md-dir` 默认写台账、`--no-db` 跳过，台账库不存在时只出报告并告警（不顺势建空 `kb.sqlite`）。测试：`tests/test_gate.py` +3。
+- **验证**：`ruff check mianjing_kb tests scripts` 全绿；`pytest tests -q` 全量通过；`privacy_scan` / `doc_audit` / `consistency_check --docs-only` 均通过。未提交、未推送。
+
+## 2026-12-22（评审第二批 P1：影子库 WAL 收口、RAG 过采样上限、行号坐标统一、外发信任模型）
+
+- **影子库 WAL 收口（P1-10）**：`_checkpoint_shadow` 改为返回原因（`wal_checkpoint(TRUNCATE)` 的 busy 不再被忽略），`_write_publish_manifest` 在 checkpoint 未落干净时拒绝写清单；主路径在 `os.replace` 之前补做影子库 checkpoint + `_remove_shadow_sidecars`（旧实现只有 `--swap-only` 路径清影子侧车）。放在清单 sha256 复核之前：checkpoint 真把帧落回主文件时 sha 会变，随后的复核 fail-closed 拦下。测试：`tests/test_refresh.py` +4（含真实 busy 场景：另一连接钉住 WAL）。
+- **RAG 向量过采样上限（P1-8）**：新增 `_oversample_plan(limit, post)` —— 补采上限按 `max(VEC_MAX_CANDIDATES, 初始 k × VEC_GROW_HEADROOM)` 取，RAG `pool=300`（初始 k=1200）不再被 512 的声明上限截断，补采循环不再是死代码；`vector_search` 新增 `diagnostics` 形参，如实报出 `vec_k` / `vec_short`（池被截断不再静默）。测试：`tests/test_search.py` +3（含 2,000 行、pool=300 的补采回归）。
+- **切题金标行号坐标统一（P1-9）**：`chunk_gold` 的 `line_of` / `_line_col` / `item_bounds` 改用 `line_starts()`（`splitlines(keepends=True)` 口径，与 `chunker._line_starts` 同源），不再只数 `\n`——文本含 `\x0b \x0c \x1c-\x1e \x85 \u2028 \u2029` 时旧口径与 `lines` 下标整体错位，而 holdout 工作纸与 llm_shadow 本来就用 splitlines，人工标注与评分坐标系因此对不上；`predict_lines` 遇这类字符打 stderr 告警。测试：`tests/test_chunk_gold.py` +2。
+- **外发信任模型（P1-7，行为变化）**：新增 `is_trusted_local(base, env)` —— 只有 Ollama 默认端口 11434 的回环端点默认算"本机"，其它回环端口（本机端口转发/隧道，如 `ssh -L`、clash 的 `127.0.0.1:7890`、本地反代到公网）按远程 fail-closed：要求 `LLM_ALLOW_CONTENT_UPLOAD`、执行 `redact`、`require_remote_budget` 生效；确知是本机进程时设 `LLM_TRUST_LOOPBACK=1` 恢复本机待遇。`chat` / `_post` / `cfg_is_local` 统一走该判据，信任开关随 cfg 传递（地址判据仍每次按 base 现算，T99 口径不变）。README 同步。测试：`tests/test_llm_client.py` +3。
+- **外发审阅载荷**：`wlock`（305 行）与 `llm_client`（819 行）两个被审单元本轮都有改动，`tests/test_external_review.py` 钉值已同步，**这两个单元需重跑外发只读审阅**。
+- **验证**：`ruff check mianjing_kb tests scripts` 全绿；`pytest tests -q` 全量通过；`privacy_scan` / `doc_audit` / `consistency_check --docs-only` 均通过。未提交、未推送。
+
+## 2026-12-22（评审复核：两批修复的自查与独立评审收口）
+
+- **写锁句柄级复核（复核 P1-1/P1-3）**：`wlock` 新增 `_assert_fd_matches_path`（`fstat(fd)` vs `lstat(path)` 的 dev/ino），补上 Windows 无 `O_NOFOLLOW` 时"检查后被换成链接"的窗口；`_reject_link_lock_file` 改用 `lstat` 判存在（悬空链接不再被 `exists()` 漏掉，`FileNotFoundError` 视为"还没有文件"、其它 `OSError` 明确报错）；`inspect_lock` 的链接检查提到函数最前面——旧实现对悬空链接返回"无人持锁"，且"本线程已持锁"早退分支会跟随链接读目标内容。测试：`tests/test_wlock.py` +2。
+- **refresh 侧车与清单终态（复核 P1-4/P2-3）**：`--swap-only` 改为先 `_checkpoint_shadow` 再删影子侧车（旧实现直接删 `-wal`，未落回主文件的已提交帧会一起丢）；`_mark_publish_status` 新增 `published_verify_failed` 分支（`publishable=False`）与 `status_history` 状态迁移留痕（同一 build_id 二次标记不再覆盖前一个终态）。测试：`tests/test_refresh.py` +1。
+- **extract 冲突与审计（复核 P1-6/P2-1/P2-2）**：同 `q_norm_hash` 多行 `record_status` 不一致时取最保守的那个（retired > excluded），不再按 qid 大小静默取一条；`loss_report` 新增 `record_status_conflicts` / `record_status_inherited`（被继承的非 active 状态可见）；`record_status` 用 `or "active"` 兜底（显式 None 不再撞 NOT NULL）；`apply_answer_overlays` 护栏扩到 `toc_noise`（原先只挡 `rejected`）。测试：`tests/test_extract.py` +2、`tests/test_answer_overlay.py` +1。
+- **LLM 外发判据收口（复核 P1-1/P1-2）**：`num_ctx` 透传判据与外发授权解耦（按"回环端点"判，本机非 11434 端口不再静默丢上下文窗口）；`LLM_TRUST_LOOPBACK` 升为三态——未设=只信 11434、`1`=信任全部回环、`0`=严格模式连 11434 也不信（防 `ssh -L 11434:…` 把默认端口转发出去）；模块 docstring 同步。测试：`tests/test_llm_client.py` +2。
+- **行号口径与性能（复核 P1-3/P1-5）**：`exotic_line_breaks` 补孤立 `\r`（老 Mac 换行 / PDF 抽取产物，旧口径与 splitlines 的差异源之一，之前不告警）；`chunk_errors` 按文档算一次 `line_starts` 传给 `item_bounds`（原先逐 item 重扫全文，O(N·L)）。
+- **检索上限与诊断（复核 P2-7/P2-8）**：`search` 新增 `VEC_HARD_CAP=4096` 绝对硬顶（系数让上限随请求线性增长，CLI `--limit` 无上界时仍可能逼近全表）；`vec_short` 改名 `vec_pool_short`（与 refresh 的 `kind: "vec_short"` 同名异义）；`hybrid_search` 仅在 `diagnostics` 非 None 时传 kwarg（兼容固定签名替身）。
+- **gate / reconcile（复核 P1-4/P2-10）**：台账库存在性改到写锁内判定，`--audit` 与 `--md-dir` 同口径（库不存在只出报告 + 告警，不建空库）；`reconcile` 的 `__main__` 显式传 `sys.argv[1:]`（`python -m … --xxx` 不再被静默忽略）。
+- **外发审阅载荷**：`wlock`（337 行）与 `llm_client`（833 行）钉值同步，**这两个单元需重跑外发只读审阅**。
+- **验证**：`ruff check mianjing_kb tests scripts` 全绿；`pytest tests -q` 全量通过；`privacy_scan` / `doc_audit` / `consistency_check --docs-only` 均通过。未提交、未推送。
+
+## 2026-12-22（第三批：迁移指纹覆盖 .sql 载荷、人工背书主体强制、近邻置信门）
+
+- **迁移指纹覆盖 `meta/schema/*.sql`（P1-12）**：`schema_version` 新增 `payload_checksum` 列；`MIGRATION_PAYLOADS` 登记真正 `exec_script(_read_schema(...))` 的 5 个版本（001/004/005/007/008；003 是纯 ALTER、`meta/schema/003_source_spans.sql` 没有被任何迁移读取，不登记）。开库时比对：载荷变了而版本号没升 → 报错（确知库结构与新 DDL 一致时可设 `KB_ALLOW_PAYLOAD_DRIFT=1` 降级成告警）；历史行首次开库补记指纹，并明说"补记前的漂移无法追溯"。`KB_META_DIR` 改走绝对路径/占位符校验（原先相对路径随 cwd 漂移、占位符字面量会被当真）。**未改 `_migration_checksum`**——改它会让所有已上线库的函数体指纹失配、开库即报错。测试：`tests/test_db_migrations.py` +4。
+- **人工背书主体强制（P2-13，CLI 行为变化）**：新增 `kb/attribution.py`——`require_confirmer` 要求显式且可归因（拒绝 `human` / `assistant-review` / `unattributed` 等占位值），`require_annotator` 要求显式（agent 批次可写 `assistant-review`）。`batch_label --annotator` 默认值从 `"human"` 改为空，`--golden-load` / `--golden-confirm` 缺主体整批拒绝；`answer_backfill --accept` / `answer_review --apply` 去掉 `git config user.name` 回落，必须显式 `--confirmer`（CLI 缺参数退出码 2）。测试：`tests/test_attribution.py`（新）、`test_batch_label.py` +2、`test_answer_backfill.py` +2；既有调用点补显式主体。
+- **classify 近邻置信门（P1-11）**：`neighbor_vote` / `vote_semantic` 结果新增 `n_hits`（进清单与摘要，含 `single_hit_auto` 计数）；语义通道单近邻必须近似重复（cos≥`VEC_SINGLE_HIT_MIN_COS`=0.95）才自动落库，多近邻仍按 cos≥0.85 + conf≥0.6。标题 Jaccard 通道口径不变（单近邻本就靠 `best_jac≥0.9` 的"同题双格式"把关），但把"conf 分母只含命中近邻、单近邻恒为 1.0"写进 docstring 并留痕。测试：`tests/test_classify_vec.py` +3。
+- **文档**：`docs/33` §4.1 增 `attribution.py`、§4.2 标注 classify 新门槛、§7 测试地图增 `test_attribution.py`。
+- **验证**：`ruff check mianjing_kb tests scripts` 全绿；`pytest tests -q` 全量通过；`privacy_scan` / `doc_audit` / `consistency_check --docs-only` 均通过。未提交、未推送。
+
+## 2026-12-22（第三批收尾：现行 SOP/规格补齐显式主体参数 + `--manual-import` 纳入主体必填）
+
+- **扫描结论（三入口调用点）**：`scripts/` 与 `.github/workflows/` 没有调用 `--golden-load`/`--golden-confirm`/`answer_backfill --accept`/`answer_review --apply` 的脚本；程序化调用只在 `mianjing_kb/` 内部（`batch_label` CLI、`answer_review` → `ab.accept`）。需要补主体参数的是**现行文档里的可复制命令**与一处脚本输出提示。
+- **`--manual-import` 纳入写库主体必填（CLI 行为变化，补齐 P2-13 漏网）**：第三批把 CLI `--annotator` 默认值改为空串，但 `manual_import()` 形参仍带默认 `"human"` 且 CLI 直接透传——漏传 `--annotator` 会写 `model="human:"`（空标注人）。现改为 `manual_import(conn, path, annotator="")` 并在入口调用 `attribution.require_annotator`（缺主体返回 `ok=false`、退出码 1、不写库；人工写姓名，agent 产出的批次写 `assistant-review`），`model="human:<annotator>"` 原样落库；`--annotator` 的帮助文案补上 `--manual-import`。测试：`tests/test_taxonomy.py` 改 2 例（补 `annotator`、断言 `model`）+ 新增 `test_manual_import_requires_explicit_annotator`（函数缺省与 CLI 漏传都拒绝、带主体写入 `human:张三`）。
+- **脚本提示**：`scripts/golden_todo_csv.py --to-json` 输出的 `next` 改为 `python -m mianjing_kb.batch_label --golden-load <out> --annotator <写库主体>`（旧提示缺 `--annotator` 会直接整批拒绝）；docstring 同步。
+- **现行文档补齐**：`docs/15` §3.8 金标命令块补 `--annotator <写库主体>` + 主体必填口径；`docs/19` 图与口径（金标/答案治理两处）；`docs/26` 回灌命令改 `--annotator <写库主体>`（必填，去掉 `[--annotator 姓名]` 可选写法）；`docs/33` 入口表 / 模块表 / 数据表三处；`docs/49` 补「人工背书主体必填」；`docs/71` FR-07.3 / FR-07.6 / FR-08.4 与验收清单；`docs/72` §2.5 / §3.3。模块用法 docstring（`answer_backfill` / `answer_review` / `batch_label`）同步。
+- **不改写的历史记录**：`docs/29` 里 2026-12-16 的实跑命令、`docs/62` / `docs/68` / `docs/70` 的执行记录是当时的留痕（例如 `answer_review --apply --source review-fact-20261216` 未带 `--confirmer`），保持原样；按 2026-12-22 之后的口径重跑时须自行补 `--confirmer`/`--annotator`。
+- **验证**：`ruff check mianjing_kb tests scripts` 全绿；`pytest tests -q` 全量通过；`privacy_scan` / `doc_audit` / `consistency_check --docs-only` / `chunk_regress --fixtures` 均通过。
 
 ## 2026-12-20（Review P3 收尾：临时文件龄期保护、G9 告警待处理事件）
 

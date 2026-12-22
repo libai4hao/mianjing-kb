@@ -974,3 +974,82 @@ def test_post_non_json_body_is_retryable_error(monkeypatch):
            "allow_content_upload": True}
     st, resp = lc._post(cfg, {})
     assert st == 0 and "error" in resp
+
+
+# ---------------- 2026-12-22 评审 P1-7：回环 ≠ 本机可信进程 ----------------
+
+def test_loopback_port_forward_is_treated_as_remote(monkeypatch):
+    """端口转发/隧道（ssh -L、clash 127.0.0.1:7890、本地反代）必须按远程处理。
+
+    旧判据只看地址是否回环，于是同时绕过三道闸：不要求 LLM_ALLOW_CONTENT_UPLOAD、
+    不做 redact、require_remote_budget 直接 return。
+    """
+    assert lc.is_local_endpoint("http://127.0.0.1:7890/v1") is True       # 地址仍是回环
+    assert lc.is_trusted_local("http://127.0.0.1:7890/v1", {}) is False
+    assert lc.is_trusted_local("http://127.0.0.1:11434/v1", {}) is True    # Ollama 默认端口
+    assert lc.is_trusted_local("http://127.0.0.1:7890/v1",
+                               {"LLM_TRUST_LOOPBACK": "1"}) is True
+
+    calls = []
+    monkeypatch.setattr(lc, "_post", lambda cfg, payload: calls.append(payload) or (200, {}))
+    cfg = resolve_config(env={"LLM_BASE": "http://127.0.0.1:7890/v1"})
+    assert cfg["local_endpoint"] is False
+    # 闸一：外发授权
+    with pytest.raises(ConfigError, match="LLM_ALLOW_CONTENT_UPLOAD"):
+        chat(cfg, "s", "u", retries=1)
+    assert calls == []                                                     # 一个字节都不发
+    # 闸二：预算守卫
+    with pytest.raises(ConfigError, match="价格"):
+        lc.require_remote_budget(cfg, 10.0)
+
+
+def test_untrusted_loopback_is_redacted_when_upload_allowed(monkeypatch):
+    """闸三：即便显式授权外发，回环转发端点也必须走脱敏（旧实现回环一律不脱敏）。"""
+    calls = []
+    monkeypatch.setattr(lc, "_post", lambda cfg, payload: calls.append(payload) or
+                        (200, {"choices": [{"message": {"content": "ok"}}], "usage": {}}))
+    cfg = resolve_config(env={"LLM_BASE": "http://127.0.0.1:7890/v1",
+                              "LLM_ALLOW_CONTENT_UPLOAD": "1"})
+    phone = "13812345678"          # privacy-scan: allow 合成号码
+    chat(cfg, "s", f"联系人手机 {phone}", retries=1)
+    assert phone not in calls[0]["messages"][1]["content"]
+
+
+def test_trust_loopback_env_restores_local(monkeypatch):
+    """确知是本机进程时，LLM_TRUST_LOOPBACK=1 恢复"本机"待遇（不外发、不脱敏、不设预算）。"""
+    calls = []
+    monkeypatch.setattr(lc, "_post", lambda cfg, payload: calls.append(payload) or
+                        (200, {"choices": [{"message": {"content": "ok"}}], "usage": {}}))
+    cfg = resolve_config(env={"LLM_BASE": "http://127.0.0.1:8080/v1",
+                              "LLM_TRUST_LOOPBACK": "1"})
+    assert cfg["local_endpoint"] is True
+    assert chat(cfg, "s", "u", retries=1)["text"] == "ok"
+    lc.require_remote_budget(cfg, 0.0)
+
+
+def test_strict_mode_distrusts_default_ollama_port(monkeypatch):
+    """2026-12-22 复核 P1-2：LLM_TRUST_LOOPBACK=0 连 11434 也不信（防 ssh -L 11434:…）。"""
+    calls = []
+    monkeypatch.setattr(lc, "_post", lambda cfg, payload: calls.append(payload) or (200, {}))
+    cfg = resolve_config(env={"LLM_TRUST_LOOPBACK": "0"})
+    assert cfg["base"].endswith(":11434/v1")
+    assert cfg["local_endpoint"] is False
+    with pytest.raises(ConfigError, match="LLM_ALLOW_CONTENT_UPLOAD"):
+        chat(cfg, "s", "u", retries=1)
+    assert calls == []
+
+
+def test_num_ctx_still_passed_for_loopback_non_default_port(monkeypatch):
+    """2026-12-22 复核 P1-1：num_ctx 判据是"回环端点"，与外发授权解耦。
+
+    本机非 11434 端口的推理服务即使按远程处理（需授权+脱敏），options.num_ctx 也不能
+    被静默丢掉——否则上下文窗口悄悄退回服务端默认。
+    """
+    seen = []
+    monkeypatch.setattr(lc, "_post", lambda cfg, payload: seen.append(payload) or
+                        (200, {"choices": [{"message": {"content": "ok"}}], "usage": {}}))
+    cfg = resolve_config(env={"LLM_BASE": "http://127.0.0.1:8080/v1",
+                              "LLM_ALLOW_CONTENT_UPLOAD": "1", "LLM_NUM_CTX": "8192"})
+    assert cfg["local_endpoint"] is False           # 按远程处理
+    chat(cfg, "s", "u", retries=1)
+    assert seen[-1]["options"] == {"num_ctx": 8192}

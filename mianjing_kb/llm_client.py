@@ -5,6 +5,9 @@
     LLM_PROVIDER     local | online（默认 local；只决定 base/并发/超时的缺省，不决定是否外发）
     LLM_BASE         local: http://127.0.0.1:11434/v1 | online: https://api.deepseek.com/v1
                      非回环地址一律按"内容离开本机"处理：需 LLM_ALLOW_CONTENT_UPLOAD=1 且上传前脱敏
+                     回环地址也不等于"本机可信进程"（端口转发/隧道同样是回环）：只有 Ollama 默认
+                     端口 11434 默认可信；其它回环端口按远程处理，LLM_TRUST_LOOPBACK=1 信任全部
+                     回环、=0 连 11434 也不信（严格模式）
     LLM_KEY          online 必填（用户级环境变量，绝不进 git；local 留空）
     LLM_ALLOW_CONTENT_UPLOAD=1  显式同意把已脱敏文本发送到非本地 endpoint；默认拒绝
     LLM_MODEL        local: qwen3.5:4b | online: deepseek-flash
@@ -176,6 +179,8 @@ def is_local_endpoint(base: str) -> bool:
     """目标地址是否为本机回环（localhost / 127.0.0.0/8 / ::1）。
 
     判定以实际地址为准：非回环一律按"内容会离开本机"处理，与 provider 叫什么无关。
+    注意这只是**地址**判据，不等于"本机可信进程"——端口转发/隧道同样是回环地址，
+    外发边界请用 `is_trusted_local`（2026-12-22 评审 P1-7）。
     """
     host = _endpoint_host(base).strip("[]").lower()
     if host in _LOOPBACK_NAMES:
@@ -184,6 +189,56 @@ def is_local_endpoint(base: str) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:              # 域名（api.deepseek.com 等）→ 远程
         return False
+
+
+TRUSTED_LOCAL_PORT = 11434          # Ollama 默认端口：默认唯一信任的本机端点
+TRUST_LOOPBACK_ENV = "LLM_TRUST_LOOPBACK"
+
+
+def _endpoint_port(base: str) -> int | None:
+    try:
+        return urlsplit(base).port
+    except ValueError:
+        return None
+
+
+def is_trusted_local(base: str, env: dict | None = None) -> bool:
+    """回环地址 **且** 是可信本机进程，才算"内容不出本机"（2026-12-22 评审 P1-7）。
+
+    旧判据只看地址：本机端口转发（`ssh -L`、clash/v2ray 的 `127.0.0.1:7890`、本地 nginx
+    反代到公网）同样是回环地址，于是同时绕过三道闸——不要求 `LLM_ALLOW_CONTENT_UPLOAD`、
+    不做 `redact`、`require_remote_budget` 直接 return，题库原文整包出网且不留预算账。
+
+    `LLM_TRUST_LOOPBACK` 三态：
+      - 未设（缺省）：只有 Ollama 默认端口 11434 可信，其余回环按远程（fail-closed）；
+      - `1`：信任任意回环端点（本机其它端口的推理服务）；
+      - `0`：严格模式——连 11434 也不信（防 `ssh -L 11434:…` 这类把默认端口转发出去的场景）。
+
+    局限：端口不是进程身份证明，缺省口径下"11434 上的隧道"仍会被信任；要完全闭合需
+    `LLM_TRUST_LOOPBACK=0`（复核 P1-2）。
+    """
+    if not is_local_endpoint(base):
+        return False
+    e = env if env is not None else os.environ
+    raw = e.get(TRUST_LOOPBACK_ENV)
+    if raw:
+        return _parse_bool(TRUST_LOOPBACK_ENV, raw)     # 1 → 全信；0 → 全不信
+    return _endpoint_port(base) == TRUSTED_LOCAL_PORT
+
+
+def _trust_env(cfg: dict | None) -> dict | None:
+    """把 cfg 里解析好的信任开关还原成 env 形态（缺字段时返回 None → 读 os.environ）。
+
+    `resolve_config(env=...)` 允许传入环境字典（测试/脚本），而 `chat` / `_post` /
+    `cfg_is_local` 只拿到 cfg——信任开关必须跟着 cfg 走，否则"解析时放行、调用时按
+    os.environ 判远程"。地址判据仍然每次按 base 现算（T99：缓存标志顶不掉守卫）。
+    """
+    if cfg is not None and "trust_loopback" in cfg:
+        flag = cfg["trust_loopback"]
+        if flag is None:
+            return {}                                  # 缺省：按端口规则
+        return {TRUST_LOOPBACK_ENV: "1" if flag else "0"}
+    return None
 
 
 def resolve_config(env: dict | None = None) -> dict:
@@ -228,7 +283,14 @@ def resolve_config(env: dict | None = None) -> dict:
         raise ConfigError(
             f"LLM_THINKING 只允许 enabled|disabled，当前: {cfg['thinking']!r}")
     # 外发边界以实际 endpoint 判定：local + 远程 LLM_BASE 同样属于外发。
-    cfg["local_endpoint"] = is_local_endpoint(cfg["base"])
+    # 2026-12-22 评审 P1-7：回环但非 Ollama 默认端口（端口转发/隧道）同样按外发处理。
+    raw_trust = e.get(TRUST_LOOPBACK_ENV)
+    cfg["trust_loopback"] = _parse_bool(TRUST_LOOPBACK_ENV, raw_trust) if raw_trust else None
+    cfg["local_endpoint"] = is_trusted_local(cfg["base"], e)
+    if is_local_endpoint(cfg["base"]) and not cfg["local_endpoint"]:
+        print(f"[warn] {cfg['base']} 是回环地址但端口不是 Ollama 默认 {TRUSTED_LOCAL_PORT}："
+              "本轮按远程处理（需 LLM_ALLOW_CONTENT_UPLOAD + 脱敏 + 预算）。"
+              f"确认它是本机进程后设 {TRUST_LOOPBACK_ENV}=1。", file=sys.stderr)
     if provider == "online" and not cfg["key"]:
         raise ConfigError(
             "online provider 需要 API key：请设用户级环境变量 LLM_KEY "
@@ -246,7 +308,7 @@ def cfg_is_local(cfg: dict) -> bool:
     """
     base = (cfg.get("base") or "").strip()
     if base:
-        return is_local_endpoint(base)
+        return is_trusted_local(base, _trust_env(cfg))
     # 没有 base：显式 local_endpoint=False 仍按远程（fail-closed，整库补答这类入口靠它拦）；
     # 缺省则视为纯规则/离线配置（没有端点可外发）。
     flag = cfg.get("local_endpoint")
@@ -574,10 +636,11 @@ def _post(cfg: dict, payload: dict) -> tuple[int, dict]:
     网络出口处的最后一道闸：非回环地址且没有内容外发授权，直接拒绝，不发一个字节。
     3xx 不跟随：重定向等于换出口，授权与凭据都不再成立。
     """
-    if not is_local_endpoint(cfg["base"]) and not cfg.get("allow_content_upload", False):
+    if not is_trusted_local(cfg["base"], _trust_env(cfg)) and not cfg.get("allow_content_upload", False):
         raise ConfigError(
-            f"LLM_BASE 指向非本地地址（{cfg['base']}），上传题库内容需显式授权："
-            "确认风险后设置 LLM_ALLOW_CONTENT_UPLOAD=1，再重新启动命令。")
+            f"LLM_BASE（{cfg['base']}）不是可信本机端点，上传题库内容需显式授权："
+            "确认风险后设置 LLM_ALLOW_CONTENT_UPLOAD=1，再重新启动命令。"
+            f"（回环但非 {TRUSTED_LOCAL_PORT} 端口时，确知是本机进程可设 {TRUST_LOOPBACK_ENV}=1）")
     req = urllib.request.Request(
         cfg["base"] + "/chat/completions",
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -662,12 +725,13 @@ def chat(cfg: dict, system: str, user: str, *, json_mode: bool = False,
     降级链：429/5xx/超时/网络 → 指数退避重试。"解析失败换强化 prompt 重试"发生在
     chat_json 层，本函数不解析 JSON。
     """
-    remote = not is_local_endpoint(cfg["base"])
+    remote = not is_trusted_local(cfg["base"], _trust_env(cfg))
     if remote and not cfg.get("allow_content_upload", False):
         raise ConfigError(
-            f"LLM_BASE 指向非本地地址（{cfg['base']}），题库内容会离开本机；"
+            f"LLM_BASE（{cfg['base']}）不是可信本机端点，题库内容会离开本机；"
             "确认外发风险后显式设置 LLM_ALLOW_CONTENT_UPLOAD=1，再重新启动命令。"
-            "（只看实际地址，不看 LLM_PROVIDER）")
+            f"（只看实际地址与端口，不看 LLM_PROVIDER；回环但非 {TRUSTED_LOCAL_PORT} 端口时，"
+            f"确知是本机进程可设 {TRUST_LOOPBACK_ENV}=1）")
     # 最终网络边界再次脱敏，避免新增调用方绕过 batch_label 的预处理。
     # 该规则只覆盖可识别格式，不构成自由文本匿名化保证。
     outbound_system = redact(system)[0] if remote else system
@@ -709,7 +773,10 @@ def chat(cfg: dict, system: str, user: str, *, json_mode: bool = False,
         # （OLLAMA_KEEP_ALIVE），客户端不实现——docs/13:76
         # options 是 Ollama 原生字段，OpenAI 兼容端点遇未知键可能直接 400 → 只对回环端点透传。
         # 判据与其余外发判断一致：看实际地址（T110），不看 LLM_PROVIDER 标签。
-        if cfg.get("num_ctx") and not remote:
+        # 2026-12-22 复核 P1-1：`num_ctx` 的判据是"回环端点"（T110：options 是 Ollama 原生
+        # 字段，非回环端点带上去可能 400），与外发授权判据解耦——否则本机非 11434 端口的
+        # 推理服务即使显式授权外发，也会静默丢掉上下文窗口设置。
+        if cfg.get("num_ctx") and is_local_endpoint(cfg["base"]):
             payload["options"] = {"num_ctx": cfg["num_ctx"]}
         t0 = time.perf_counter()
         _rate_wait(cfg)

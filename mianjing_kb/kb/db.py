@@ -1089,7 +1089,7 @@ def _begin_immediate(conn: sqlite3.Connection, retries: int = BEGIN_RETRIES) -> 
 
 
 def _ensure_schema_version(conn: sqlite3.Connection) -> None:
-    """保证 schema_version 存在且带 checksum 列（M9）。
+    """保证 schema_version 存在且带 checksum / payload_checksum 列（M9 + 2026-12-22 第三批）。
 
     `_apply_one` 会被测试/工具直接调用（自己建两列表的场景），所以补列不能只放在
     `_apply_migrations` 里，否则那条路径 INSERT checksum 会 OperationalError。
@@ -1101,21 +1101,78 @@ def _ensure_schema_version(conn: sqlite3.Connection) -> None:
         # 老库/手工库补列；历史版本的 checksum 留 NULL（当时应用的是哪份迁移体已不可考，
         # 回填当前源码指纹会给出"未漂移"的假保证）。
         conn.execute("ALTER TABLE schema_version ADD COLUMN checksum TEXT")
+    if not _column_exists(conn, "schema_version", "payload_checksum"):
+        # .sql 载荷指纹（与函数体指纹并列）：历史行留 NULL，由 `_apply_migrations`
+        # 在首次开库时补记并告警（补记前的漂移无法追溯）。
+        conn.execute("ALTER TABLE schema_version ADD COLUMN payload_checksum TEXT")
 
 
-def _apply_one(conn: sqlite3.Connection, version: str, fn) -> str:
-    """应用单个迁移：事务内二次校验版本 → 执行 → 记账 → 提交。返回 applied/already。"""
+# 2026-12-22 第三批：哪些迁移的 DDL 来自 `meta/schema/*.sql`（函数体指纹覆盖不到）。
+# 只登记真正 `exec_script(_read_schema(...))` 的版本——003 的迁移体是纯 ALTER，
+# `meta/schema/003_source_spans.sql` 没有被任何迁移读取，不登记。
+MIGRATION_PAYLOADS: dict[str, tuple[str, ...]] = {
+    "001_init": ("001_init.sql",),
+    "004_questions": ("004_questions.sql",),
+    "005_labels_staging": ("005_labels_staging.sql",),
+    "007_label_facts": ("007_label_facts.sql",),
+    "008_golden_labels": ("008_golden_labels.sql",),
+}
+ALLOW_PAYLOAD_DRIFT_ENV = "KB_ALLOW_PAYLOAD_DRIFT"
+
+
+def _payload_checksum(version: str) -> str | None:
+    """迁移的 .sql 载荷指纹（内容 sha256 前 16 位）；无载荷的版本返回 None。
+
+    读不到载荷文件直接报错——载荷缺失本身就是"代码与库会分叉"的信号。
+    """
+    names = MIGRATION_PAYLOADS.get(version)
+    if not names:
+        return None
+    h = hashlib.sha256()
+    for name in names:
+        p = SCHEMA_FILE.parent / name
+        try:
+            text = p.read_text(encoding="utf-8")
+        except OSError as ex:
+            raise RuntimeError(
+                f"迁移 {version} 的 .sql 载荷读不到：{p}（{type(ex).__name__}: {ex}）") from ex
+        h.update(name.encode("utf-8") + b"\0" + text.encode("utf-8") + b"\0")
+    return h.hexdigest()[:16]
+
+
+def _stored_payload_checksum(conn: sqlite3.Connection, version: str) -> str | None:
+    try:
+        row = conn.execute("SELECT payload_checksum FROM schema_version WHERE version=?",
+                           (version,)).fetchone()
+    except sqlite3.OperationalError:          # 极老库还没补列
+        return None
+    return (row[0] if row else None) or None
+
+
+def _payload_drift_allowed() -> bool:
+    return os.environ.get(ALLOW_PAYLOAD_DRIFT_ENV, "").strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
+def _apply_one(conn: sqlite3.Connection, version: str, fn, *,
+               before_apply=None) -> str:
+    """应用单个迁移：事务内二次校验版本 → 执行 → 记账 → 提交。返回 applied/already。
+
+    `before_apply` 在写锁内、迁移体执行前跑（破坏性迁移的预演/放行/备份用它）。
+    """
     _begin_immediate(conn)
     try:
         _ensure_schema_version(conn)
         if _version_applied(conn, version):      # 锁内二次校验：别的进程可能刚跑完
             conn.commit()
             return "already"
+        if before_apply is not None:
+            before_apply(conn)
         fn(conn)
-        conn.execute("INSERT INTO schema_version (version, applied_at, checksum) "
-                     "VALUES (?, ?, ?)",
+        conn.execute("INSERT INTO schema_version "
+                     "(version, applied_at, checksum, payload_checksum) VALUES (?, ?, ?, ?)",
                      (version, datetime.now().strftime(NOW_FMT),
-                      _migration_checksum(fn)))
+                      _migration_checksum(fn), _payload_checksum(version)))
         conn.commit()
         return "applied"
     except BaseException:
@@ -1125,7 +1182,9 @@ def _apply_one(conn: sqlite3.Connection, version: str, fn) -> str:
 
 DESTRUCTIVE_MIGRATIONS = {
     "016_stable_question_keys":
-        "按 q_key 去重：同一文档内同题只留答案最长的一行，其余 DELETE（不可逆）",
+        "按 q_key 去重：同一文档内同题只留答案最长的一行，其余 DELETE（不可逆）；"
+        "同时删除 question_variants / canonical_dependents / canonical_questions 里"
+        "对不上存活题的行（这些表的 collection 等列在 questions 里没有对应物，不可重建）",
 }
 ALLOW_DESTRUCTIVE_ENV = "KB_ALLOW_DESTRUCTIVE_MIGRATION"
 
@@ -1160,9 +1219,69 @@ def preview_destructive(conn: sqlite3.Connection, version: str) -> dict | None:
     groups = conn.execute(
         f"SELECT COUNT(*) FROM (SELECT {expr} AS k FROM questions "
         f"GROUP BY k HAVING COUNT(*)>1)").fetchone()[0]
-    return {"version": version, "reason": DESTRUCTIVE_MIGRATIONS[version],
-            "questions": total, "unique_keys": uniq, "duplicate_groups": groups,
-            "rows_to_delete": total - uniq}
+    out = {"version": version, "reason": DESTRUCTIVE_MIGRATIONS[version],
+           "questions": total, "unique_keys": uniq, "duplicate_groups": groups,
+           "rows_to_delete": total - uniq}
+    if version == "016_stable_question_keys":
+        out.update(_preview_016_dependents(conn, expr))
+    return out
+
+
+def _preview_016_dependents(conn: sqlite3.Connection, expr: str) -> dict:
+    """预演 016 在 questions 之外还会删掉多少行（2026-12-22 评审 P0-3）。
+
+    016 除了按 q_key 去重删题行，还会删：
+      - `question_variants` 里 q_key 回填不上、或指向已删题的行；
+      - `canonical_dependents`（表形态时）里 q_key 不在存活题集的行；
+      - `canonical_questions` 里不再有任何存活 variant 的簇。
+    `question_variants` 的 `collection` / `answering_text` 等列在 `questions` 里没有
+    对应物，删掉不可重建——旧预演只数 questions，放行门与备份都漏了这一段，
+    等于"门禁通过、备份照做、variant 静默丢"。
+
+    判定口径与 016 的语句一一对应（去重取代表行的 ROW_NUMBER 规则、
+    `CAST(q.seq AS TEXT)=question_no` 的回填比较、删除用的 NOT IN 语义），
+    只读、不改库。
+    """
+    out = {"variants_rows_to_delete": 0, "dependents_rows_to_delete": 0,
+           "canonical_rows_to_delete": 0, "unrecoverable_rows": 0}
+    kinds = {r[0]: r[1] for r in conn.execute(
+        "SELECT name, type FROM sqlite_master WHERE name IN "
+        "('question_variants','canonical_dependents','canonical_questions')")}
+    if "question_variants" not in kinds:
+        return out
+    vcols = {r[1] for r in conn.execute("PRAGMA table_info(question_variants)")}
+    cte = ("WITH ranked AS (SELECT qid, doc_hash, seq, {expr} AS k, "
+           "ROW_NUMBER() OVER (PARTITION BY {expr} "
+           "ORDER BY LENGTH(COALESCE(a_text,'')) DESC, qid) AS rn FROM questions), "
+           "keepers AS (SELECT qid, doc_hash, seq, k AS q_key FROM ranked WHERE rn=1) "
+           ).format(expr=expr)
+    # 016 的回填：q_key 为空的行按 (doc_hash, CAST(seq AS TEXT)=question_no) 找题；
+    # 已有 q_key 的行不回填，删除时只按"是否还在存活题集里"判。
+    if "q_key" in vcols:
+        survives = ("((COALESCE(v.q_key,'')<>'' AND v.q_key IN (SELECT q_key FROM keepers)) "
+                    "OR (COALESCE(v.q_key,'')='' AND EXISTS (SELECT 1 FROM keepers q "
+                    "WHERE q.doc_hash=v.doc_hash AND CAST(q.seq AS TEXT)=v.question_no)))")
+    else:
+        survives = ("EXISTS (SELECT 1 FROM keepers q WHERE q.doc_hash=v.doc_hash "
+                    "AND CAST(q.seq AS TEXT)=v.question_no)")
+    out["variants_rows_to_delete"] = conn.execute(
+        cte + f"SELECT COUNT(*) FROM question_variants v WHERE NOT ({survives})"
+    ).fetchone()[0]
+    if kinds.get("canonical_dependents") == "table":
+        out["dependents_rows_to_delete"] = conn.execute(
+            cte + "SELECT COUNT(*) FROM canonical_dependents d "
+                  "WHERE d.q_key NOT IN (SELECT q_key FROM keepers)"
+        ).fetchone()[0]
+    if "canonical_questions" in kinds:
+        # 016 在删完 variants 之后才删 canonical_questions，这里用"存活 variant"同口径。
+        out["canonical_rows_to_delete"] = conn.execute(
+            cte + "SELECT COUNT(*) FROM canonical_questions c WHERE c.canonical_id NOT IN "
+                  f"(SELECT DISTINCT v.canonical_id FROM question_variants v WHERE {survives})"
+        ).fetchone()[0]
+    out["unrecoverable_rows"] = (out["variants_rows_to_delete"]
+                                 + out["dependents_rows_to_delete"]
+                                 + out["canonical_rows_to_delete"])
+    return out
 
 
 def _destructive_allowed() -> bool:
@@ -1170,10 +1289,48 @@ def _destructive_allowed() -> bool:
         "1", "true", "yes", "on"}
 
 
+def _destructive_guard(version: str):
+    """破坏性迁移的预演 → 放行判定 → 备份，必须在写锁内、事务里做（2026-12-22 评审 P0-3）。
+
+    旧实现把这一段放在 `_apply_one` 之前（锁外）：预演读到"0 行要删"就不设门、不备份，
+    随后别的进程（extract 持 kb 锁写 questions）插进重复题，锁内的 DELETE 照样执行——
+    门禁与备份都形同虚设。放进 `BEGIN IMMEDIATE` 之后，预演数字才是权威的。
+    备份用独立只读连接（`backup_db` 走 ro_uri + backup API），在 RESERVED 锁下可读，
+    拿到的是迁移前的已提交快照。
+    """
+    def guard(conn: sqlite3.Connection) -> None:
+        pv = preview_destructive(conn, version)
+        if not pv:
+            return
+        to_delete = int(pv.get("rows_to_delete") or 0) + int(pv.get("unrecoverable_rows") or 0)
+        if to_delete <= 0:
+            return
+        if not _destructive_allowed():
+            extra = ""
+            if pv.get("unrecoverable_rows"):
+                extra = (f"、variants {pv['variants_rows_to_delete']} 行"
+                         f"、dependents {pv['dependents_rows_to_delete']} 行"
+                         f"、canonical {pv['canonical_rows_to_delete']} 行"
+                         "（这几张表的列在 questions 里没有对应物，删掉不可重建）")
+            raise RuntimeError(
+                f"破坏性迁移 {version} 需要显式放行：{pv['reason']}；"
+                f"预演 {pv['questions']} 题 / 唯一键 {pv['unique_keys']} / "
+                f"重复组 {pv['duplicate_groups']} / 将删除题行 {pv['rows_to_delete']} 行"
+                f"{extra}。"
+                f"先 `python -m mianjing_kb.rehearse_migrate --db <库>` 复核，"
+                f"确认后设 {ALLOW_DESTRUCTIVE_ENV}=1 再连库（迁移前自动备份到 backups/）")
+        path = _db_file(conn)
+        if path is not None and path.exists():
+            backup = backup_db(path)
+            print(f"[migrate] 破坏性迁移 {version} 前已备份：{backup}")
+    return guard
+
+
 def _apply_migrations(conn: sqlite3.Connection) -> None:
     _ensure_schema_version(conn)
     conn.commit()
     applied = {r[0] for r in conn.execute("SELECT version FROM schema_version")}
+    payload_backfill: list[tuple[str, str]] = []
     for version, fn in MIGRATIONS:
         if version in applied:
             # M8：已应用且指纹一致 → 不进写锁（旧实现每次开库都对 20 个迁移各抢一次
@@ -1184,24 +1341,43 @@ def _apply_migrations(conn: sqlite3.Connection) -> None:
                     f"迁移 {version} 的迁移体已变更但版本号未升（库内指纹 {stored} != "
                     f"当前 {_migration_checksum(fn)}）：老库不会重跑该迁移，代码与库会静默分叉；"
                     "请新增一个版本号承载改动，不要原地改已发布迁移的函数体")
+            # 2026-12-22 第三批：.sql 载荷指纹。旧实现只覆盖 Python 函数体，
+            # `meta/schema/*.sql`（001/004/005/007/008 的实际 DDL）与 KB_META_DIR 指向
+            # 都不受保护——改了列定义或换了 schema 目录，已上线库开库不报错、代码与库静默分叉。
+            stored_payload = _stored_payload_checksum(conn, version)
+            cur_payload = _payload_checksum(version)
+            if stored_payload is None:
+                if cur_payload is not None:
+                    payload_backfill.append((version, cur_payload))
+            elif cur_payload != stored_payload:
+                why = (f"迁移 {version} 的 .sql 载荷已变更但版本号未升"
+                       f"（库内指纹 {stored_payload} != 当前 {cur_payload}）："
+                       f"meta/schema/{'/'.join(MIGRATION_PAYLOADS.get(version, ()))} 被改动，"
+                       "老库不会重跑该迁移，代码与库会静默分叉。")
+                if not _payload_drift_allowed():
+                    raise RuntimeError(
+                        why + "已发布迁移的 DDL 不要原地改——新增一个版本号承载改动；"
+                        f"若确认库结构与新 DDL 一致，可设 {ALLOW_PAYLOAD_DRIFT_ENV}=1 "
+                        "临时放行（只告警），或手工 UPDATE schema_version SET payload_checksum=… 重新盖章")
+                print(f"[migrate][warn] {why}已按 {ALLOW_PAYLOAD_DRIFT_ENV}=1 放行",
+                      file=sys.stderr)
             continue
         if version in DESTRUCTIVE_MIGRATIONS:
-            # C3：破坏性迁移不再"开库即执行"。先只读预演，有行要删就必须显式放行，
-            # 放行后先热备份再动库——误连一个老库不该静默删掉题行。
-            pv = preview_destructive(conn, version)
-            if pv and pv["rows_to_delete"] > 0:
-                if not _destructive_allowed():
-                    raise RuntimeError(
-                        f"破坏性迁移 {version} 需要显式放行：{pv['reason']}；"
-                        f"预演 {pv['questions']} 题 / 唯一键 {pv['unique_keys']} / "
-                        f"重复组 {pv['duplicate_groups']} / 将删除 {pv['rows_to_delete']} 行。"
-                        f"先 `python -m mianjing_kb.rehearse_migrate --db <库>` 复核，"
-                        f"确认后设 {ALLOW_DESTRUCTIVE_ENV}=1 再连库（迁移前自动备份到 backups/）")
-                path = _db_file(conn)
-                if path is not None and path.exists():
-                    backup = backup_db(path)
-                    print(f"[migrate] 破坏性迁移 {version} 前已备份：{backup}")
-        _apply_one(conn, version, fn)
+            # C3：破坏性迁移不再"开库即执行"。预演/放行/备份整体放进写锁内（见
+            # `_destructive_guard`），有行要删就必须显式放行，放行后先热备份再动库。
+            _apply_one(conn, version, fn, before_apply=_destructive_guard(version))
+        else:
+            _apply_one(conn, version, fn)
+    if payload_backfill:
+        # 历史行补记载荷指纹：补记**之前**的漂移无法追溯（当时应用的是哪份 .sql 已不可考），
+        # 但从这次开库起，改动会被拦下。告警要留着，别让"补记"看起来像"已核对无漂移"。
+        for version, digest in payload_backfill:
+            conn.execute("UPDATE schema_version SET payload_checksum=? WHERE version=?",
+                         (digest, version))
+        conn.commit()
+        print(f"[migrate] 已为 {len(payload_backfill)} 个历史版本补记 .sql 载荷指纹"
+              f"（{', '.join(v for v, _ in payload_backfill)}）："
+              "补记前的历史漂移无法追溯，从现在起改动会被拦下", file=sys.stderr)
     _validate_schema(conn)
 
 

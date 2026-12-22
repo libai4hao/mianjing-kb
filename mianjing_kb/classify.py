@@ -204,6 +204,10 @@ class Rules:
         }
 
 
+NEIGHBOR_MIN_HITS = 2        # "投票"至少要这么多近邻支撑；单近邻只在近似重复时放行
+VEC_SINGLE_HIT_MIN_COS = 0.95  # 语义通道单近邻的放行线（≥2 近邻时仍用 0.85）
+
+
 def _title_norm(name: str) -> str:
     return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", name.rsplit(".", 1)[0].lower())
 
@@ -218,7 +222,12 @@ def neighbor_vote(target_name: str, category: str,
     """近邻判类（归因②档）：与同类目已入库文档做标题 2-gram Jaccard top-k 加权投票。
 
     refs = [(file_name, topic, sub_topic)]；只投非"综合"领域。
-    返回 {"topic","sub_topic","confidence","best_jac","neighbors":[...]}；不达线 topic=未分类。
+    返回 {"topic","sub_topic","confidence","best_jac","neighbors":[...], "n_hits"}；
+    不达线 topic=未分类。
+
+    `confidence` 是"胜出主题权重 / **已命中**近邻权重和"——单近邻时恒为 1.0，
+    所以它只在多近邻（`n_hits >= NEIGHBOR_MIN_HITS`）时才有区分度；调用方据此决定
+    单近邻必须靠近似重复（best_jac≥0.9）放行（2026-12-22 第三批：口径写明 + n_hits 留痕）。
     """
     tg = _grams(_title_norm(target_name))
     scored = []
@@ -230,7 +239,7 @@ def neighbor_vote(target_name: str, category: str,
             scored.append((j, topic, sub or "", fname))
     if not scored:
         return {"topic": config.UNCLASSIFIED, "sub_topic": "", "confidence": 0.0,
-                "best_jac": 0.0, "neighbors": []}
+                "best_jac": 0.0, "neighbors": [], "n_hits": 0}
     scored.sort(key=lambda x: -x[0])
     top = scored[:top_k]
     votes: dict[str, float] = {}
@@ -243,9 +252,11 @@ def neighbor_vote(target_name: str, category: str,
     conf = w / total if total else 0.0
     if conf < min_conf:
         return {"topic": config.UNCLASSIFIED, "sub_topic": "", "confidence": round(conf, 3),
-                "best_jac": top[0][0], "neighbors": [(f, t, round(j, 3)) for j, t, s, f in top]}
+                "best_jac": top[0][0], "n_hits": len(top),
+                "neighbors": [(f, t, round(j, 3)) for j, t, s, f in top]}
     return {"topic": topic, "sub_topic": sub_of.get(topic, ""), "confidence": round(conf, 3),
-            "best_jac": top[0][0], "neighbors": [(f, t, round(j, 3)) for j, t, s, f in top]}
+            "best_jac": top[0][0], "n_hits": len(top),
+            "neighbors": [(f, t, round(j, 3)) for j, t, s, f in top]}
 
 
 def jaccard_local(a: set, b: set) -> float:
@@ -280,10 +291,15 @@ def run_neighbor(conn, rules, dry_run: bool = False, show: int = 0) -> int:
         rec = {"dir_path": r["dir_path"], "file_name": r["file_name"], "category": r["category"],
                "proposal_topic": res["topic"], "sub_topic": res["sub_topic"],
                "confidence": res["confidence"], "best_jac": res["best_jac"],
+               "n_hits": res["n_hits"],
                "neighbors": "; ".join(f"{f}→{t}({j})" for f, t, j in res["neighbors"][:3])}
         # 只自动应用"同题双格式"级命中（jac≥0.9 且置信≥0.6）；
         # 0.45~0.9 的提案仅入待人工清单——实测"技术岗面试"会被投给"非技术岗面试"(0.8)，
         # 字面子串陷阱，不许自动落库。
+        # 2026-12-22 第三批：`confidence` 的分母只含**命中**近邻，单近邻恒为 1.0——
+        # 单近邻时 conf 门形同虚设，真正把关的是 best_jac≥0.9（近似重复标题）。这是设计
+        # 口径（同题双格式本来就要自动落库），但必须留痕：n_hits 进清单与摘要，抽检时能
+        # 直接看到"有多少件是单近邻自动落库的"。
         if res["topic"] != config.UNCLASSIFIED and res["best_jac"] >= 0.9 and res["confidence"] >= 0.6:
             applied.append((r["doc_hash"], r, res, rec))
         else:
@@ -303,7 +319,8 @@ def run_neighbor(conn, rules, dry_run: bool = False, show: int = 0) -> int:
     rp.parent.mkdir(parents=True, exist_ok=True)
     with rp.open("w", encoding="utf-8-sig", newline="") as fh:
         w = _csv.DictWriter(fh, fieldnames=["dir_path", "file_name", "category", "proposal_topic",
-                                            "sub_topic", "confidence", "best_jac", "neighbors"])
+                                            "sub_topic", "confidence", "best_jac", "n_hits",
+                                            "neighbors"])
         w.writeheader()
         for _, _, _, rec in applied:
             w.writerow(rec)
@@ -316,6 +333,8 @@ def run_neighbor(conn, rules, dry_run: bool = False, show: int = 0) -> int:
         "unclassified": len(uncls),
         "auto_applied": len(applied) if not dry_run else 0,
         "would_apply": len(applied),
+        "single_hit_auto": sum(1 for _, _, res, _ in applied
+                               if res["n_hits"] < NEIGHBOR_MIN_HITS),
         "topic_dist": dict(top.most_common()),
         "review_left": len(review),
         "dry_run": dry_run,
@@ -324,7 +343,8 @@ def run_neighbor(conn, rules, dry_run: bool = False, show: int = 0) -> int:
     if show:
         print("\n--- 自动应用抽样 ---")
         for doc_hash, r, res, _rec in applied[:show]:
-            print(f"  {res['topic']:<8} conf={res['confidence']:<6} jac={res['best_jac']:<6} {r['file_name'][:70]}")
+            print(f"  {res['topic']:<8} conf={res['confidence']:<6} jac={res['best_jac']:<6} "
+                  f"hits={res['n_hits']} {r['file_name'][:70]}")
     return 0
 
 
@@ -337,11 +357,15 @@ def _cos(a: list[float], b: list[float]) -> float:
 
 def vote_semantic(scored: list[tuple], top_k: int = 5, min_conf: float = 0.6) -> dict:
     """语义近邻投票（纯函数，可离线单测）：scored = [(cos, topic, sub_topic, file_name)]，
-    调用方保证已按 cos 降序。返回与 neighbor_vote 同构。"""
+    调用方保证已按 cos 降序。返回与 neighbor_vote 同构（含 `n_hits`）。
+
+    与 `neighbor_vote` 同样的口径提醒：`confidence` 的分母只含命中近邻，单近邻恒为 1.0，
+    单近邻要靠调用方的近似重复门槛（`VEC_SINGLE_HIT_MIN_COS`）把关。
+    """
     top = scored[:top_k]
     if not top:
         return {"topic": config.UNCLASSIFIED, "sub_topic": "", "confidence": 0.0,
-                "best_cos": 0.0, "neighbors": []}
+                "best_cos": 0.0, "neighbors": [], "n_hits": 0}
     votes: dict[str, float] = {}
     sub_of: dict[str, str] = {}
     for cos_, topic, sub, _ in top:
@@ -352,10 +376,10 @@ def vote_semantic(scored: list[tuple], top_k: int = 5, min_conf: float = 0.6) ->
     conf = w / total if total else 0.0
     if conf < min_conf:
         return {"topic": config.UNCLASSIFIED, "sub_topic": "", "confidence": round(conf, 3),
-                "best_cos": round(top[0][0], 3),
+                "best_cos": round(top[0][0], 3), "n_hits": len(top),
                 "neighbors": [(f, t, round(c, 3)) for c, t, s, f in top]}
     return {"topic": topic, "sub_topic": sub_of.get(topic, ""), "confidence": round(conf, 3),
-            "best_cos": round(top[0][0], 3),
+            "best_cos": round(top[0][0], 3), "n_hits": len(top),
             "neighbors": [(f, t, round(c, 3)) for c, t, s, f in top]}
 
 
@@ -405,8 +429,15 @@ def run_neighbor_vec(conn, dry_run: bool = False, show: int = 0) -> int:
         rec = {"dir_path": r["dir_path"], "file_name": r["file_name"], "category": r["category"],
                "proposal_topic": res["topic"], "sub_topic": res["sub_topic"],
                "confidence": res["confidence"], "best_cos": res["best_cos"],
+               "n_hits": res["n_hits"],
                "neighbors": "; ".join(f"{f}→{t}({c})" for f, t, c in res["neighbors"][:3])}
-        if res["topic"] != config.UNCLASSIFIED and res["best_cos"] >= 0.85 and res["confidence"] >= 0.6:
+        # 2026-12-22 第三批：语义通道的单近邻不能只靠 conf（单近邻恒 1.0）——
+        # 只有"近似重复"（cos≥VEC_SINGLE_HIT_MIN_COS）才允许单近邻自动落库；
+        # 多近邻（n_hits≥NEIGHBOR_MIN_HITS）仍按原门槛 best_cos≥0.85 + conf≥0.6。
+        single_hit = res["n_hits"] < NEIGHBOR_MIN_HITS
+        need_cos = VEC_SINGLE_HIT_MIN_COS if single_hit else 0.85
+        if (res["topic"] != config.UNCLASSIFIED and res["best_cos"] >= need_cos
+                and res["confidence"] >= 0.6):
             applied.append((r["doc_hash"], r, res, rec))
         else:
             rec["proposal_topic"] = f"<待人工:{res['topic']}>" if res["topic"] != config.UNCLASSIFIED else "<待人工>"
@@ -424,7 +455,8 @@ def run_neighbor_vec(conn, dry_run: bool = False, show: int = 0) -> int:
     rp.parent.mkdir(parents=True, exist_ok=True)
     with rp.open("w", encoding="utf-8-sig", newline="") as fh:
         w = _csv.DictWriter(fh, fieldnames=["dir_path", "file_name", "category", "proposal_topic",
-                                            "sub_topic", "confidence", "best_cos", "neighbors"])
+                                            "sub_topic", "confidence", "best_cos", "n_hits",
+                                            "neighbors"])
         w.writeheader()
         for _, _, _, rec in applied:
             w.writerow(rec)
@@ -437,6 +469,8 @@ def run_neighbor_vec(conn, dry_run: bool = False, show: int = 0) -> int:
         "unclassified": len(uncls),
         "auto_applied": len(applied) if not dry_run else 0,
         "would_apply": len(applied),
+        "single_hit_auto": sum(1 for _, _, res, _ in applied
+                               if res["n_hits"] < NEIGHBOR_MIN_HITS),
         "topic_dist": dict(top.most_common()),
         "review_left": len(review),
         "dry_run": dry_run,
@@ -445,7 +479,8 @@ def run_neighbor_vec(conn, dry_run: bool = False, show: int = 0) -> int:
     if show:
         print("\n--- 自动应用抽样 ---")
         for doc_hash, r, res, _rec in applied[:show]:
-            print(f"  {res['topic']:<8} conf={res['confidence']:<6} cos={res['best_cos']:<6} {r['file_name'][:70]}")
+            print(f"  {res['topic']:<8} conf={res['confidence']:<6} cos={res['best_cos']:<6} "
+                  f"hits={res['n_hits']} {r['file_name'][:70]}")
     return 0
 
 

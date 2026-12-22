@@ -164,6 +164,88 @@ def test_preview_destructive_counts_rows(tmp_path):
     assert db.preview_destructive(sqlite3.connect(str(p)), "001_init") is None
 
 
+def _legacy_db_with_orphan_dependents(tmp_path):
+    """造一个"016 还没跑 + 题行无重复 + 但有对不上题的 variant/canonical"的老库。
+
+    2026-12-22 评审 P0-3 场景：旧预演只数 questions（rows_to_delete=0），放行门与备份
+    都跟着跳过，而 016 仍会删掉 question_variants / canonical_questions 的孤儿行——
+    这些表的 collection / answering_text 在 questions 里没有对应物，删掉不可重建。
+    """
+    import sqlite3
+    p = tmp_path / "orphan.sqlite"
+    db.connect(p).close()                      # 先跑全量迁移，再把 016 摘掉重放
+    raw = sqlite3.connect(str(p))
+    raw.execute("DROP INDEX IF EXISTS uq_questions_qkey")
+    raw.execute("DELETE FROM schema_version WHERE version='016_stable_question_keys'")
+    raw.execute(
+        "INSERT INTO questions (doc_hash, q_norm_hash, seq, q_text, a_text, topic,"
+        " span_start, span_end, q_norm, simhash, extracted_at) "
+        "VALUES ('d1','h1',1,'q1','答案','未分类',0,0,'q1',0,'2026-01-01T00:00:00')")
+    raw.execute("INSERT INTO canonical_questions (canonical_id, title_norm, topic, witness, "
+                "created_at, updated_at) VALUES ('c1','标题','JVM',1,'t','t')")
+    raw.execute("INSERT INTO question_variants (variant_id, canonical_id, doc_hash, question_no, "
+                "answering_text, collection, created_at, q_key) "
+                "VALUES ('v1','c1','d1','99','手写作答','来源A','t',NULL)")
+    raw.commit()
+    raw.close()
+    return p
+
+
+def test_preview_counts_unrecoverable_dependents(tmp_path):
+    """预演必须把 variants / canonical 的待删行算进"将删除"，不能只数 questions。"""
+    import sqlite3
+    p = _legacy_db_with_orphan_dependents(tmp_path)
+    raw = sqlite3.connect(str(p))
+    raw.row_factory = sqlite3.Row
+    pv = db.preview_destructive(raw, "016_stable_question_keys")
+    raw.close()
+    assert pv["rows_to_delete"] == 0                 # 题行确实不用删
+    assert pv["variants_rows_to_delete"] == 1
+    assert pv["canonical_rows_to_delete"] == 1
+    assert pv["unrecoverable_rows"] == 2
+
+
+def test_016_gate_fires_on_unrecoverable_dependents_only(tmp_path, monkeypatch):
+    """题行不删但会丢 variant/canonical 时，同样必须显式放行。"""
+    monkeypatch.delenv(db.ALLOW_DESTRUCTIVE_ENV, raising=False)
+    p = _legacy_db_with_orphan_dependents(tmp_path)
+    with pytest.raises(RuntimeError, match="破坏性迁移 016"):
+        db.connect(p)
+    with pytest.raises(RuntimeError, match="variants 1 行"):
+        db.connect(p)
+
+
+def test_016_allows_and_backs_up_when_dependents_only(tmp_path, monkeypatch):
+    """放行后仍要先热备份，再删孤儿 variant/canonical。"""
+    monkeypatch.setenv(db.ALLOW_DESTRUCTIVE_ENV, "1")
+    p = _legacy_db_with_orphan_dependents(tmp_path)
+    conn = db.connect(p)
+    assert conn.execute("SELECT COUNT(*) FROM question_variants").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM canonical_questions").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 1
+    conn.close()
+    assert list((tmp_path / "backups").glob("*.db")), "破坏性迁移前必须留下热备份"
+
+
+def test_destructive_guard_runs_inside_write_transaction(tmp_path):
+    """预演/放行/备份必须在 BEGIN IMMEDIATE 之后判定。
+
+    旧实现放在 `_apply_one` 之前（锁外）：预演读到 0 行就不设门不备份，别的进程随后
+    插进重复题，锁内的 DELETE 照样执行——门禁形同虚设。
+    """
+    import sqlite3
+    conn = sqlite3.connect(str(tmp_path / "probe.sqlite"))
+    conn.row_factory = sqlite3.Row          # db 内部按 Row 取列名
+    seen = {}
+
+    def probe(c):
+        seen["in_tx"] = c.in_transaction
+
+    db._apply_one(conn, "999_probe", lambda c: None, before_apply=probe)
+    conn.close()
+    assert seen["in_tx"] is True
+
+
 def test_008_golden_labels_migration(tmp_path):
     """008：golden_labels 金标表（批次二 G1，键=q_norm_hash 跨重切存活）。"""
     conn = db.connect(tmp_path / "kb.sqlite")
@@ -726,3 +808,68 @@ def test_backup_db_mirror_warn_when_mirror_dir_uncreatable(tmp_path, monkeypatch
     backup = db.backup_db(src, tmp_path / "backups", keep=1)
     assert backup.is_file()
     assert "异机备份复制失败" in capsys.readouterr().err
+
+
+# ---------- 2026-12-22 第三批：.sql 载荷指纹 ----------
+
+def _schema_copy_with_edit(tmp_path, name: str, old: str, new: str):
+    """把 meta/schema 复制到临时目录并改一处，返回新的 SCHEMA_FILE（模拟"改了已发布 DDL"）。"""
+    import shutil
+    dst = tmp_path / "schema"
+    shutil.copytree(db.SCHEMA_FILE.parent, dst)
+    p = dst / name
+    text = p.read_text(encoding="utf-8")
+    assert old in text
+    p.write_text(text.replace(old, new, 1), encoding="utf-8")
+    return dst / "001_init.sql"
+
+
+def test_payload_checksum_recorded_for_sql_migrations(tmp_path):
+    """001/004/005/007/008 的 DDL 来自 meta/schema/*.sql，必须与函数体指纹一起记账。"""
+    conn = db.connect(tmp_path / "kb.sqlite")
+    rows = dict(conn.execute("SELECT version, payload_checksum FROM schema_version").fetchall())
+    conn.close()
+    for version in db.MIGRATION_PAYLOADS:
+        assert rows[version], f"{version} 必须记 .sql 载荷指纹"
+    assert rows["003_source_spans"] is None      # 纯 ALTER 迁移体，没有 .sql 载荷
+    assert rows["006_questions_topic"] is None
+
+
+def test_payload_drift_blocks_open(tmp_path, monkeypatch):
+    """改了已发布迁移的 .sql 载荷而不升版本号 → 开库必须报错（老库不会重跑，会静默分叉）。"""
+    path = tmp_path / "kb.sqlite"
+    db.connect(path).close()
+    monkeypatch.setattr(db, "SCHEMA_FILE",
+                        _schema_copy_with_edit(tmp_path, "004_questions.sql", "q_text", "q_text_x"))
+    monkeypatch.delenv(db.ALLOW_PAYLOAD_DRIFT_ENV, raising=False)
+    with pytest.raises(RuntimeError, match=r"\.sql 载荷已变更"):
+        db.connect(path)
+
+
+def test_payload_drift_can_be_allowed_explicitly(tmp_path, monkeypatch, capsys):
+    """显式放行只降级成告警（确知库结构与新 DDL 一致时用）。"""
+    path = tmp_path / "kb.sqlite"
+    db.connect(path).close()
+    monkeypatch.setattr(db, "SCHEMA_FILE",
+                        _schema_copy_with_edit(tmp_path, "004_questions.sql", "q_text", "q_text_x"))
+    monkeypatch.setenv(db.ALLOW_PAYLOAD_DRIFT_ENV, "1")
+    db.connect(path).close()          # 不抛
+    assert "已按 KB_ALLOW_PAYLOAD_DRIFT=1 放行" in capsys.readouterr().err
+
+
+def test_legacy_rows_get_payload_backfill_with_warning(tmp_path, capsys):
+    """历史行（payload_checksum 为 NULL）首次开库补记指纹，并明说"补记前的漂移无法追溯"。"""
+    path = tmp_path / "kb.sqlite"
+    conn = db.connect(path)
+    conn.execute("UPDATE schema_version SET payload_checksum=NULL")
+    conn.commit()
+    conn.close()
+
+    db.connect(path).close()          # 触发补记
+    err = capsys.readouterr().err
+    assert "补记 .sql 载荷指纹" in err and "无法追溯" in err
+
+    conn = db.connect(path, create=False, readonly=True)
+    rows = dict(conn.execute("SELECT version, payload_checksum FROM schema_version").fetchall())
+    conn.close()
+    assert all(rows[v] for v in db.MIGRATION_PAYLOADS)

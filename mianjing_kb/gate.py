@@ -831,24 +831,34 @@ def main(argv=None) -> int:
 
     covered = {r["doc_hash"] for r in report["rows"] if r.get("doc_hash")}
     uncovered = []
-    if not args.no_db and args.audit:
-        db_path = Path(args.db)
+    db_path = Path(args.db)
+    # 2026-12-22 评审 P0-5：旧条件是 `not args.no_db and args.audit`，而 --md-dir 与 --audit
+    # 互斥，`_write_md_dir_ledger` 永远进不去——docstring 与 docs/33 §3 都说"--md-dir 写四态
+    # 台账、--no-db 跳过"，实际是死代码：按 SOP 跑完以为台账刷新了，其实一行没写。
+    # 这里按文档口径放行。
+    # 2026-12-22 复核 P1-4：台账库存在性改到**锁内**判（原先在锁外，TOCTOU），且 --audit 与
+    # --md-dir 同口径——库不存在就只出报告并告警，gate 不该顺手建一个空 kb.sqlite。
+    if not args.no_db:
         try:
             with wlock.write_lock("kb", tool="gate", build_dir=db_path.parent, target=db_path):
-                conn = db.connect(args.db)
-                try:
-                    if args.audit:
-                        _write_audit_ledger(conn, report["rows"])
-                        uncovered = uncovered_audit_rows(conn, covered)
-                        revoked = 0 if args.no_revoke_missing else revoke_uncovered_passes(
-                            conn, uncovered)
-                        report["summary"]["uncovered_audit_rows"] = len(uncovered)
-                        report["summary"]["revoked_stale_passes"] = revoked
-                    else:
-                        _write_md_dir_ledger(conn, Path(args.md_dir))
-                    conn.commit()
-                finally:
-                    conn.close()
+                if not db_path.exists():
+                    print(f"[warn] 台账库不存在：{db_path}；本轮只出报告，不写 gate_results",
+                          file=sys.stderr)
+                else:
+                    conn = db.connect(args.db)
+                    try:
+                        if args.audit:
+                            _write_audit_ledger(conn, report["rows"])
+                            uncovered = uncovered_audit_rows(conn, covered)
+                            revoked = 0 if args.no_revoke_missing else revoke_uncovered_passes(
+                                conn, uncovered)
+                            report["summary"]["uncovered_audit_rows"] = len(uncovered)
+                            report["summary"]["revoked_stale_passes"] = revoked
+                        else:
+                            _write_md_dir_ledger(conn, Path(args.md_dir))
+                        conn.commit()
+                    finally:
+                        conn.close()
         except wlock.LockHeld as ex:
             print(json.dumps({"verdict": "ABORT", "why": str(ex),
                               "note": "另有工具在写 kb.sqlite；gate 台账未写入，但报告已落盘"},

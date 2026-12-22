@@ -6,7 +6,9 @@
   与**题干碎片**（`quality_rules.fragment_q_reason`，见 pick_targets 文档）；
 - 模型输出 `NO_ANSWER` → 不写正文，记 `answer_source='llm_refused'`，下轮不再重试；
 - 答案写回带 `answer_source='llm_unverified'`、`answer_model`、`answered_at`，人工复核后
-  `--accept <qid,...|文件>` 转 `llm`；可用一条 SQL 全量回滚；
+  `--accept <qid,...|文件> --confirmer <确认人>` 转 `llm`（2026-12-22 起 `--confirmer` 必须显式
+  且可归因：`kb/attribution.require_confirmer` 拒绝占位值，不再回落 `git config user.name`）；
+  可用一条 SQL 全量回滚；
 - 可断点续跑：已 `answer_source != ''` 的题自动跳过。
 
 写库口径（评审 P1-2，2026-11-25）：
@@ -24,6 +26,7 @@
     python -m mianjing_kb.answer_backfill --stats
     python -m mianjing_kb.answer_backfill --limit 300 --concurrency 4 --apply
     python -m mianjing_kb.answer_backfill --apply --budget 2            # 在线端点必带
+    python -m mianjing_kb.answer_backfill --accept "216277,216284" --confirmer <确认人>
 """
 from __future__ import annotations
 
@@ -32,7 +35,6 @@ import json
 import math
 import re
 import sqlite3
-import subprocess
 import sys
 import threading
 import time
@@ -46,7 +48,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mianjing_kb import llm_client  # noqa: E402
 from mianjing_kb.answer_state import REJECTED as REJECTED_STATE  # noqa: E402
-from mianjing_kb.kb import config, db, wlock  # noqa: E402
+from mianjing_kb.kb import attribution, config, db, wlock  # noqa: E402
 from mianjing_kb.kb.db import ANSWER_BLANK_SQL  # noqa: E402
 from mianjing_kb.quality_rules import fragment_q_reason  # noqa: E402
 
@@ -141,16 +143,18 @@ def accept(conn, qids: list[int | str], *, confirmer: str = "") -> dict:
     变成 `llm`，而 G10 只对 `llm_unverified` 查"必须有正文"，转正即逃出该硬判据。
 
     `confirmer` 记谁背的书（迁移 030 的 `answer_confirmer`，对称 028 给金标加的
-    `human_confirmer`）：只改来源不留人的话，"复核过"在库内不可审计。空串表示调用方
-    没传，此时只写时间戳——把"没有人名但确实有人跑了命令"和"没人复核"区分开。
+    `human_confirmer`）：2026-12-22 第三批起**必须显式给出且可归因**——旧实现空串会
+    回落 `git config user.name`（再不行 `unattributed`），等于一条脚本命令就能给补答盖上
+    "人工复核通过"的章，而 `answer_source=llm` 正是按"人工复核通过"被下游对待的。
     """
+    who = attribution.require_confirmer(confirmer)
     done = 0
     with conn:
         for q in qids:
             cur = conn.execute(
                 "UPDATE questions SET answer_source=?, answer_confirmed_at=?, "
                 f"answer_confirmer=? WHERE qid=? AND answer_source=? AND NOT {ANSWER_BLANK_SQL}",
-                (VERIFIED, _now_ms(), confirmer or None, q, UNVERIFIED))
+                (VERIFIED, _now_ms(), who, q, UNVERIFIED))
             done += max(0, cur.rowcount)
     return {"requested": len(qids), "accepted": done,
             "not_unverified": len(qids) - done}
@@ -508,23 +512,6 @@ def _parse_rejects(spec: str) -> dict[int, str]:
     return out
 
 
-def _default_confirmer() -> str:
-    """没传 `--confirmer` 时的兜底：git 用户名，再不行记 `unattributed`。
-
-    故意不编造人名：`unattributed` 至少说明"确实有人跑了命令但没留名"，
-    与"没人复核（`answer_confirmed_at` 为空）"是两件事。
-    """
-    try:
-        out = subprocess.run(["git", "config", "user.name"], capture_output=True,
-                             text=True, timeout=5)
-        name = (out.stdout or "").strip()
-        if name:
-            return name
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return "unattributed"
-
-
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="空答案批量补答（本地模型，留痕可回滚）")
     ap.add_argument("--db", default=str(config.DB_PATH))
@@ -547,7 +534,7 @@ def main(argv=None) -> int:
                          "（文件里提取所有整数，兼容 review CSV）")
     ap.add_argument("--confirmer", default="",
                     help="配合 --accept：记谁背的书（写入 answer_confirmer，迁移 030）。"
-                         "默认取 git config user.name")
+                         "2026-12-22 起必须显式给出且可归因——不再回落 git config user.name")
     ap.add_argument("--qids", default="",
                     help="显式点名补这些题（逗号分隔 qid 或文件路径），绕过 MIN_Q_CHARS；"
                          "仍走碎片过滤与写库守卫。用于 `自我介绍` 这类短题干")
@@ -609,7 +596,10 @@ def main(argv=None) -> int:
                     qids = _parse_qids(args.accept)
                     if not qids:
                         ap.error("--accept 里没解析到 qid")
-                    confirmer = args.confirmer.strip() or _default_confirmer()
+                    try:
+                        confirmer = attribution.require_confirmer(args.confirmer)
+                    except ValueError as ex:
+                        ap.error(str(ex))
                     print(json.dumps({**accept(conn, qids, confirmer=confirmer),
                                       "confirmer": confirmer}, ensure_ascii=False))
                     return 0

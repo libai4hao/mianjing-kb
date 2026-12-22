@@ -403,9 +403,16 @@ def _prepare_rows_preserving_state(conn, doc_hash: str, rows: list[dict], *,
         "topic", "qtype", "difficulty", "tags", "position", "quality", "canonical_q"
     ) if c in columns)
     tracked = answer_cols + label_cols
+    # 034 起的人工/迁移结论列：软退役（retired）与排除（excluded）必须随重抽继承。
+    # 旧实现既不读也不写这一列，新行落库时吃 DB 默认 'active'——`retire_questions`
+    # 与 `answer_backfill --reject` 的结论会被一次重抽静默复活，重新进
+    # canonical / question_freq / 检索库。
+    # 刻意不放进 `tracked`：同 hash 多行只在治理字段冲突时才阻断，record_status
+    # 不一致时按 qid 最小的那行继承，不新增 StateLossError 分支。
+    status_cols = tuple(c for c in ("record_status",) if c in columns)
     # q_text 必须一起读：T43 的库内快照靠它跟新题做「包含 / 相似度」匹配，
     # 只存 hash 的话 hash 一变就再也挂不回去（快照等于白存）。
-    select_cols = ["qid", "q_norm_hash", "q_text", *tracked]
+    select_cols = ["qid", "q_norm_hash", "q_text", *tracked, *status_cols]
     # 补漏导入行（source_batch 非空，如 mjrepair-fill）重抽时由 store 保留/转正，
     # 不参与"旧行被替换、治理数据丢失"的判定。
     supp_filter = (" AND COALESCE(source_batch,'')=''"
@@ -553,9 +560,28 @@ def _prepare_rows_preserving_state(conn, doc_hash: str, rows: list[dict], *,
                          "q_norm_hash": h, "qids": qids})
 
     old_by_hash_one = {h: matches[0] for h, matches in old_by_hash.items()}
+    # 2026-12-22 复核 P1-6：同 hash 多行的 record_status 不一致时，不能按 qid 大小静默取
+    # 一条（等于随机"复活退役题"或"把有效题静默退役"）——取最保守的那个
+    # （retired > excluded > 其余），并把冲突与继承量写进 loss_report 供审计。
+    status_by_hash: dict[str, str] = {}
+    status_conflicts: dict[str, list[str]] = {}
+    if status_cols:
+        for h, matches in old_by_hash.items():
+            vals = sorted({str(r.get("record_status") or "").strip() for r in matches} - {""})
+            if not vals:
+                continue
+            if len(vals) > 1:
+                status_conflicts[h] = vals
+            status_by_hash[h] = next((s for s in ("retired", "excluded") if s in vals), vals[0])
+    inherited_status: Counter = Counter()
     for row in new_rows:
         for col in tracked:
             row.setdefault(col, "" if col == "answer_source" else None)
+        for col in status_cols:
+            # 新行默认 active（与 034 的列默认值同口径）；有旧行时在下面按 hash 继承。
+            # 用 `or "active"` 而不是 setdefault：调用方显式传 None 时 setdefault 不会覆盖，
+            # INSERT 会撞 `record_status TEXT NOT NULL`。
+            row[col] = row.get(col) or "active"
         old = old_by_hash_one.get(str(row.get("q_norm_hash") or ""))
         if old is None:
             # 新行没有旧值可继承：答案有无按 a_text 实际内容定标，**不留 NULL**。
@@ -571,7 +597,19 @@ def _prepare_rows_preserving_state(conn, doc_hash: str, rows: list[dict], *,
                 if col != "a_text":
                     row[col] = old.get(col)
         elif "answer_state" in columns:
-            row["answer_state"] = "ok"
+            # 人工结论优先：`rejected` / `toc_noise` 是人的判定（034 不变式要求它们的
+            # record_status 不得为 active），源文这次切出了答案也不代表判定被推翻，
+            # 重抽不得把结论翻回 ok（与 apply_answer_overlays 的 rejected 保护同向）。
+            # 必须显式继承：新行默认 answer_state 是 None，不写就会留下 NULL。
+            prev_state = str(old.get("answer_state") or "").strip()
+            row["answer_state"] = prev_state if prev_state in ("rejected", "toc_noise") else "ok"
+        if status_cols:
+            prev = status_by_hash.get(str(row.get("q_norm_hash") or ""))
+            if prev:
+                for col in status_cols:
+                    row[col] = prev
+                if prev != "active":
+                    inherited_status[prev] += 1
         for col in label_cols:
             if col == "qtype":
                 # M2：`八股` 是抽取默认值，不是治理证据（与 governed() 同口径）。
@@ -582,6 +620,12 @@ def _prepare_rows_preserving_state(conn, doc_hash: str, rows: list[dict], *,
             elif not present(old.get(col)):
                 continue
             row[col] = old.get(col)
+
+    if loss_report is not None and status_cols:
+        # 2026-12-22 复核 P2-1：继承是"只补不复活"——把被继承的非 active 状态与冲突
+        # 写进报告，运维能看见"这次重抽有多少题保持在退役/排除态"，而不是静默发生。
+        loss_report["record_status_conflicts"] = status_conflicts
+        loss_report["record_status_inherited"] = dict(inherited_status)
 
     if new_rows:
         keys = set(new_rows[0])
@@ -607,8 +651,14 @@ def apply_answer_overlays(conn, doc_hash: str | None = None) -> int:
     where = "q_key IN (SELECT q_key FROM answer_overlay WHERE COALESCE(a_text,'')<>'')"
     if "answer_state" in cols:
         set_clause += ", answer_state='ok'"
-        # 人工驳回是结论不是空白：`rejected` 的题不套覆盖表，否则重抽会把驳回翻回 ok
-        where += " AND COALESCE(answer_state,'')<>'rejected'"
+        # 人工结论不是空白：`rejected` / `toc_noise` 的题不套覆盖表，否则重抽会把结论翻回 ok
+        # （2026-12-22 复核 P2-2：原先只挡 rejected，toc_noise 会被覆盖表翻回 ok）
+        where += " AND COALESCE(answer_state,'') NOT IN ('rejected','toc_noise')"
+    if "record_status" in cols:
+        # 同理：排除（excluded）/软退役（retired）的题不套覆盖表——覆盖表只补答案，
+        # 不该把人工结论或退役态复活成可检索的 active 题（否则 answer_state 变 ok、
+        # record_status 仍是 excluded，正好落进 `reconcile_record_status` 要抓的不一致）。
+        where += " AND COALESCE(record_status,'active') NOT IN ('excluded','retired')"
     params: tuple = ()
     if doc_hash is not None:
         where += " AND doc_hash=?"
