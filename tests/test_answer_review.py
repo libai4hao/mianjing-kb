@@ -89,6 +89,22 @@ def test_apply_leaves_undecided_rows_untouched(conn, tmp_path):
     assert got[3][0] == "llm_unverified"              # 留空：一点没动
 
 
+def test_apply_rejects_bad_confirmer_before_writing(conn, tmp_path):
+    """confirmer 缺失/占位要在分流前拒：否则 ok+bad 混排时 bad 行先被驳回写库才抛错。"""
+    p = tmp_path / "r.csv"
+    ar.write_csv([{"qid": 1, "verdict": "bad", "reason": "默认值说错了",
+                   "q_text": "", "a_text": "", "kind": "fact", "hit": "", "doc_hash": "", "seq": 0},
+                  {"qid": 2, "verdict": "ok", "reason": "", "q_text": "", "a_text": "",
+                   "kind": "sample", "hit": "", "doc_hash": "", "seq": 0}], p)
+    for bad_confirmer in ("", "  ", "human", "assistant-review", "unknown"):
+        with pytest.raises(ValueError):
+            ar.apply(conn, p, confirmer=bad_confirmer, source="review-test")
+    row = conn.execute("SELECT answer_source, answer_state FROM questions WHERE qid=1").fetchone()
+    assert row[0] == "llm_unverified" and row[1] != "rejected"   # bad 行没被半截写入
+    row2 = conn.execute("SELECT answer_source, answer_confirmer FROM questions WHERE qid=2").fetchone()
+    assert row2[0] == "llm_unverified" and not row2[1]
+
+
 def test_version_pattern_matches_cjk_adjacent_versions():
     """汉字在 re 里算 \\w，"版本为5.3" 没有 \\b 边界——首版因此漏判。"""
     assert "version" in ar.fact_hits("版本为5.3")

@@ -6,6 +6,13 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-22（提交 `3b6f820` 后 review 收口：`answer_review.apply` 前置校验 + 注释/现行文档对齐）
+
+- **代码缺陷（中）：`answer_review.apply()` 先校验 `confirmer` 再分流**：旧实现只在 docstring 声明"`confirmer` 必须显式且可归因"，函数体未校验——CSV 里既有 `ok` 又有 `bad` 行时先 `ab.reject(conn, bad)` 独立提交写库，再在 `ab.accept(conn, ok, confirmer=…)` 里抛 `ValueError`，程序化调用（非 CLI）会留下"已驳回却整体报错"的半截写入。现入口先 `ab.attribution.require_confirmer(confirmer)`（fail-fast，CLI 行为不变）。测试：`tests/test_answer_review.py` 新增 `test_apply_rejects_bad_confirmer_before_writing`（空/空白/`human`/`assistant-review`/`unknown` 均拒，且 `bad` 行未被驳回、`ok` 行未转正）。
+- **注释/文案对齐**：`extract._prepare_rows_preserving_state` 过时注释改为"同 hash 多行 `record_status` 不一致取最保守（retired > excluded > 其余）并记入 `loss_report.status_conflicts`"（与复核 P1-6 实现一致）；`llm_client.require_remote_budget` docstring 改按信任模型表述（非 11434 回环端口按远程处理）。
+- **现行文档↔代码一致性补齐**：`docs/72` §1.3 迁移约定与表清单补 `payload_checksum` / `MIGRATION_PAYLOADS` / `KB_ALLOW_PAYLOAD_DRIFT` / `KB_META_DIR` 校验，§2.2 补 `extract` 重抽继承 `record_status` 与 `rejected/toc_noise`（含同 hash 多行冲突取最保守）与 `apply_answer_overlays` 护栏；`docs/33` §4 模块表补 `db.py`/`wlock.py`/`extract.py`/`refresh.py`/`search.py`/`llm_client.py`/`gate.py`/`chunk_gold.py` 的本轮改动；`docs/15` §3.4 补外发信任模型（`is_trusted_local` / `LLM_TRUST_LOOPBACK` 三态）；`docs/19` 分类流程图与口径、`docs/71` FR-02.2 补语义通道单近邻 `cos≥0.95` 门槛与 `n_hits` 留痕。
+- **验证**：`ruff check mianjing_kb tests scripts` 全绿；`pytest tests -q` 全量通过（外发审阅行数钉值 `wlock` 337 / `llm_client` 833 不变）；`privacy_scan` / `doc_audit` / `consistency_check --docs-only` / `chunk_regress --fixtures` 均通过。
+
 ## 2026-12-22（评审 P0 修复：重抽治理状态继承、发布后门禁退出码、迁移破坏面、写锁防链接、CLI/门禁死代码）
 
 - **重抽继承 `record_status` 与人工结论（P0-1）**：`extract._prepare_rows_preserving_state` 新增 `status_cols`（`record_status`）并纳入 `select_cols`，按 `q_norm_hash` 继承软退役/排除态；"新 `a_text` 非空"分支不再无条件写 `answer_state='ok'`——旧 `rejected`/`toc_noise` 显式继承（034 不变式不再被一次重抽破坏，`reconcile_record_status` 也不会因状态已被翻回 `ok` 而查不出来）；新行显式写 `record_status='active'`，不留 NULL。`apply_answer_overlays` 追加 `record_status NOT IN ('excluded','retired')` 护栏（覆盖表只补答案，不复活人工结论/退役态）。测试：`tests/test_extract.py` +3、`tests/test_answer_overlay.py` +1。

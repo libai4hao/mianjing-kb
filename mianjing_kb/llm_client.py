@@ -316,11 +316,11 @@ def cfg_is_local(cfg: dict) -> bool:
 
 
 def require_remote_budget(cfg: dict, budget: float | None, *, tool: str = "LLM 批量调用") -> None:
-    """远程端点费用守卫：非回环 endpoint 必须有有效单价与非零预算上限。
+    """远程端点费用守卫：非可信本机端点（远程地址或非 11434 回环端口）必须有有效单价与非零预算上限。
 
     fail-closed：只要内容会离开本机，就不能因为"provider 写的是 local""LLM_PRICE 没配"
     "价格配成 0/NaN"等原因让 --budget 静默失效。所有会累计费用的批量入口都必须调用。
-    本地回环（以及显式 local_endpoint=True 的离线规则调用）不产生 API 费用，不做限制。
+    可信本机端点（回环 11434、`LLM_TRUST_LOOPBACK=1`，或显式 local_endpoint=True 的离线规则调用）不产生 API 费用，不做限制。
     判据统一走 `cfg_is_local`：有 `base` 就只看 `base`，缓存标志顶不掉守卫。
     """
     if cfg_is_local(cfg):

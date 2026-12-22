@@ -150,7 +150,10 @@ def apply(conn, path: Path, *, confirmer: str = "", source: str = "review") -> d
 
     2026-12-22 第三批：`confirmer` 必须显式给出且可归因（不再回落 git 用户名），
     否则 `ok` 行不会转正——"人工复核通过"必须能指认到人。
+    2026-12-22 提交后 review：校验前置到分流之前——否则 CSV 里既有 ok 又有 bad 时，
+    `bad` 行会先被驳回写库、再在 `ok` 转正处抛 ValueError（半截写入）。
     """
+    confirmer = ab.attribution.require_confirmer(confirmer)
     ok, bad, pending = read_verdicts(path)
     out = {"csv": str(path), "ok": len(ok), "bad": len(bad), "pending": pending}
     if bad:

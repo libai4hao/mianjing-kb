@@ -408,7 +408,8 @@ def _prepare_rows_preserving_state(conn, doc_hash: str, rows: list[dict], *,
     # 与 `answer_backfill --reject` 的结论会被一次重抽静默复活，重新进
     # canonical / question_freq / 检索库。
     # 刻意不放进 `tracked`：同 hash 多行只在治理字段冲突时才阻断，record_status
-    # 不一致时按 qid 最小的那行继承，不新增 StateLossError 分支。
+    # 不一致时不新增 StateLossError 分支，而是按最保守状态继承
+    # （retired > excluded > 其余，复核 P1-6），并把冲突记进 loss_report.status_conflicts。
     status_cols = tuple(c for c in ("record_status",) if c in columns)
     # q_text 必须一起读：T43 的库内快照靠它跟新题做「包含 / 相似度」匹配，
     # 只存 hash 的话 hash 一变就再也挂不回去（快照等于白存）。
