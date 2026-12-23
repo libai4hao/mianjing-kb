@@ -13,6 +13,7 @@
 - **健壮性**：`--before/--after` 为负直接退出 2；只读库打不开时给 `[error]` 退出 2（不再 traceback）。
 - **真实语料刷新**：按新 HELP 重生成 `build/gold/a` 25 张（刷新前确认 25 张均未被改动；仍为 6,058 行 / 窗口 3,523 行，round-trip 0 错）。
 - **测试**：`tests/test_gold_sheets.py` 新增 2 项（同行多题 FIFO / `E@列号` / 列号对不上报错；同行多题漏 E 仍拦截），并扩 `agree` 形态不一致与参数校验断言。
+- **文档一致性核对**：`docs/68` §2.2 外发审阅六文件行数表（注释称与 `tests/test_external_review.py` 钉值一致）此前停在旧值 261/701/207；改为 2026-12-24 实测现值 `privacy_scan` 269 / `llm_client` 833 / `wlock` 337（合计 2,247 行），§8.7 外发快照的 1,714 行保留并注明不回填；`docs/33` 补 `chunk_holdout.py` 的 `--window-lines` 与 `chunk_gold.py` 拒绝 `partial=true` 的说明；`eval/datasets/manifest.json` 8 项哈希/大小与实物逐一复核一致。
 
 ## 2026-12-24（切题金标标注表 `scripts/gold_sheets.py` + holdout v2 200 行窗口）
 
