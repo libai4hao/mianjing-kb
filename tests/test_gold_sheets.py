@@ -6,6 +6,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
+import pytest
+
 from mianjing_kb import chunk_gold as cg
 from mianjing_kb import chunk_regress, extract
 
@@ -13,7 +15,7 @@ REPO = Path(__file__).resolve().parents[1]
 MD_LINES = ["# 题库", ""]
 for _i in range(1, 21):
     MD_LINES += [f"## {_i}. 问题{_i}是什么？",
-                 f"这是第 {_i} 题的答案正文，长度足够长以通过最小可见字符门槛检查。", ""]
+                 f"这是问题{_i}的答案正文，长度足够长以通过最小可见字符门槛检查。", ""]
 MD = "\n".join(MD_LINES) + "\n"
 
 
@@ -29,12 +31,12 @@ def _line_of(lines, needle):
     return next(i for i, ln in enumerate(lines, 1) if needle in ln)
 
 
-def _fixture(tmp_path, window=None, with_empty=False):
+def _fixture(tmp_path, window=None, with_empty=False, md=None):
     """最小语料 + 只读库 + 清单；返回 (mod, manifest, sheets, lines, 关键行号)。"""
     mod = _load_script()
     md_dir = tmp_path / "20-题库MD"
-    md_dir.mkdir(exist_ok=True)
-    (md_dir / "a.md").write_text(MD, encoding="utf-8")
+    md_dir.mkdir(parents=True, exist_ok=True)
+    (md_dir / "a.md").write_text(md or MD, encoding="utf-8")
     db = tmp_path / "kb.sqlite"
     conn = sqlite3.connect(db)
     conn.execute("CREATE TABLE source_documents "
@@ -54,7 +56,8 @@ def _fixture(tmp_path, window=None, with_empty=False):
     lines = prod.splitlines()
     ws, we = window or (1, len(lines))
     q1, q2 = _line_of(lines, "问题1是什么"), _line_of(lines, "问题2是什么")
-    key = {"q1": q1, "a1": q1 + 1, "q2": q2, "a2": q2 + 1, "n_lines": len(lines)}
+    key = {"q1": q1, "a1": _line_of(lines, "问题1的答案"), "q2": q2,
+           "a2": _line_of(lines, "问题2的答案"), "n_lines": len(lines)}
     docs = {"dh1": {
         "doc_hash": "dh1", "category": "题库", "split": "holdout", "status": "ok",
         "candidate_status": "needs_confirmation", "doc_shape_guess": "编号题库",
@@ -250,7 +253,16 @@ def test_agree_identical_and_divergent(tmp_path, capsys):
                      "--other", str(sheets_b), "--db", str(tmp_path / "kb.sqlite"),
                      "--corpus-root", str(tmp_path)]) == 0
     out = capsys.readouterr().out
-    assert "F1=1.000" in out and "答案终点一致率=1.000" in out
+    assert "1 篇；" in out and "F1=1.000" in out and "答案终点一致率=1.000" in out
+
+    # 形态填得不一样 → 一致性不通过（doc_shape 也要对齐）
+    _annotate(mod, sheets_b / "dh1.txt", {key["q1"]: "Q", key["a1"]: "E", key["q2"]: "QE"},
+              shape="标题问答")
+    assert mod.main(["agree", "--manifest", str(manifest), "--sheets", str(sheets_a),
+                     "--other", str(sheets_b), "--db", str(tmp_path / "kb.sqlite"),
+                     "--corpus-root", str(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    assert "形态 编号题库≠标题问答" in out and "形态不一致 1 篇" in out
 
     # 改一处答案终点 → 报告分歧并以非 0 退出
     _annotate(mod, sheets_b / "dh1.txt", {key["q1"]: "QN", key["a1"]: "", key["q2"]: "QE"})
@@ -274,3 +286,66 @@ def test_make_refuses_sheets_outside_build_inside_repo(tmp_path, capsys, monkeyp
     assert "build" in capsys.readouterr().err and not bad.exists()
     ok = tmp_path / "build" / "gold" / "a"
     assert _run(mod, "make", manifest, ok) == 0 and (ok / "dh1.txt").exists()
+    with pytest.raises(SystemExit) as ex:
+        _run(mod, "make", manifest, ok, "--before", "-1")
+    assert ex.value.code == 2
+
+
+def _multi_q_md(order: str = "12") -> str:
+    ans = {"1": "这是问题1的答案正文，长度足够长以通过最小可见字符门槛检查。"
+               "补充说明：线程池可以复用线程、降低创建与销毁开销，并按需控制并发度。",
+           "2": "这是问题2的答案正文，长度足够长以通过最小可见字符门槛检查。"
+               "补充说明：内存分配器按大小分级管理，减少碎片并提高分配效率。"}
+    return "\n".join(["# 题库", "", "1. 问题1是什么？2. 问题2是什么？", ans[order[0]], ans[order[1]], ""]) + "\n"
+
+
+def test_same_line_multi_question_fifo_and_explicit_e(tmp_path, capsys):
+    # 答案按阅读顺序结束：E 默认收最早那题
+    mod, manifest, sheets, lines, key = _fixture(tmp_path / "fifo", md=_multi_q_md("12"))
+    assert key["q1"] == key["q2"] == 3 and key["a1"] == 4 and key["a2"] == 5
+    c1 = lines[key["q1"] - 1].index("问题1") + 1
+    c2 = lines[key["q1"] - 1].index("问题2") + 1
+    assert _run(mod, "make", manifest, sheets) == 0
+    sheet = sheets / "dh1.txt"
+    _annotate(mod, sheet, {key["q1"]: f"Q@{c1} Q@{c2}", key["a1"]: "E", key["a2"]: "E"})
+    out = tmp_path / "fifo" / "gold.json"
+    assert _run(mod, "build", manifest, sheets, "--out", str(out), "--annotator", "t") == 0
+    items = json.loads(out.read_text(encoding="utf-8"))["items"]
+    assert [(i["q_line_start"], i["q_col_start"], i["a_end_line"]) for i in items] == [
+        (3, c1, 4), (3, c2, 5)]
+    assert "标记写在每行第一个 | 之前" in sheet.read_text(encoding="utf-8-sig")
+
+    # 答案不是同序结束：用 E@列号 指定给哪题收尾
+    mod2, man2, sheets2, lines2, key2 = _fixture(tmp_path / "order", md=_multi_q_md("21"))
+    d1 = lines2[key2["q1"] - 1].index("问题1") + 1
+    d2 = lines2[key2["q1"] - 1].index("问题2") + 1
+    assert _run(mod2, "make", man2, sheets2) == 0
+    sheet2 = sheets2 / "dh1.txt"
+    _annotate(mod2, sheet2, {3: f"Q@{d1} Q@{d2}", 4: f"E@{d2}", 5: f"E@{d1}"})
+    out2 = tmp_path / "order" / "gold.json"
+    assert _run(mod2, "build", man2, sheets2, "--out", str(out2), "--annotator", "t") == 0
+    items2 = json.loads(out2.read_text(encoding="utf-8"))["items"]
+    assert [(i["q_col_start"], i["a_end_line"]) for i in items2] == [(d1, 5), (d2, 4)]
+
+    # E@列号 对不上未收尾的题 → 报错且不产出
+    _annotate(mod2, sheet2, {3: f"Q@{d1} Q@{d2}", 4: f"E@{d2 + 100}", 5: f"E@{d1}"})
+    out3 = tmp_path / "order" / "bad.json"
+    assert _run(mod2, "build", man2, sheets2, "--out", str(out3), "--annotator", "t") == 1
+    assert "对不上未收尾的题的列号" in capsys.readouterr().err and not out3.exists()
+
+
+def test_same_line_multi_question_missing_e_still_caught(tmp_path, capsys):
+    md = (_multi_q_md("12").rstrip("\n") + "\n\n## 第三题是什么？\n"
+          "这是第三题的答案正文，长度足够长以通过最小可见字符门槛检查。补充说明：继续补充一些正文字数。\n")
+    mod, manifest, sheets, lines, key = _fixture(tmp_path, md=md)
+    c1 = lines[key["q1"] - 1].index("问题1") + 1
+    c2 = lines[key["q1"] - 1].index("问题2") + 1
+    q3 = _line_of(lines, "第三题是什么")
+    assert _run(mod, "make", manifest, sheets) == 0
+    sheet = sheets / "dh1.txt"
+    # 只给第一题 E，第二题没 E 就开下一题 → 必须报缺 E（不能静默错绑）
+    _annotate(mod, sheet, {3: f"Q@{c1} Q@{c2}", 4: "E", q3: "QN"})
+    out = tmp_path / "gold.json"
+    assert _run(mod, "build", manifest, sheets, "--out", str(out), "--annotator", "t") == 1
+    err = capsys.readouterr().err
+    assert "3: 缺 E 或应标 QN" in err and not out.exists()

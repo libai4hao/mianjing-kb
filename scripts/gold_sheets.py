@@ -35,8 +35,9 @@ TOKEN = re.compile(r"^(Q|QN|QE|E)(?:@(\d+))?$")
 HELP = """# 标记写在每行第一个 | 之前：
 #   Q   题干起始行          E   该题答案的最后一个非空行
 #   QN  题目，无答案        QE  题干和答案在同一行
-#   同一行多题：带列号，如  QN@1 Q@23
-# 每个 Q 必须在下一题之前用 E 收尾。没标的行一律视为“不是题”。
+#   @N  题干在该行正文里从 1 数的字符列；同一行多题必填且各不相同，如  QN@1 Q@23
+#   同行多题且答案都在下方：都标 Q；E 先收最早那题，指定某题写 E@它的列号
+# 换行后的新题开始前，前面的 Q 必须都已收尾。没标的行一律视为“不是题”。
 # 标完后：填 shape，把 done 改成 yes。不要改 | 之后的内容。
 """
 
@@ -104,7 +105,7 @@ def parse(sheet: str, meta: dict, lines: list[str]) -> tuple[str, list[dict]] | 
     header = dict(re.findall(r"^# (doc|text_sha256|shape|done):[ \t]*([^\s（]*)", sheet, re.M))
     if header.get("done", "").lower() != "yes":
         return None
-    errs, items, cur, seen = [], [], None, set()
+    errs, items, open_qs, seen = [], [], [], set()
     if header.get("doc") != meta["doc_hash"] or header.get("text_sha256") != meta["text_sha256"]:
         errs.append("表头 doc/text_sha256 与清单不符")
     if header.get("shape") not in SHAPES:
@@ -136,14 +137,23 @@ def parse(sheet: str, meta: dict, lines: list[str]) -> tuple[str, list[dict]] | 
                 errs.append(f"{no}: 空行不能标记")
                 continue
             if kind == "E":
-                if cur is None:
+                if not open_qs:
                     errs.append(f"{no}: E 前面没有未收尾的题")
-                else:
-                    cur["a_end_line"], cur = no, None
+                    continue
+                if col is not None:  # E@列号：给同行多题里指定列号的那题收尾
+                    hit = next((it for it in open_qs if it.get("q_col_start") == int(col)), None)
+                    if hit is None:
+                        errs.append(f"{no}: E@{col} 对不上未收尾的题的列号")
+                        continue
+                    open_qs.remove(hit)
+                    hit["a_end_line"] = no
+                else:  # 默认给最早未收尾的那题收尾（答案按阅读顺序结束）
+                    open_qs.pop(0)["a_end_line"] = no
                 continue
-            if cur is not None:
-                errs.append(f"{cur['q_line_start']}: 缺 E 或应标 QN")
-                cur = None
+            # 换行后的新题开始前，上一行起的 Q 必须都已收尾；同一行多题允许同时未收尾
+            stale = sorted({it["q_line_start"] for it in open_qs if it["q_line_start"] != no})
+            errs += [f"{ln}: 缺 E 或应标 QN" for ln in stale]
+            open_qs = [it for it in open_qs if it["q_line_start"] == no]
             if not ws <= no <= we:
                 errs.append(f"{no}: 题干在窗口外")
                 continue
@@ -154,10 +164,9 @@ def parse(sheet: str, meta: dict, lines: list[str]) -> tuple[str, list[dict]] | 
             if kind == "QE":
                 item["a_end_line"] = no
             elif kind == "Q":
-                cur = item
+                open_qs.append(item)
             items.append(item)
-    if cur is not None:
-        errs.append(f"{cur['q_line_start']}: 缺 E 或应标 QN")
+    errs += [f"{ln}: 缺 E 或应标 QN" for ln in sorted({it["q_line_start"] for it in open_qs})]
     if any(i not in seen for i in range(ws, we + 1)):
         errs.append("窗口内有行被删除")
     by_line: dict[int, list] = {}
@@ -189,6 +198,8 @@ def main(argv=None) -> int:
     ap.add_argument("--before", type=int, default=10)
     ap.add_argument("--after", type=int, default=300)
     args = ap.parse_args(argv)
+    if args.before < 0 or args.after < 0:
+        ap.error("--before / --after 不能为负")
     if args.cmd == "build" and not (args.out and args.annotator):
         ap.error("build 需要 --out 和 --annotator")
     if args.cmd == "build" and not args.annotator.strip():
@@ -213,13 +224,17 @@ def main(argv=None) -> int:
         print("[error] --other 与 --sheets 指向同一目录", file=sys.stderr)
         return 2
     manifest_bytes = Path(args.manifest).read_bytes()
-    conn = sqlite3.connect(kbdb.ro_uri(Path(args.db)), uri=True)
+    try:
+        conn = sqlite3.connect(kbdb.ro_uri(Path(args.db)), uri=True)
+    except sqlite3.Error as ex:
+        print(f"[error] 只读打开库失败：{args.db}: {ex}", file=sys.stderr)
+        return 2
     conn.row_factory = sqlite3.Row
     corpus = Path(args.corpus_root)
 
     errors, pending = [], []
     gold_docs, gold_items = {}, []
-    hit = na = nb = same_end = 0
+    hit = na = nb = same_end = compared = shape_diff = 0
     created = skipped = 0
     for dh, meta in sorted(docs.items()):
         if meta.get("empty_text"):
@@ -249,12 +264,15 @@ def main(argv=None) -> int:
                 other = _read_sheet(other_dir, meta, lines) if other_dir is not None else None
                 if res is None or other is None:
                     continue
+                compared += 1
                 a = {(i["q_line_start"], i.get("q_col_start")): i["a_end_line"] for i in res[1]}
                 b = {(i["q_line_start"], i.get("q_col_start")): i["a_end_line"] for i in other[1]}
                 both = a.keys() & b.keys()
                 hit, na, nb = hit + len(both), na + len(a), nb + len(b)
                 same_end += sum(a[k] == b[k] for k in both)
                 diff = sorted({k[0] for k in a.keys() ^ b.keys()} | {k[0] for k in both if a[k] != b[k]})
+                if res[0] != other[0]:
+                    shape_diff += 1
                 if diff or res[0] != other[0]:
                     print(f"{dh}: 分歧行 {diff}" + (f"；形态 {res[0]}≠{other[0]}" if res[0] != other[0] else ""))
                 continue
@@ -285,8 +303,9 @@ def main(argv=None) -> int:
             return 1
         f1 = 2 * hit / (na + nb)
         end = same_end / hit if hit else 0.0
-        print(f"起点一致性 F1={f1:.3f}（{na}/{nb} 题）；答案终点一致率={end:.3f}")
-        return 0 if f1 >= 0.95 and end >= 0.90 else 1
+        print(f"{compared} 篇；起点一致性 F1={f1:.3f}（{na}/{nb} 题）；答案终点一致率={end:.3f}"
+              + (f"；形态不一致 {shape_diff} 篇" if shape_diff else ""))
+        return 0 if f1 >= 0.95 and end >= 0.90 and shape_diff == 0 else 1
     assert args.cmd == "build"
     if pending and not args.partial:
         print(f"还有 {len(pending)} 篇未标完：{', '.join(pending)}", file=sys.stderr)

@@ -6,6 +6,14 @@
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
 
+## 2026-12-24（review：标注表同行多题支持 + agree 形态口径 + 健壮性）
+
+- **同行多题都能带答案（`scripts/gold_sheets.py`）**：原解析器单槽收尾，同一行两题都标 `Q@1 Q@23` 时第二题会误报“缺 E 或应标 QN”，表达不了真实语料里的一行多问（holdout v2 窗口内有 17 行含 ≥2 个问号，如 `b22f6e…` 第 7 行连续多问）→ 改为同一行可同时未收尾：`E` 默认收最早未收尾的那题（答案按阅读顺序结束），新增 `E@列号` 指定给哪题收尾；换行后的新题开始前，上一行起未收尾的 `Q` 仍报“缺 E 或应标 QN”（防漏 E 静默错绑）。`@N` 统一为题干在该行正文的 1-based 列，HELP 与 `docs/40` 同步说明。
+- **`agree` 口径**：输出对比篇数；`doc_shape` 两边填得不同计 `形态不一致 N 篇` 并判不通过（`doc_shape` 是 gold 文档级字段）。
+- **健壮性**：`--before/--after` 为负直接退出 2；只读库打不开时给 `[error]` 退出 2（不再 traceback）。
+- **真实语料刷新**：按新 HELP 重生成 `build/gold/a` 25 张（刷新前确认 25 张均未被改动；仍为 6,058 行 / 窗口 3,523 行，round-trip 0 错）。
+- **测试**：`tests/test_gold_sheets.py` 新增 2 项（同行多题 FIFO / `E@列号` / 列号对不上报错；同行多题漏 E 仍拦截），并扩 `agree` 形态不一致与参数校验断言。
+
 ## 2026-12-24（切题金标标注表 `scripts/gold_sheets.py` + holdout v2 200 行窗口）
 
 - **holdout v2 清单**：`kb chunk-holdout --out eval/chunk_gold/holdout_seed_v2.json --window-lines 200` 在真实语料生成 25 篇候选（短文档整篇、长文档 200 行哈希确定性窗口；窗口行合计 3,523，连同前后文共生成 6,058 行标注表），并在 `eval/datasets/manifest.json` 登记冻结（`chunk_holdout_candidates_v2`、`sha256=5e49bac0…`、22,988 B、`immutable=true`）。因候选池自 12-17 后变化，同种子重抽与 v1 仅 7 篇重合（v1 尚未标注，文件保留冻结不覆盖）。
