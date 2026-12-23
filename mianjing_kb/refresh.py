@@ -685,6 +685,12 @@ def copy_vec(src_db: Path, dst_db: Path) -> dict:
             return {"ok": False, "kind": "vec_meta_missing",
                     "detail": "现行向量表没有题集指纹（T29 前旧库）；请用 --reembed 重建"}
         from mianjing_kb.embed_questions import question_set_hash, write_vec_meta
+        src_meta: dict[str, str] = {}
+        try:  # 权重指纹随源向量一起拷贝；老库没有该键时记空串，不冒充当前环境权重
+            src_meta = {str(r[0]): str(r[1]) for r in con.execute(
+                "SELECT key,value FROM cur.vec_meta")}
+        except Exception:  # noqa: BLE001
+            pass
         dst_hash = question_set_hash(con)
         if src_hash[0] != dst_hash:
             return {"ok": False, "kind": "vec_set_mismatch",
@@ -695,7 +701,7 @@ def copy_vec(src_db: Path, dst_db: Path) -> dict:
         con.execute("INSERT INTO vec_questions(rowid, embedding, topic, qtype, difficulty, q_key) "
                     "SELECT rowid, embedding, topic, qtype, difficulty, q_key "
                     "FROM cur.vec_questions")
-        write_vec_meta(con, src_hash[0])
+        write_vec_meta(con, src_hash[0], model_sha256=src_meta.get("model_sha256", ""))
         n_dst = con.execute("SELECT COUNT(*) FROM vec_questions").fetchone()[0]
         n_src = con.execute("SELECT COUNT(*) FROM cur.vec_questions").fetchone()[0]
         con.commit()
@@ -1290,7 +1296,8 @@ def main(argv=None) -> int:
             stats = build_shadow(shadow)
             if args.reembed:
                 from mianjing_kb.embed_questions import run as embed_run
-                emb = embed_run(out_db=shadow)
+                # --reembed 强制全量重嵌（2026-12-23 性能评审 P1-1）
+                emb = embed_run(out_db=shadow, reuse=False)
                 err = check_reembed(shadow, emb)
                 if err:
                     _cleanup(shadow)
@@ -1307,7 +1314,8 @@ def main(argv=None) -> int:
                         and res.get("kind") in ("vec_schema_old", "vec_meta_missing",
                                                 "vec_set_mismatch")):
                     from mianjing_kb.embed_questions import run as embed_run
-                    emb = embed_run(out_db=shadow)
+                    # 自动重嵌按题面复用线上旧向量，只编码题面真的变了的题（P1-1）
+                    emb = embed_run(out_db=shadow, reuse_from=online)
                     err = check_reembed(shadow, emb)
                     if err:
                         _cleanup(shadow)

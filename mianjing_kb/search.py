@@ -220,6 +220,10 @@ _SELECT = ("SELECT q.qid, q.q_key, q.doc_hash, q.q_text, q.qtype, q.topic, q.dif
            f"COALESCE(d.file_name, {_MD_PICK}) AS source, "
            f"{_MD_PICK} AS source_path, q.a_text ")
 VEC_OVERSAMPLE = 4          # 多选/标签只能在 KNN 后过滤，先过采样再截断
+# 2026-12-23 性能评审 P0-2：只有默认可见性过滤（空答案/质量状态）时不需要 ×4——
+# 生产库空答案占比约 14%，取 limit=300 时 1.25×（375 条）通常已够，不足再由补采循环兜底。
+# 带 tags/position/quality 或旧表无 metadata 时保留 ×4，避免补采起点与上限同时变低。
+VEC_OVERSAMPLE_VISIBLE = 1.25
 VEC_MAX_CANDIDATES = 512    # 小 pool 的补采上限（同时是补采下限，避免 k 只涨到几十）
 # 2026-12-22 评审 P1-8：大 pool（RAG pool=300 → 初始 k=1200）本来就超过 VEC_MAX_CANDIDATES，
 # 旧实现的补采循环 `while ... k < VEC_MAX_CANDIDATES` 永不进入（死代码），声明的上限也被
@@ -231,13 +235,19 @@ VEC_GROW_HEADROOM = 2
 VEC_HARD_CAP = 4096
 
 
-def _oversample_plan(limit: int, post: bool) -> tuple[int, int]:
-    """(初始 k, 补采上限)。无后过滤时两者都等于 limit（k=limit 就是精确结果）。"""
+def _oversample_plan(limit: int, post: bool,
+                     multiplier: float = VEC_OVERSAMPLE) -> tuple[int, int]:
+    """(初始 k, 补采上限)。无后过滤时两者都等于 limit（k=limit 就是精确结果）。
+
+    补采上限始终按重型后过滤口径（×4）计算，所以即使初始用 ×1.25 起跑，过滤偏重时
+    仍能逐次翻倍到与旧实现相同的上限，不会因初始值变小而少召回。
+    """
     limit = max(1, int(limit))
     if not post:
         return limit, limit
-    k0 = min(max(limit * VEC_OVERSAMPLE, limit), VEC_HARD_CAP)
-    cap = min(max(VEC_MAX_CANDIDATES, k0 * VEC_GROW_HEADROOM), VEC_HARD_CAP)
+    k0 = min(max(int(limit * multiplier), limit), VEC_HARD_CAP)
+    heavy_k0 = min(max(limit * VEC_OVERSAMPLE, limit), VEC_HARD_CAP)
+    cap = min(max(VEC_MAX_CANDIDATES, heavy_k0 * VEC_GROW_HEADROOM), VEC_HARD_CAP)
     return k0, max(cap, k0)
 
 
@@ -428,7 +438,11 @@ def vector_search(con, query: str, limit: int = 10, topic: str | None = None,
     # 只有后过滤时才放大候选；没有后过滤时 k=limit 就是精确结果。
     # 2026-12-22 评审 P1-8：上限按请求量取 max（见 `_oversample_plan`），并在 diagnostics
     # 里如实报出"取了多大 k / 还差多少条"，不再让"池被截断"静默发生。
-    k, cap = _oversample_plan(limit, post)
+    # 2026-12-23 性能评审 P0-2：只有默认可见性过滤时用 ×1.25 起步；tags/position/quality
+    # 或旧表无 metadata（topic/qtype/difficulty 也是后过滤）仍用 ×4。
+    heavy_post = bool(tags or position or quality or not meta)
+    k, cap = _oversample_plan(limit, post,
+                              VEC_OVERSAMPLE if heavy_post else VEC_OVERSAMPLE_VISIBLE)
     rows = run(k)
     while post and len(rows) < limit and k < cap:
         k = min(k * 2, cap)

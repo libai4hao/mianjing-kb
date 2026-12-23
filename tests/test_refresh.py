@@ -395,6 +395,38 @@ def test_vec_error_aborts(mini_env, monkeypatch, capsys):
     assert not (mini_env["build"] / "面经库_shadow.db").exists()
 
 
+def test_refresh_auto_reembed_reuses_online_vectors(mini_env, monkeypatch):
+    """P1-1 接线：copy_vec 报 vec_set_mismatch 自动重嵌时传 reuse_from=线上库。"""
+    import mianjing_kb.embed_questions as E
+    calls = []
+
+    def fake_embed(out_db, **kw):
+        calls.append(kw)
+        return {"vectors": 1}
+
+    monkeypatch.setattr(rf, "copy_vec", lambda src, dst: {
+        "ok": False, "kind": "vec_set_mismatch", "detail": "x"})
+    monkeypatch.setattr(rf, "check_reembed", lambda shadow, emb: None)
+    monkeypatch.setattr(E, "run", fake_embed)
+    assert rf.main([]) == 0
+    assert calls == [{"reuse_from": mini_env["online"]}]
+
+
+def test_refresh_reembed_flag_forces_full_rebuild(mini_env, monkeypatch):
+    """P1-1 接线：refresh --reembed 必须传 reuse=False，显式要求全量重嵌。"""
+    import mianjing_kb.embed_questions as E
+    calls = []
+
+    def fake_embed(out_db, **kw):
+        calls.append(kw)
+        return {"vectors": 1}
+
+    monkeypatch.setattr(rf, "check_reembed", lambda shadow, emb: None)
+    monkeypatch.setattr(E, "run", fake_embed)
+    assert rf.main(["--reembed"]) == 0
+    assert calls == [{"reuse": False}]
+
+
 def _mk_vec_pair(tmp_path, src_hash: str, dst_hash: str):
     """构造 (现行库, 影子库)：现行带 vec_questions（普通表过存在性检查），两边各一题。"""
     src = tmp_path / "old.db"

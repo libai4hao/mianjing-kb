@@ -896,6 +896,84 @@ def test_oversample_plan_scales_cap_with_pool():
     assert cap > k0                                            # 补采循环真的能进
     # 2026-12-22 复核 P2-7：绝对硬顶，CLI --limit 无上界时也不能把 k 放大到全表
     assert S._oversample_plan(5000, True) == (S.VEC_HARD_CAP, S.VEC_HARD_CAP)
+    # 2026-12-23 性能评审 P0-2：默认可见性过滤用 ×1.25 起步，补采上限仍按 ×4 口径保留
+    assert S._oversample_plan(300, True, S.VEC_OVERSAMPLE_VISIBLE) == (375, 2400)
+
+
+def _meta_vec_db(n: int, blank: int = 0, position: str = "[]"):
+    """带 metadata 的 vec0 表：验证 ×1.25 与补采回退。"""
+    sqlite_vec = pytest.importorskip("sqlite_vec")
+    from mianjing_kb import embed_questions as E
+
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.enable_load_extension(True)
+    sqlite_vec.load(con)
+    con.enable_load_extension(False)
+    con.executescript(
+        "CREATE TABLE questions(qid INTEGER PRIMARY KEY, doc_hash TEXT, q_text TEXT, a_text TEXT, "
+        "qtype TEXT, topic TEXT, difficulty INTEGER, tags_json TEXT, position TEXT, quality TEXT, "
+        "q_key TEXT);"
+        "CREATE TABLE documents(doc_hash TEXT PRIMARY KEY, file_name TEXT);"
+        "CREATE TABLE doc_contents(doc_id INTEGER PRIMARY KEY, md_rel TEXT, doc_hash TEXT, "
+        "mirror_hash TEXT, content TEXT);"
+        "CREATE TABLE question_tags(qid INTEGER, tag TEXT, tag_norm TEXT);"
+        f"CREATE VIRTUAL TABLE vec_questions USING vec0(embedding float[{E.DIM}], "
+        "topic text, qtype text, difficulty integer, q_key text);")
+    for qid in range(1, n + 1):
+        a_text = "" if qid <= blank else "答案"
+        con.execute(
+            "INSERT INTO questions(qid, doc_hash, q_text, a_text, qtype, topic, difficulty, "
+            "tags_json, position, quality, q_key) VALUES (?, 'h', ?, ?, '八股', 'A', 2, '[]', ?, '[]', ?)",
+            (qid, f"题{qid}", a_text, position, f"h:{qid}"))
+        vec = [0.0] * E.DIM
+        vec[0], vec[1] = 1.0, qid / (n + 10)
+        con.execute(
+            "INSERT INTO vec_questions(rowid, embedding, topic, qtype, difficulty, q_key) "
+            "VALUES (?,?,?,?,?,?)",
+            (qid, sqlite_vec.serialize_float32(vec), "A", "八股", 2, f"h:{qid}"))
+    con.commit()
+    return con, E, lambda texts: [[1.0] + [0.0] * (E.DIM - 1) for _ in texts]
+
+
+def test_vector_search_default_filter_uses_125_oversample(monkeypatch):
+    """P0-2：只有默认可见性过滤时初始 k=limit×1.25；过滤不足时再按原上限补采。"""
+    con, E, fake_embed = _meta_vec_db(500)
+    monkeypatch.setattr(E, "embed_texts", fake_embed)
+    diag: dict = {}
+    try:
+        rows = S.vector_search(con, "任意", 300, diagnostics=diag)
+    finally:
+        con.close()
+    assert len(rows) == 300
+    assert diag["vec_k"] == 375 and diag["vec_pool_short"] == 0
+
+
+def test_vector_search_heavy_filter_keeps_x4(monkeypatch):
+    """带 position 等后过滤字段时仍从 ×4 起步（与旧行为一致）。"""
+    con, E, fake_embed = _meta_vec_db(500, position='["后端"]')
+    monkeypatch.setattr(E, "embed_texts", fake_embed)
+    diag: dict = {}
+    try:
+        rows = S.vector_search(con, "任意", 300, position="后端", diagnostics=diag)
+    finally:
+        con.close()
+    assert len(rows) == 300
+    assert diag["vec_k"] == 1200
+
+
+def test_vector_search_125_falls_back_when_hidden_rows_consume_pool(monkeypatch):
+    """×1.25 命中后过滤不足时补采循环照常兜底（初始 k 变小不改变最终可得条数）。"""
+    con, E, fake_embed = _meta_vec_db(200, blank=30)
+    monkeypatch.setattr(E, "embed_texts", fake_embed)
+    diag: dict = {}
+    try:
+        rows = S.vector_search(con, "任意", 50, diagnostics=diag)
+    finally:
+        con.close()
+    assert len(rows) == 50
+    assert diag["vec_k"] == 124        # 62 不够 → 翻倍到 124
+    assert diag["vec_pool_short"] == 0
 
 
 def _post_filter_vec_db(n_near_other: int, n_far_match: int):

@@ -1,10 +1,18 @@
 # 工程变更日志（CHANGELOG）
 
-> 状态：现行 · 最后更新：2026-12-22 · 适用版本：v2-R3
+> 状态：现行 · 最后更新：2026-12-23 · 适用版本：v2-R3
 >
 > 只记**工程变更**（代码、门禁、依赖、文档结构），不记数据快照——题数、库大小会随重建漂移，
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
+
+## 2026-12-23（性能/资源评审复核：P0-1 嵌入分批、P0-2 向量过采样、P1-1 向量增量复用）
+
+- **P0-1 降低嵌入内存峰值**：`embed_questions.BATCH` 256→32，`run()` 改为 `ORDER BY length(q_text), qid` 后分批（原按 qid 顺序，fastembed 内部按批内最长文本 padding，一条 500 字题面会把整批拖到 512 token）；新增 `EMBED_CHARS=500` 统一截断口径。测试：`tests/test_embed_questions.py` +1。
+- **P0-2 默认可见性过滤改 ×1.25 过采样**：新增 `VEC_OVERSAMPLE_VISIBLE=1.25` 与 `_oversample_plan(..., multiplier)`；仅默认可见性过滤时 k0=limit×1.25 起步，tags/position/quality 或旧表无 metadata 仍 ×4；**补采上限仍按 ×4 口径计算**，不足时翻倍可到旧实现的同一上限。测试：`tests/test_search.py` +3；生产只读实测 k=375 vs k=1200 前 300 条 qid 一致（138.8 ms→86.6 ms）。
+- **P1-1 向量增量复用**：`embed_questions.run(..., reuse=True, reuse_from=None)` 按 `q_text[:500]` 复用旧向量；`vec_meta` 新增 `model_sha256`（实际 ONNX 权重 sha256），model/dim/sha 任一缺失或不一致退回全量；`refresh` 自动重嵌传 `reuse_from=线上库`、`--reembed` 传 `reuse=False`；`copy_vec` 透传源 `model_sha256`。老库无 `model_sha256` 时首次仍全量一次。测试：`tests/test_embed_questions.py` +3、`tests/test_refresh.py` +2。
+- **复核记录**：`docs/74-性能与资源评审复核-2026-12-23.md`（含 P1-2/P2-1/P2-2 暂缓原因：`mj-chunk-repair` 实读 `doc_contents.content`，P2-1 前置条件不成立）。
+- **验证**：`ruff check` 改动文件全绿；`pytest -q` 全量通过。
 
 ## 2026-12-22（提交 `3b6f820` 后 review 收口：`answer_review.apply` 前置校验 + 注释/现行文档对齐）
 
