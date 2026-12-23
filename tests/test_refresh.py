@@ -167,7 +167,7 @@ def test_no_baseline_update_when_post_swap_rolls_back(mini_env, monkeypatch):
 
 
 def test_main_wires_golden_baseline_history_and_accept_reason(mini_env, monkeypatch):
-    """主路径显式传 baseline_path（回归门生效）、发布后写基线+历史；verify_report 不传、不做回归。"""
+    """主路径显式传 baseline_path（回归门生效）、发布后写基线+历史；verify_report 复用第一遍门禁。"""
     calls = []
 
     def spy(shadow, **kw):
@@ -179,23 +179,32 @@ def test_main_wires_golden_baseline_history_and_accept_reason(mini_env, monkeypa
                 if kw.get("accept_golden_regression"):
                     detail["regression_accepted"] = kw["accept_golden_regression"]
                 g["detail"] = detail
+                # 模拟真实 G9 在带基线调用时附的无基线快照（verify_report 口径）
+                g["_verify_view"] = {**g, "details": ["golden=0.60"],
+                                     "detail": {"recall_at_5": 0.6, "mode": "kw"}}
         return gates
 
     monkeypatch.setattr(rf, "run_gates", spy)
     reason = "切换嵌入模型，已人工复核"
     assert rf.main(["--accept-golden-regression", reason]) == 0
     build = mini_env["build"]
+    assert len(calls) == 1                                   # 只对影子跑一遍，切换后复用
     assert calls[0]["baseline_path"] == build / "golden_baseline.json"
     assert calls[0]["accept_golden_regression"] == reason
-    assert calls[1] == {}                                      # _stamp_verify_report 的调用
     base = json.loads((build / "golden_baseline.json").read_text(encoding="utf-8"))
     assert base["per_query"] == {"q1": 0.6}
     assert len(list((build / rf.GOLDEN_BASELINE_DIR).glob("golden_baseline-*.json"))) == 1
     manifest = json.loads((build / rf.PUBLISH_MANIFEST).read_text(encoding="utf-8"))
     assert manifest["golden"]["recall_at_5"] == 0.6
     assert "per_query" not in manifest["golden"]
+    rep = json.loads((build / "verify_report.json").read_text(encoding="utf-8"))
+    g9 = next(g for g in rep["gates_detail"] if g["id"] == "G9")
+    assert g9["state"] == "PASS"
+    assert "per_query" not in g9["detail"] and "regression_accepted" not in g9["detail"]
+    assert not any(str(k).startswith("_") for g in rep["gates_detail"] for k in g)
     last_log = json.loads((build / rf.LOG_NAME).read_text(encoding="utf-8").splitlines()[-1])
     assert last_log["golden_regression_accepted"] == reason
+    assert last_log["verify_report"]["reused_gates"] is True
 
 
 def test_accept_flag_without_regression_not_logged(mini_env, monkeypatch):
@@ -229,6 +238,43 @@ def test_swap_writes_verify_report_bound_to_post_swap_files(mini_env):
     gate = st._gate_summary(build, ident(config.DB_PATH), ident(mini_env["online"]))
     assert gate["state"] == "PASS" and gate["stale"] is False
     assert (build / "verify_report.md").exists()
+
+
+def test_stamp_verify_report_reuses_gates_only_when_online_sha_matches(mini_env, monkeypatch):
+    """性能评审 P2-2：线上库 sha 与门禁时影子一致则复用第一遍门禁；不一致回退实跑。"""
+    calls = []
+
+    def spy(shadow, **kw):
+        calls.append(shadow)
+        return _all_pass(None)
+
+    monkeypatch.setattr(rf, "run_gates", spy)
+    build, online = mini_env["build"], mini_env["online"]
+    first = _all_pass(None)
+    first[0]["_internal"] = "不得落入 verify_report"
+    for g in first:
+        if g["id"] == "G9":
+            g["details"] = ["regression=accepted"]
+            g["detail"] = {"recall_at_5": 0.6, "mode": "kw",
+                           "per_query": {"q1": 0.6}, "regression_accepted": "x"}
+            g["_verify_view"] = {**g, "details": ["golden=0.60"],
+                                 "detail": {"recall_at_5": 0.6, "mode": "kw"}}
+
+    vr = rf._stamp_verify_report(build, online, reuse=(rf._db_sha256(online), first))
+    assert vr["verdict"] == "PASS" and vr["reused_gates"] is True and calls == []
+    rep = json.loads((build / "verify_report.json").read_text(encoding="utf-8"))
+    assert not any(str(k).startswith("_") for g in rep["gates_detail"] for k in g)
+    g9 = next(g for g in rep["gates_detail"] if g["id"] == "G9")
+    assert g9["state"] == "PASS"
+    assert g9["detail"] == {"recall_at_5": 0.6, "mode": "kw"}
+    assert g9["details"] == ["golden=0.60"]
+    assert (build / "verify_report.md").exists()
+
+    vr2 = rf._stamp_verify_report(build, online, reuse=("0" * 64, first))
+    assert vr2["verdict"] == "PASS" and vr2["reused_gates"] is False
+    assert calls == [online]                      # sha 不一致 → 对线上库实跑
+    rep2 = json.loads((build / "verify_report.json").read_text(encoding="utf-8"))
+    assert all("_verify_view" not in g for g in rep2["gates_detail"])
 
 
 def test_swap_keeps_rollback_snapshot(mini_env):
@@ -1004,7 +1050,7 @@ def test_post_swap_verify_fail_is_not_reported_as_pass(mini_env, monkeypatch):
     不回滚（切换已完成），但必须非零退出并把清单终态改成 published_verify_failed。
     """
     monkeypatch.setattr(rf, "run_gates", _all_pass)
-    monkeypatch.setattr(rf, "_stamp_verify_report", lambda _build, _online: {
+    monkeypatch.setattr(rf, "_stamp_verify_report", lambda _build, _online, **_kw: {
         "verdict": "FAIL", "hard_fail": ["G1"], "gates": {"G1": "FAIL"},
         "report": "verify_report.json", "elapsed_sec": 0.1})
 

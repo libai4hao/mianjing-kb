@@ -746,8 +746,9 @@ def g9_golden_queries(shadow: Path, baseline_path: Path | None = None,
     Recall@5 低于 GOLDEN_MIN_RECALL 也 FAIL，不再按警告级放行。
     2026-12-19：在绝对兜底线之外补「相对上次发布」的逐条 paired 回归门
     （`golden_regress`）；有意改检索口径时用 `--accept-golden-regression "<原因>"` 显式放行并留痕。
-    回归比较只在显式传入 `baseline_path` 时进行；不传（如发布后 `_stamp_verify_report` 重跑报告）
-    则不做回归比较，也不把逐条明细塞进 verify_report。
+    回归比较只在显式传入 `baseline_path` 时进行；此时另附内部字段 `_verify_view`（追加回归门
+    之前的"无基线口径"快照，供 refresh 切换后按 sha256 复用写 verify_report，不带逐条明细）。
+    不传 `baseline_path` 的实跑本身也不做回归比较、不带逐条明细。
     """
     path = REPO_ROOT / "eval" / "golden_queries.yaml"
     base = _g9_base()
@@ -825,9 +826,14 @@ def g9_golden_queries(shadow: Path, baseline_path: Path | None = None,
         return {**base, "state": "FAIL", "details": details, "detail": detail,
                 "fails": [f"Recall@5 {recall} < {GOLDEN_MIN_RECALL}"]}
     # 回归门：相对上次发布的逐条 paired 对比（不替代绝对兜底线）。
-    # 只有显式传入 baseline_path 才比较：发布后写 verify_report 的调用不传，
-    # 避免拿刚更新的基线和自己比，也避免把 50 条 per_query 明细写进 verify_report。
+    # 只有显式传入 baseline_path 才比较：避免拿刚更新的基线和自己比，也避免把 50 条
+    # per_query 明细写进 verify_report。
+    # 2026-12-23（性能评审 P2-2）：进回归门前先留"无基线口径"快照——refresh 切换后若线上库
+    # 与门禁时的影子库字节一致（sha256 相同），verify_report 直接复用它，不再重跑第二遍门禁；
+    # 快照与"单独不传 baseline_path 实跑"同形（state=PASS，无 per_query/regression 字段）。
+    verify_view: dict | None = None
     if baseline_path is not None:
+        verify_view = {**base, "state": "PASS", "details": list(details), "detail": dict(detail)}
         reg = GR.check_regression(res, mode, Path(baseline_path),
                                   anchor_path=Path(baseline_path).with_name(GR.ANCHOR_BASELINE_NAME),
                                   golden_path=path)
@@ -842,9 +848,12 @@ def g9_golden_queries(shadow: Path, baseline_path: Path | None = None,
         if reg["fails"]:
             reason = (accept_regression or "").strip()
             if not reason:
-                return {**base, "state": "FAIL", "details": details, "detail": detail,
+                fail = {**base, "state": "FAIL", "details": details, "detail": detail,
                         "fails": reg["fails"] + ["如为有意变更（换模型/调检索口径），人工复核后用 "
                                                  "--accept-golden-regression \"原因\" 放行"]}
+                if verify_view is not None:
+                    fail["_verify_view"] = verify_view
+                return fail
             details.append(f"regression=accepted（人工放行：{reason}）")
             detail["regression_accepted"] = reason
         warns = reg.get("warns") or []
@@ -858,9 +867,15 @@ def g9_golden_queries(shadow: Path, baseline_path: Path | None = None,
             if not any("regression=WARN" in d for d in details):
                 details.append("regression=WARN（回归告警）")
             detail["regression_warnings"] = warns
-            return {**base, "state": "WARN", "details": details, "detail": detail,
-                    "fails": [], "warns": warns}
-    return {**base, "state": "PASS", "details": details, "detail": detail}
+            warn_gate = {**base, "state": "WARN", "details": details, "detail": detail,
+                         "fails": [], "warns": warns}
+            if verify_view is not None:
+                warn_gate["_verify_view"] = verify_view
+            return warn_gate
+    out_gate = {**base, "state": "PASS", "details": details, "detail": detail}
+    if verify_view is not None:
+        out_gate["_verify_view"] = verify_view
+    return out_gate
 
 
 def run_gates(shadow: Path, *, baseline_path: Path | None = None,
@@ -1117,7 +1132,18 @@ def _mark_indexed(kb_path: Path) -> str | None:
         return f"{type(ex).__name__}: {ex}"
 
 
-def _stamp_verify_report(build_dir: Path, online: Path) -> dict:
+def _gates_verify_view(gates: list[dict]) -> list[dict]:
+    """门禁实跑结果 → verify_report 口径：去掉内部字段；G9 取无基线快照（不含 per_query/回归字段）。"""
+    out: list[dict] = []
+    for g in gates:
+        view = g.get("_verify_view")
+        src = view if view is not None else g
+        out.append({k: v for k, v in src.items() if not str(k).startswith("_")})
+    return out
+
+
+def _stamp_verify_report(build_dir: Path, online: Path, *,
+                         reuse: tuple[str, list[dict]] | None = None) -> dict:
     """F3：切换后按线上库实跑 G1-G5/G8/G10 并落 verify_report.json/.md。
 
     修的是"refresh 换完库却不换报告"：报告里的 db_identity 还绑在切换前的影子/旧库上，
@@ -1125,10 +1151,24 @@ def _stamp_verify_report(build_dir: Path, online: Path) -> dict:
     线上已 425,480,192 B，一直红着）。必须在 os.replace + _mark_indexed 之后写，
     顺序反了就等于给旧指纹盖章。生产 2 万题实测这套门禁 15s 量级，代价可接受。
     G9 已升级为硬门并带 detail/sql 字段，与其余门禁一起写入 verify_report。
+
+    2026-12-23（性能评审 P2-2）：主路径 / `--swap-only` 在切换前刚对影子库实跑过同一套
+    门禁。若线上库主文件 sha256 与切换时影子库一致（`os.replace` 原样搬运字节，
+    `_mark_indexed` 只写 kb.sqlite 不动检索库），直接复用第一遍结果（G9 取无基线快照），
+    不再对同一份字节重跑第二遍；sha 不一致（切换窗口内文件被改）则照旧实跑一遍。
+    库指纹仍在本函数里于 `_mark_indexed` 之后取；代价是切换瞬间的磁盘变化不再被复查。
     """
     from mianjing_kb import verify_ledger as vl
     t0 = time.perf_counter()
-    gates = run_gates(online)
+    gates: list[dict] | None = None
+    reused = False
+    if reuse is not None:
+        sha, first = reuse
+        if sha and first and _db_sha256(online) == sha:
+            gates = _gates_verify_view(first)
+            reused = True
+    if gates is None:
+        gates = run_gates(online)
     identity = {"kb": vl._db_identity(Path(config.DB_PATH)),
                 "out": vl._db_identity(online)}
     js, _md = vl.write_report(build_dir, gates, time.perf_counter() - t0, identity)
@@ -1136,7 +1176,8 @@ def _stamp_verify_report(build_dir: Path, online: Path) -> dict:
     hard = [g["id"] for g in gates if g.get("level") == "硬" and g.get("state") == "FAIL"]
     return {"verdict": "FAIL" if hard else "PASS", "hard_fail": hard,
             "gates": {g["id"]: g.get("state") for g in gates},
-            "report": js.name, "elapsed_sec": round(time.perf_counter() - t0, 1)}
+            "report": js.name, "elapsed_sec": round(time.perf_counter() - t0, 1),
+            "reused_gates": reused}
 
 
 def _log(build_dir: Path, summary: dict) -> None:
@@ -1397,6 +1438,9 @@ def main(argv=None) -> int:
 
         # #75：清单校验/quick_check/counts 都按路径名多次打开影子——发布前最后一刻
         # 再核一次 sha256，manifest 校验之后被换件的影子不得上线。
+        # 2026-12-23（性能评审 P2-2）：这个 sha 同时记作"门禁所依据的库指纹"，切换后
+        # 线上库 sha 与之相同则 verify_report 复用第一遍门禁，不再重跑第二遍。
+        shadow_sha = _db_sha256(shadow)
         if manifest:
             try:
                 m_final = json.loads(manifest.read_text(encoding="utf-8"))
@@ -1405,7 +1449,7 @@ def main(argv=None) -> int:
                                   "why": f"发布清单不可读：{type(ex).__name__}",
                                   "note": "线上 面经库.db 未动"}, ensure_ascii=False, indent=1))
                 return 1
-            if m_final.get("db_sha256") != _db_sha256(shadow):
+            if m_final.get("db_sha256") != shadow_sha:
                 print(json.dumps({"verdict": "ABORT",
                                   "why": "影子库在清单校验后被替换（发布前 sha256 复核不符）",
                                   "note": "线上 面经库.db 未动；重跑 refresh 重建影子"},
@@ -1504,7 +1548,8 @@ def main(argv=None) -> int:
         if mark_warn:
             warns.append(f"indexed_at 回写失败：{mark_warn}")
         # G9 回归基线：只在切换发布成功后重建（失败只告警，不影响已完成的切换）。
-        # verify_report 不传 baseline_path、不做回归比较，不会拿新基线和自己比；
+        # verify_report 不传 baseline_path、不做回归比较，不会拿新基线和自己比
+        # （2026-12-23 起若线上库 sha 与门禁时影子一致，直接复用第一遍门禁的无基线快照）；
         # 仍放在报告前写，保证发布后的基线尽快落盘。
         if published:
             base_warn = _save_golden_baseline(
@@ -1516,7 +1561,9 @@ def main(argv=None) -> int:
         # 失败不回滚：切换本身已成功，报告写不出来只降级成"下次 status 仍提示跑 verify"。
         verify_failed: list[str] = []
         try:
-            vr = _stamp_verify_report(build_dir, online)
+            vr = _stamp_verify_report(
+                build_dir, online,
+                reuse=(shadow_sha, gates_final) if gates_final else None)
             summary["verify_report"] = vr
             if (vr or {}).get("verdict") == "FAIL":
                 verify_failed = [str(x) for x in (vr.get("hard_fail") or [])] or ["未知硬门"]
