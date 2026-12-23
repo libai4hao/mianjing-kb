@@ -3,10 +3,12 @@
 
 - documents：classified 源文档（含 source_count/sources_json 书签源边界）
 - questions：13.5k 题块（q/a/qtype/conf/topic + q_norm_hash 供一题多源聚合）
-- doc_contents：20-题库MD 正文（供 search 取 md_rel；**不再建 docs_fts**，
-  见 M12：search/demo_query 从不查它，正文按 200000 字存、索引只建前 100000 字，
-  等于花钱维护一个没人读、且与正文不一致的索引）
-- questions_fts：题干 + 答案[:8000]（trigram）
+- doc_contents：只作 `md_rel` 回链与身份台账（2026-12-23 性能评审 P2-1 起 `content`
+  写空串，正文在 `20-题库MD` 磁盘上；旧版曾存 200000 字正文，无人读）。
+  仍不建 docs_fts（见 M12）。
+- questions_fts：题干 + 答案[:8000]（trigram）；2026-12-23 起改为 external content
+  （`content='questions', content_rowid='qid'`），索引只存倒排、正文不再存第二遍；
+  建库末尾跑一次 FTS5 `integrity-check` 校验索引与 questions 一致。
 - vec_questions：向量表由 embed_questions 建（sqlite-vec）；本脚本重建时**连带 DROP**，
   否则旧向量会按 qid 残留在新题表上（新题无向量、已删题留旧向量，检索静默少召回）。
   直跑本脚本后需要 `python -m mianjing_kb.embed_questions --reembed`（或直接走 refresh.py）。
@@ -64,7 +66,8 @@ CREATE TABLE doc_contents(doc_id INTEGER PRIMARY KEY, md_rel TEXT, doc_hash TEXT
   mirror_hash TEXT, content TEXT);
 CREATE INDEX IF NOT EXISTS idx_dc_mirror ON doc_contents(mirror_hash);
 CREATE INDEX IF NOT EXISTS idx_dc_doc ON doc_contents(doc_hash);
-CREATE VIRTUAL TABLE questions_fts USING fts5(q_text, a_text, tokenize='trigram');
+CREATE VIRTUAL TABLE questions_fts USING fts5(q_text, a_text, tokenize='trigram',
+  content='questions', content_rowid='qid');
 """
 
 
@@ -124,7 +127,7 @@ def build(out_db: Path | None = None) -> dict:
             "INSERT INTO documents(doc_hash, file_name, category, topic, sub_topic, collection, "
             "  source_trust, dir_path, source_count, sources_json, note) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             [tuple(r) for r in docs])
-        # ---- doc_contents：20-题库MD 正文（检索原文）——先于 questions 落库 ----
+        # ---- doc_contents：md 产物回链/身份台账（content 写空串，正文不落库）——先于 questions 落库 ----
         # 身份口径统一走 `kb/mdmap.py`（P0-1）：md 是"产物"，doc_hash 取源身份；
         # 同一源多份产物时只把主产物当 identity，但**所有** md 都要进 doc_contents（G2 要求磁盘 md 全覆盖）。
         # source_documents 题目会在下方按 INGESTED 状态过滤；doc_pool 用于校验无
@@ -148,7 +151,7 @@ def build(out_db: Path | None = None) -> dict:
         n_docs_content = 0
         n_retired_skipped = 0
         for prod in mapping.products:
-            rel, p = prod["rel"], prod["path"]
+            rel = prod["rel"]
             if not prod["doc_hash"] and _orphan_owned_by_retired_source(rel, source_rels):
                 # 2026-12-10：退役源产物的孤儿 md 不进 doc_contents——extract 按同一规则
                 # 不抽它们（否则隔离/废弃件会以 md-mirror 复活），但 build_db 仍写入会让
@@ -156,7 +159,6 @@ def build(out_db: Path | None = None) -> dict:
                 # 排除后 G2 改判 md_not_in_db，需在 skip_log 登记 converted_only 豁免。
                 n_retired_skipped += 1
                 continue
-            text = p.read_text(encoding="utf-8", errors="replace")
             mirror_hash = mdmap.mirror_hash(rel)
             parts = rel.split("/")
             # F10（2026-11-19）：<category>/<topic>/<stem>.md 三段才有 topic 段；两段路径
@@ -171,7 +173,7 @@ def build(out_db: Path | None = None) -> dict:
                 mirror_cat.setdefault(doc_hash, c_guess)
             out.execute(
                 "INSERT INTO doc_contents(md_rel, doc_hash, mirror_hash, content) VALUES(?,?,?,?)",
-                (rel, doc_hash, mirror_hash, text[:200000]))
+                (rel, doc_hash, mirror_hash, ""))
             n_docs_content += 1
         # ---- questions ----
         # 题级 topic 优先（006 列，batch_label merge 的事实源落点）→ 文档级 → 镜像继承兜底
@@ -228,6 +230,10 @@ def build(out_db: Path | None = None) -> dict:
                     buf = []
         if buf:
             _flush_q(buf)
+        # 2026-12-23（性能评审 P2-1）：questions_fts 为 external content，索引一致性不再能靠
+        # `SELECT rowid FROM questions_fts` 验证（那会直接读 questions）——建库时让 FTS5 自检
+        # 索引与 questions 是否一致，不一致直接抛错、整体回滚，影子库进不了门禁。
+        out.execute("INSERT INTO questions_fts(questions_fts) VALUES('integrity-check')")
         out.commit()
         n_doc = out.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
         n_q = out.execute("SELECT COUNT(*) FROM questions").fetchone()[0]

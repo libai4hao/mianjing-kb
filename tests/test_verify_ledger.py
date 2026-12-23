@@ -274,6 +274,37 @@ def test_g4_vec_metadata_pass_and_mismatch():
     con.close()
 
 
+def test_g4_external_content_fts_checks_docsize_not_content():
+    """P2-1：external content FTS 下 `SELECT rowid FROM questions_fts` 恒等于 questions，
+    G4 必须查 questions_fts_docsize 才能发现索引少行。"""
+    sqlite_vec = pytest.importorskip("sqlite_vec")
+    from mianjing_kb import embed_questions as E
+
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.enable_load_extension(True)
+    sqlite_vec.load(con)
+    con.enable_load_extension(False)
+    con.executescript(
+        "CREATE TABLE questions(qid INTEGER PRIMARY KEY, q_text TEXT, a_text TEXT, topic TEXT, qtype TEXT, difficulty INTEGER, q_key TEXT);"
+        "CREATE VIRTUAL TABLE questions_fts USING fts5(q_text, a_text, tokenize='trigram',"
+        " content='questions', content_rowid='qid');"
+        "INSERT INTO questions VALUES (1,'jvm','a','JVM','八股',3,'h:jvm'),(2,'mysql','b','MySQL','八股',2,'h:mysql');"
+        "INSERT INTO questions_fts(rowid, q_text, a_text) VALUES (1,'jvm','a'),(2,'mysql','b');")
+    E.create_vec_table(con)
+    for qid, topic, diff, key in ((1, "JVM", 3, "h:jvm"), (2, "MySQL", 2, "h:mysql")):
+        con.execute("INSERT INTO vec_questions(rowid, embedding, topic, qtype, difficulty, q_key) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (qid, sqlite_vec.serialize_float32([0.0] * E.DIM), topic, "八股", diff, key))
+    con.commit()
+    assert vl.g4_index(con)["state"] == "PASS"
+    con.execute("DELETE FROM questions_fts WHERE rowid=2")   # content 行仍在，索引少一行
+    con.commit()
+    g = vl.g4_index(con)
+    assert g["state"] == "FAIL" and any(x["kind"] == "fts_mismatch" for x in g["fails"])
+    con.close()
+
+
 # ---------------- G8 单身份（P0-1） ----------------
 def test_g8_pass_when_single_identity(mini_env):
     g = vl.g8_single_identity(mini_env["out"])

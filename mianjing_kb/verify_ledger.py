@@ -418,8 +418,11 @@ def g4_index(out_conn) -> dict:
     旧表只有 embedding 时判 FAIL——带过滤的 KNN 会静默退化成后过滤。
     """
     sql = ("SELECT COUNT(*) FROM questions; SELECT COUNT(*) FROM vec_questions; "
-           "SELECT rowid FROM vec_questions; SELECT COUNT(*) FROM questions_fts; "
+           "SELECT rowid FROM vec_questions; SELECT id FROM questions_fts_docsize; "
            "vec0 metadata: topic/qtype/difficulty 与 questions 逐行相等")
+    # 2026-12-23（性能评审 P2-1）：questions_fts 改 external content（content='questions'）后，
+    # `SELECT rowid FROM questions_fts` 直接读 questions 表本身，行数/集合比对恒相等（空检查）。
+    # 改为查 FTS5 的影子表 `questions_fts_docsize`（索引里真实存在的文档 id；普通 FTS 表也有此表）。
     n_q = out_conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
     has_vec = out_conn.execute(
         "SELECT COUNT(*) FROM sqlite_master WHERE name='vec_questions'").fetchone()[0] > 0
@@ -437,12 +440,13 @@ def g4_index(out_conn) -> dict:
             {"questions": n_q, "note": "向量表存在但扩展不可用"}, sql)
     q_ids = {r[0] for r in out_conn.execute("SELECT qid FROM questions")}
     try:
-        n_fts = out_conn.execute("SELECT COUNT(*) FROM questions_fts").fetchone()[0]
-        fts_ids = {r[0] for r in out_conn.execute("SELECT rowid FROM questions_fts")}
+        n_fts = out_conn.execute("SELECT COUNT(*) FROM questions_fts_docsize").fetchone()[0]
+        fts_ids = {r[0] for r in out_conn.execute("SELECT id FROM questions_fts_docsize")}
     except Exception as ex:  # noqa: BLE001 —— FTS 表缺失/损坏时必须 FAIL，不能抛栈中断整轮门禁
         return _gate("G4", "索引一致性", "硬", "FAIL", [
             {"kind": "fts_unavailable", "error": f"{type(ex).__name__}: {ex}"}],
-            {"questions": n_q, "vec": n_vec, "note": "questions_fts 缺失或不可查询"}, sql)
+            {"questions": n_q, "vec": n_vec, "note": "questions_fts 缺失或 questions_fts_docsize 不可查询"},
+            sql)
     fails = []
     if n_vec != n_q or vec_ids != q_ids:
         fails.append({"kind": "vec_mismatch", "questions": n_q, "vec": n_vec,

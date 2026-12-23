@@ -67,8 +67,16 @@ def plan(conn: sqlite3.Connection, doc_hashes: list[str]) -> dict:
         f"SELECT q_key FROM questions WHERE doc_hash IN ({_ph(len(hs))})", hs) if r[0]]
     out: dict = {"doc_hashes": hs, "qids": qids, "questions": len(qids), "tables": {}}
     if "questions_fts" in tables:
-        out["tables"]["questions_fts"] = conn.execute(
-            f"SELECT COUNT(*) FROM questions_fts WHERE rowid IN ({_ph(len(qids))})", qids).fetchone()[0] if qids else 0
+        # 2026-12-23（P2-1）：questions_fts 为 external content，直接 DELETE 需要从 questions
+        # 读原文算倒排项——必须在删 questions 行之前执行，否则 content 行已消失、索引残留。
+        try:
+            out["tables"]["questions_fts"] = conn.execute(
+                f"SELECT COUNT(*) FROM questions_fts_docsize WHERE id IN ({_ph(len(qids))})",
+                qids).fetchone()[0] if qids else 0
+        except sqlite3.OperationalError:
+            out["tables"]["questions_fts"] = conn.execute(
+                f"SELECT COUNT(*) FROM questions_fts WHERE rowid IN ({_ph(len(qids))})",
+                qids).fetchone()[0] if qids else 0
     if "vec_questions" in tables:
         try:
             out["tables"]["vec_questions"] = conn.execute(

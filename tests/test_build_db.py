@@ -91,6 +91,54 @@ def test_build_drops_stale_vec_table(tmp_path, monkeypatch):
     assert "questions" in tables and "doc_contents" in tables
 
 
+def test_build_slims_doc_contents_and_uses_external_content_fts(tmp_path, monkeypatch):
+    """P2-1：doc_contents.content 写空串（正文不落检索库）；questions_fts 改 external content。
+
+    external content 下 `SELECT rowid FROM questions_fts` 读的是 questions 本身，G4 改查
+    `questions_fts_docsize`；索引由直接写入建立，建库末尾跑 FTS5 integrity-check。
+    """
+    from mianjing_kb import build_db as bdb
+    from mianjing_kb.kb import config, db as kbdb
+
+    corpus = tmp_path / "corpus"
+    build = corpus / "21-面经数据库" / "build"
+    md_dir = corpus / "20-题库MD" / "题库" / "JVM"
+    build.mkdir(parents=True)
+    md_dir.mkdir(parents=True)
+    monkeypatch.setattr(config, "DB_PATH", build / "kb.sqlite")
+    monkeypatch.setattr(config, "BUILD_DIR", build)
+    monkeypatch.setattr(config, "CORPUS_ROOT", corpus)
+
+    kb = kbdb.connect(build / "kb.sqlite")
+    kb.execute(
+        "INSERT INTO source_documents (doc_hash, sha256, file_name, ext, size_bytes, src_path, "
+        "dir_path, status, batch_id, first_seen_at, last_seen_at) "
+        "VALUES ('h1', ?, '甲.pdf', '.pdf', 1, 'x/甲.pdf', '题库/JVM', 'classified', 't', 'now', 'now')",
+        ("h1" + "0" * 48,))
+    kb.execute(
+        "INSERT INTO questions (qid, doc_hash, seq, q_text, a_text, qtype, conf, q_norm, "
+        "q_norm_hash, simhash, span_start, span_end, extracted_at) VALUES "
+        "(1, 'h1', 1, '什么是JVM？', 'JVM 是 Java 虚拟机。', '八股', 'high', '什么是jvm', 'x', 0, 0, 1, 'now')")
+    kb.commit()
+    kb.close()
+    (md_dir / "甲.md").write_text("# 甲\n\n正文不落检索库。", encoding="utf-8")
+
+    out_db = build / "面经库.db"
+    bdb.build(out_db=out_db)
+    con = sqlite3.connect(str(out_db))
+    try:
+        fts_sql = con.execute(
+            "SELECT sql FROM sqlite_master WHERE name='questions_fts'").fetchone()[0]
+        assert "content='questions'" in fts_sql and "content_rowid='qid'" in fts_sql
+        assert con.execute("SELECT content FROM doc_contents").fetchone()[0] == ""
+        assert {r[0] for r in con.execute("SELECT id FROM questions_fts_docsize")} == {1}
+        assert con.execute("SELECT q_text FROM questions_fts WHERE rowid=1").fetchone()[0] == "什么是JVM？"
+    finally:
+        con.close()
+    assert demo_query(out_db, "JVM", 5)[0]["qid"] == 1
+    assert demo_query(out_db, "虚拟机", 5)[0]["qid"] == 1          # 外部内容表按 questions 原文命中
+
+
 def test_question_tags_and_label_columns_sink(tmp_path, monkeypatch):
     """T22：difficulty/tags/position/quality 必须进检索库，tags 另建规范化索引。"""
     from mianjing_kb import build_db as bdb

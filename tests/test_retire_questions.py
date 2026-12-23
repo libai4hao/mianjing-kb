@@ -65,6 +65,32 @@ def test_apply_removes_rows_and_prunes_empty_canonical(db):
     con.close()
 
 
+def test_apply_removes_external_content_fts_entries(tmp_path, monkeypatch):
+    """P2-1：external content 的 questions_fts 必须在删 questions 之前删索引，否则残留行。"""
+    p = tmp_path / "kb.sqlite"
+    con = sqlite3.connect(p)
+    con.executescript("""
+CREATE TABLE questions(qid INTEGER PRIMARY KEY, doc_hash TEXT, q_text TEXT, a_text TEXT,
+                       q_norm_hash TEXT, q_key TEXT);
+CREATE VIRTUAL TABLE questions_fts USING fts5(q_text, a_text, tokenize='trigram',
+  content='questions', content_rowid='qid');
+""")
+    con.executemany("INSERT INTO questions VALUES(?,?,?,?,?,?)", [
+        (1, "gone", "旧题一", "a", "h1", "gone:h1"),
+        (2, "keep", "留存题", "a", "h3", "keep:h3")])
+    con.executemany("INSERT INTO questions_fts(rowid, q_text, a_text) VALUES(?,?,?)", [
+        (1, "旧题一", "a"), (2, "留存题", "a")])
+    con.commit()
+    monkeypatch.setattr(config, "BUILD_DIR", tmp_path)
+    res = rq.retire(con, ["gone"], apply=True)
+    assert res["tables"]["questions_fts"] == 1
+    assert [r[0] for r in con.execute("SELECT id FROM questions_fts_docsize ORDER BY id")] == [2]
+    assert con.execute(
+        "SELECT rowid FROM questions_fts WHERE questions_fts MATCH '\"旧题一\"'").fetchall() == []
+    con.execute("INSERT INTO questions_fts(questions_fts) VALUES('integrity-check')")
+    con.close()
+
+
 def test_main_rejects_missing_db(tmp_path):
     assert rq.main(["--db", str(tmp_path / "missing.sqlite"), "--doc-hash", "x"]) == 2
     assert not (tmp_path / "missing.sqlite").exists()
