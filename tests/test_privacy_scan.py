@@ -202,3 +202,16 @@ def test_hash_pins_not_mistaken_for_mobile(tmp_path, monkeypatch):
     # 同样的数字连串出现在普通文本（不是哈希钉）里仍要命中，别把口子开成"带 sha256: 就放过"
     plain = "id=" + digest + chr(10)
     assert [h["rule"] for h in _hits(tmp_path, monkeypatch, "plain.txt", plain)] == ["cn_mobile"]
+
+
+def test_json_hash_fields_not_mistaken_for_mobile(tmp_path, monkeypatch):
+    """JSON 评测清单的 doc_hash（16 位十六进制）可能含 11 位连续数字（holdout_seed_v2.json 实测）：
+    只剥固定哈希字段的值与十六进制对象键；正文/普通 JSON 字段里的同一串仍要命中。"""
+    digits = "1" + "58" + "1" + "2345678"          # 11 位，形态像手机号
+    dh = "ab" + digits + "cde"                     # 2+11+3 = 16 位十六进制
+    manifest = ('{\n "docs": {\n  "' + dh + '": {\n   "doc_hash": "' + dh + '",\n'
+                '   "text_sha256": "' + "ab_" * 15 + 'ab"\n  }\n }\n}\n')
+    assert _hits(tmp_path, monkeypatch, "eval/chunk_gold/holdout_seed_v2.json", manifest) == []
+    assert [h["rule"] for h in _hits(tmp_path, monkeypatch, "plain.txt", "id=" + dh + "\n")] == ["cn_mobile"]
+    assert [h["rule"] for h in _hits(tmp_path, monkeypatch, "eval/other.json",
+                                      '{"note": "' + dh + '"}\n')] == ["cn_mobile"]

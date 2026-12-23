@@ -652,6 +652,8 @@ def score_gold(annotation: dict, conn: sqlite3.Connection, corpus_root: Path) ->
     """gold 口径：窗口内穷尽标注集，报起点 P/R/F1、边界准确率、按文档宏平均与按 doc_shape 分组。"""
     if _is_legacy_migration(annotation):
         raise ValueError("gold 口径需要窗口内穷尽标注集，拒绝旧标注迁移产物（legacy_migration）")
+    if annotation.get("partial"):
+        raise ValueError("gold 标注集 partial=true（还有未完成文档，仅供试算），不能用于验收评分")
     docs = annotation.get("docs") or {}
     items = annotation.get("items") or []
     by_doc: dict[str, list[dict]] = collections.defaultdict(list)

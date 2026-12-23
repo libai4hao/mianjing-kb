@@ -80,6 +80,13 @@ BLOCKED_FILES = {"meta/skip_log.json"}
 # 会被 cn_mobile 当成手机号（`requirements.runtime.lock.txt` 实测命中 3 行）。
 # 只剥"哈希钉"这个上下文——裸的 64 位十六进制仍按 secret 规则扫，免得给真泄漏开口子。
 HASH_PIN = re.compile(r"(?:--hash=[A-Za-z0-9]+:|(?:sha256|sha384|sha512|md5):)[0-9a-fA-F]{32,128}")
+# JSON 里的哈希字段/哈希对象键不是手机号载体：`eval/chunk_gold/*.json` 的 doc_hash（16 位十六进制）
+# 有概率含 11 位连续数字而被 cn_mobile 误判（holdout_seed_v2.json 实测命中 2 行）。只剥这两类
+# JSON 形态（固定哈希字段名的值、16+ 位十六进制对象键）；正文里的裸十六进制照旧按规则扫。
+JSON_HASH = re.compile(
+    r'"(?:doc_hash|md_sha256|text_sha256|sha256|dataset_sha256|q_key|q_norm_hash)"'
+    r'\s*:\s*"[0-9A-Fa-f_]{12,}"'
+    r'|(?<=")[0-9A-Fa-f]{16,}(?="\s*:)')
 # 自身含有规则字面量（正则与说明里必然出现本机路径样式），扫描时跳过自己，避免自我误报
 SELF = "mianjing_kb/privacy_scan.py"
 # 行内豁免（`privacy-scan: allow`）的允许范围（评审 T60）：只给测试、文档与评测数据用。
@@ -206,8 +213,9 @@ def scan(files: list[str], *, staged: bool = False, stats: dict | None = None) -
                 if stats is not None:
                     stats["allow_lines"] = stats.get("allow_lines", 0) + 1
                 continue
+            norm = JSON_HASH.sub("", HASH_PIN.sub("", line))
             for rule, rx in RULES:
-                m = rx.search(HASH_PIN.sub("", line))
+                m = rx.search(norm)
                 if m:
                     hits.append({"file": rel, "line": lineno, "rule": rule,
                                  "text": _mask(m.group(0))})

@@ -73,9 +73,11 @@ def test_payload_roles_and_line_counts(er):
     # 2026-12-22 评审：P0-4 给 wlock 补锁文件防链接（282 → 305），复核再加句柄级复核
     # （→ 337）；P1-7 给 llm_client 补"回环≠本机可信进程"（766 → 819），复核再补严格模式
     # 与 num_ctx 解耦（→ 833）。
+    # 2026-12-24：privacy_scan 补 JSON 哈希字段/哈希对象键不按 cn_mobile 扫（261 → 269），
+    # 该单元需重跑一次外发审阅。
     lines = {f["path"]: f["lines"] for p in payloads.values() for f in p["files"]}
     assert lines == {
-        "mianjing_kb/privacy_scan.py": 261,
+        "mianjing_kb/privacy_scan.py": 269,
         "mianjing_kb/kb/paths.py": 410,
         "mianjing_kb/kb/hashing.py": 110,
         "mianjing_kb/llm_client.py": 833,

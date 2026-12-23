@@ -408,6 +408,11 @@ def test_score_gold_rejects_unfrozen_unresolved_and_migration(tmp_path):
         with pytest.raises(ValueError):
             cg.score_gold(legacy_like, conn, root)
 
+        # partial 试算集（还有未完成文档）不能进入验收评分
+        partial_like = {"partial": True, "docs": {"dh1": good_meta}, "items": gold}
+        with pytest.raises(ValueError, match="partial"):
+            cg.score_gold(partial_like, conn, root)
+
         # 畸形 gold 标注：重复起点、窗口倒挂、a_end < q_line_start 都拒绝
         bad_dup = {"docs": {"dh1": good_meta},
                    "items": [gold[0], dict(gold[0])]}

@@ -1,10 +1,19 @@
 # 工程变更日志（CHANGELOG）
 
-> 状态：现行 · 最后更新：2026-12-23 · 适用版本：v2-R3
+> 状态：现行 · 最后更新：2026-12-24 · 适用版本：v2-R3
 >
 > 只记**工程变更**（代码、门禁、依赖、文档结构），不记数据快照——题数、库大小会随重建漂移，
 > 一律以 `docs/29-数据基线与统计口径-2026-11-19.md` 为准。历史里程碑按日期倒序。
 > 2026-11-16 之前的记录见 `docs/archive/` 与 git 历史，本表从外部 review 落地开始。
+
+## 2026-12-24（切题金标标注表 `scripts/gold_sheets.py` + holdout v2 200 行窗口）
+
+- **holdout v2 清单**：`kb chunk-holdout --out eval/chunk_gold/holdout_seed_v2.json --window-lines 200` 在真实语料生成 25 篇候选（短文档整篇、长文档 200 行哈希确定性窗口；窗口行合计 3,523，连同前后文共生成 6,058 行标注表），并在 `eval/datasets/manifest.json` 登记冻结（`chunk_holdout_candidates_v2`、`sha256=36f141c6…`、23,755 B、`immutable=true`）。因候选池自 12-17 后变化，同种子重抽与 v1 仅 7 篇重合（v1 尚未标注，文件保留冻结不覆盖）。
+- **标注表脚本 `scripts/gold_sheets.py`**：`make` 每篇生成一张 UTF-8-BOM 可填 txt（表头 `doc`/`text_sha256`/`shape`/`done`，窗口起止标记，不含任何切题预测；已有表不覆盖；表含原文，仓库内只允许写 `build/`，仓库外不拦；`make` 回显新建/跳过张数）；`build` 校验表头与指纹、`shape`、`done=yes`、行文本与行号、窗口覆盖、`Q` 收尾、同线多题列号、列号 ≥ 1，一次列出全部错误且不产出，缺一篇未 `done` 拒绝，产物 `schema=2`、`annotation_kind=gold`、`coordinate`/`boundary`、`manifest`/`manifest_sha256` 留痕（空文本零题样本不产表，按 `window=null`、`empty_text=true` 收入，`doc_shape=未知`）；`agree` 比对两份标注（拒绝同一目录），输出起点一致性 F1 与答案终点一致率（默认合格线 0.95/0.90，仍为建议值）；清单读取失败/非法 JSON 给清晰报错并退出 2。
+- **评分器补口**：`chunk_gold.score_gold` 拒绝 `partial=true` 的试算集（`gold_sheets build --partial` 仍有未完成文档，不得进入验收评分）。
+- **隐私门禁收口**：`privacy_scan` 对 JSON 里的哈希字段值（`doc_hash`/`md_sha256`/`text_sha256`/`sha256`/`dataset_sha256`/`q_key`/`q_norm_hash`）与 16+ 位十六进制对象键不再套 `cn_mobile`（`holdout_seed_v2.json` 的 doc_hash 含 11 位连续数字，实测误报 2 行）；正文/普通 JSON 字段里的裸十六进制照旧命中。测试：`tests/test_privacy_scan.py` +1；`privacy_scan` 属外发只读审阅单元，`tests/test_external_review.py` 行数钉值 261 → 269，**该单元需重跑一次外发审阅**。
+- **真实语料验证**：`build/gold/a` 生成 25 张标注表并逐张 round-trip（填 `shape` + `done=yes` 后 `parse` 通过、0 题）；未标完时 `build` 拒绝且不产出 `--out`。测试：新增 `tests/test_gold_sheets.py` 7 项（make 不覆盖、build→`score_gold` 闭环、漏 E/改正文/删行/窗口外报错、未标完拒绝与 `partial` 不可评分、空文本零题样本、`agree` 一致/分歧/同目录、仓库非 `build/` 拒写），`tests/test_chunk_gold.py` +1（`partial` 拒绝）。
+- **文档**：`docs/40` 补 holdout v2 与标注表脚本四步流程；`docs/33` 模块表补 `scripts/gold_sheets.py`、测试地图补 `test_gold_sheets.py`。
 
 ## 2026-12-23（性能/资源评审复核：P0-1 嵌入分批、P0-2 向量过采样、P1-1 向量增量复用）
 
