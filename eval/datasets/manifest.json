@@ -42,8 +42,8 @@
    "path": "eval/chunk_gold/holdout_seed_v2.json",
    "schema_version": 1,
    "hash_algorithm": "sha256",
-   "sha256": "36f141c643cd2d62283e0de624cf5986c2500126002f8db0ff64b0d1128aa62f",
-   "size_bytes": 23755,
+   "sha256": "5e49bac0d36cc00598654317e92d4639d1b04b3dfa9595fa3f46a0c8b6482be3",
+   "size_bytes": 22988,
    "immutable": true,
    "notes": "chunk-holdout：holdout 候选 25 篇（2026-12-24 v2；每篇最多 200 行哈希确定性窗口，window_lines=200；窗口规则 hash_seeded/full_doc 与 v1 相同，候选池变化后同种子重抽）。"
   },

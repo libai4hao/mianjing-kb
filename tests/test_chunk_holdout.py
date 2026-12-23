@@ -153,6 +153,8 @@ def test_cli_holdout_excludes_dev_and_writes_worksheet(tmp_path):
                              "--worksheet", str(ws), "--quotas", "笔试卷:1",
                              "--window-lines", "5", "--json"])
     assert rc == 0
+    # 清单/工作纸固定 LF：冻结清单按工作区字节钉 sha256/size，CRLF 会让 CI 校验失败
+    assert b"\r" not in out.read_bytes() and b"\r" not in ws.read_bytes()
     data = json.loads(out.read_text(encoding="utf-8"))
     assert data["summary"]["docs_total"] == 1
     dh = next(iter(data["docs"]))

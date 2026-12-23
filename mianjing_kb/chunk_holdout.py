@@ -346,11 +346,14 @@ def main(argv=None) -> int:
                              window_lines=args.window_lines, dev_seed=Path(args.dev_seed))
     dst = Path(args.out)
     dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    # newline="\n"：清单会被 eval/datasets/manifest.json 按工作区字节钉 sha256/size，
+    # Windows 默认写 CRLF 会让同一份清单在 CI（LF 检出）里哈希/大小对不上。
+    dst.write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8",
+                   newline="\n")
     ws = Path(args.worksheet)
     ws.parent.mkdir(parents=True, exist_ok=True)
     ws.write_text(json.dumps(make_worksheet(picked, texts), ensure_ascii=False, indent=1) + "\n",
-                  encoding="utf-8")
+                  encoding="utf-8", newline="\n")
     if args.json:
         print(json.dumps(manifest["summary"], ensure_ascii=False, indent=1))
     else:
