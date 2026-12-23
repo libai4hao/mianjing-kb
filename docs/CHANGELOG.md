@@ -13,6 +13,7 @@
 - **P1-1 向量增量复用**：`embed_questions.run(..., reuse=True, reuse_from=None)` 按 `q_text[:500]` 复用旧向量；`vec_meta` 新增 `model_sha256`（实际 ONNX 权重 sha256），model/dim/sha 任一缺失或不一致退回全量；`refresh` 自动重嵌传 `reuse_from=线上库`、`--reembed` 传 `reuse=False`；`copy_vec` 透传源 `model_sha256`。老库无 `model_sha256` 时首次仍全量一次。测试：`tests/test_embed_questions.py` +3、`tests/test_refresh.py` +2。
 - **复核补丁：`--reembed` 不再把 `vec_meta.model_sha256` 写空**：`embed_questions.run` 原按 `reuse` 才取 `current_model_sha256()`，`reuse=False` 时把空串写进 `vec_meta`，导致下一次自动重嵌因指纹不一致又全量一遍。现恒取当前权重指纹；`tests/test_embed_questions.py` 的 `test_run_reuse_false_forces_full_reembed` 补断言（reuse=False 后 meta 指纹非空，紧随的增量重嵌 `reused=2/embedded=0`）。
 - **复核记录**：`docs/74-性能与资源评审复核-2026-12-23.md`（含 P1-2/P2-1/P2-2 暂缓原因：`mj-chunk-repair` 实读 `doc_contents.content`，P2-1 前置条件不成立）。
+- **文档一致性同步（2026-12-23 复核后补）**：`docs/19`/`docs/32`/`docs/33`/`docs/72` 补 `vec_meta.model_sha256` 与自动重嵌按题面复用/×1.25 过采样口径；`docs/71` FR-09.7/FR-10.3 同步、FR-10.5 迁移数 34→35（001–035）；`docs/README.md` 的 `docs/72` 迁移范围改 001–035；`docs/18`/`docs/22` 删"暂无增量需求"旧结论。
 - **验证**：`ruff check` 改动文件全绿；`pytest -q` 全量通过。
 
 ## 2026-12-22（提交 `3b6f820` 后 review 收口：`answer_review.apply` 前置校验 + 注释/现行文档对齐）
