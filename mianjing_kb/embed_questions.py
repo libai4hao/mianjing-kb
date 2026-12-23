@@ -425,7 +425,9 @@ def run(out_db: Path = OUT_DB, batch: int = BATCH, *, reuse: bool = True,
         con.close()
         _discard_staging(staging)
         raise
-    model_sha = current_model_sha256() if reuse else ""
+    # 权重指纹与是否复用无关：reuse=False（--reembed）也要把本次编码用的真实权重记进
+    # vec_meta，否则 meta.model_sha256 被写成空串，下一次自动重嵌会因指纹不一致再全量一遍。
+    model_sha = current_model_sha256()
 
     old: dict[str, bytes] = {}
     if reuse and model_sha:

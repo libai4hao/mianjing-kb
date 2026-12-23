@@ -11,6 +11,7 @@
 - **P0-1 降低嵌入内存峰值**：`embed_questions.BATCH` 256→32，`run()` 改为 `ORDER BY length(q_text), qid` 后分批（原按 qid 顺序，fastembed 内部按批内最长文本 padding，一条 500 字题面会把整批拖到 512 token）；新增 `EMBED_CHARS=500` 统一截断口径。测试：`tests/test_embed_questions.py` +1。
 - **P0-2 默认可见性过滤改 ×1.25 过采样**：新增 `VEC_OVERSAMPLE_VISIBLE=1.25` 与 `_oversample_plan(..., multiplier)`；仅默认可见性过滤时 k0=limit×1.25 起步，tags/position/quality 或旧表无 metadata 仍 ×4；**补采上限仍按 ×4 口径计算**，不足时翻倍可到旧实现的同一上限。测试：`tests/test_search.py` +3；生产只读实测 k=375 vs k=1200 前 300 条 qid 一致（138.8 ms→86.6 ms）。
 - **P1-1 向量增量复用**：`embed_questions.run(..., reuse=True, reuse_from=None)` 按 `q_text[:500]` 复用旧向量；`vec_meta` 新增 `model_sha256`（实际 ONNX 权重 sha256），model/dim/sha 任一缺失或不一致退回全量；`refresh` 自动重嵌传 `reuse_from=线上库`、`--reembed` 传 `reuse=False`；`copy_vec` 透传源 `model_sha256`。老库无 `model_sha256` 时首次仍全量一次。测试：`tests/test_embed_questions.py` +3、`tests/test_refresh.py` +2。
+- **复核补丁：`--reembed` 不再把 `vec_meta.model_sha256` 写空**：`embed_questions.run` 原按 `reuse` 才取 `current_model_sha256()`，`reuse=False` 时把空串写进 `vec_meta`，导致下一次自动重嵌因指纹不一致又全量一遍。现恒取当前权重指纹；`tests/test_embed_questions.py` 的 `test_run_reuse_false_forces_full_reembed` 补断言（reuse=False 后 meta 指纹非空，紧随的增量重嵌 `reused=2/embedded=0`）。
 - **复核记录**：`docs/74-性能与资源评审复核-2026-12-23.md`（含 P1-2/P2-1/P2-2 暂缓原因：`mj-chunk-repair` 实读 `doc_contents.content`，P2-1 前置条件不成立）。
 - **验证**：`ruff check` 改动文件全绿；`pytest -q` 全量通过。
 

@@ -277,3 +277,11 @@ def test_run_reuse_false_forces_full_reembed(tmp_path, monkeypatch):
     out = E.run(dst, batch=32, reuse=False, reuse_from=src)
     assert out["reused"] == 0 and out["embedded"] == 2
     assert _vec_blob(dst, 1) != _vec_blob(src, 1)
+    # 强制全量也必须记录本次权重指纹，不能写空串——否则下一次自动重嵌还会再全量一遍
+    con = sqlite3.connect(str(dst))
+    try:
+        assert E.read_vec_meta(con)["model_sha256"] == "sha-x"
+    finally:
+        con.close()
+    again = E.run(dst, batch=32, reuse_from=dst)
+    assert again["reused"] == 2 and again["embedded"] == 0
