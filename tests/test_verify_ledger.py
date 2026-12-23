@@ -305,6 +305,76 @@ def test_g4_external_content_fts_checks_docsize_not_content():
     con.close()
 
 
+def test_g4_probe_detects_fts_content_drift_when_rowset_intact():
+    """2026-12-23 复核补强：external content 正文已改但索引未重建（docsize 行集不变）也要 FAIL。"""
+    sqlite_vec = pytest.importorskip("sqlite_vec")
+    from mianjing_kb import embed_questions as E
+
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.enable_load_extension(True)
+    sqlite_vec.load(con)
+    con.enable_load_extension(False)
+    con.executescript(
+        "CREATE TABLE questions(qid INTEGER PRIMARY KEY, q_text TEXT, a_text TEXT, topic TEXT, qtype TEXT, difficulty INTEGER, q_key TEXT);"
+        "CREATE VIRTUAL TABLE questions_fts USING fts5(q_text, a_text, tokenize='trigram',"
+        " content='questions', content_rowid='qid');"
+        "INSERT INTO questions VALUES (1,'jvm','a','JVM','八股',3,'h:jvm'),(2,'mysql','b','MySQL','八股',2,'h:mysql');"
+        "INSERT INTO questions_fts(rowid, q_text, a_text) VALUES (1,'jvm','a'),(2,'mysql','b');")
+    E.create_vec_table(con)
+    for qid, topic, diff, key in ((1, "JVM", 3, "h:jvm"), (2, "MySQL", 2, "h:mysql")):
+        con.execute("INSERT INTO vec_questions(rowid, embedding, topic, qtype, difficulty, q_key) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (qid, sqlite_vec.serialize_float32([0.0] * E.DIM), topic, "八股", diff, key))
+    con.commit()
+    assert vl.g4_index(con)["state"] == "PASS"
+    # 只改 questions 正文、不动 FTS：docsize 行集仍相等，integrity-check 不报，靠 MATCH 探针抓
+    con.execute("UPDATE questions SET q_text='redis 持久化机制' WHERE qid=1")
+    con.commit()
+    g = vl.g4_index(con)
+    assert g["state"] == "FAIL"
+    bad = [x for x in g["fails"] if x["kind"] == "fts_content_mismatch"]
+    assert bad and any(s["qid"] == 1 for s in bad[0]["samples"])
+    assert g["detail"]["fts_probe_misses"] == 1
+    con.close()
+
+
+def test_g4_probe_is_readonly_safe_on_file_db(tmp_path):
+    """verify_ledger CLI 用 mode=ro 打开线上库：G4 抽样探针必须只读可跑、不写库。"""
+    sqlite_vec = pytest.importorskip("sqlite_vec")
+    from mianjing_kb import embed_questions as E
+
+    p = tmp_path / "out.db"
+    con = sqlite3.connect(str(p))
+    con.enable_load_extension(True)
+    sqlite_vec.load(con)
+    con.enable_load_extension(False)
+    con.executescript(
+        "CREATE TABLE questions(qid INTEGER PRIMARY KEY, q_text TEXT, a_text TEXT, topic TEXT, qtype TEXT, difficulty INTEGER, q_key TEXT);"
+        "CREATE VIRTUAL TABLE questions_fts USING fts5(q_text, a_text, tokenize='trigram',"
+        " content='questions', content_rowid='qid');"
+        "INSERT INTO questions VALUES (1,'jvm','a','JVM','八股',3,'h:jvm'),(2,'mysql','b','MySQL','八股',2,'h:mysql');"
+        "INSERT INTO questions_fts(rowid, q_text, a_text) VALUES (1,'jvm','a'),(2,'mysql','b');")
+    E.create_vec_table(con)
+    for qid, topic, diff, key in ((1, "JVM", 3, "h:jvm"), (2, "MySQL", 2, "h:mysql")):
+        con.execute("INSERT INTO vec_questions(rowid, embedding, topic, qtype, difficulty, q_key) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (qid, sqlite_vec.serialize_float32([0.0] * E.DIM), topic, "八股", diff, key))
+    con.commit()
+    con.close()
+    ro = sqlite3.connect(p.as_uri() + "?mode=ro", uri=True)
+    ro.enable_load_extension(True)
+    sqlite_vec.load(ro)
+    ro.enable_load_extension(False)
+    try:
+        g = vl.g4_index(ro)
+    finally:
+        ro.close()
+    assert g["state"] == "PASS"
+    assert g["detail"]["fts_probe_checked"] == 2
+    assert g["detail"]["fts_probe_misses"] == 0
+
+
 # ---------------- G8 单身份（P0-1） ----------------
 def test_g8_pass_when_single_identity(mini_env):
     g = vl.g8_single_identity(mini_env["out"])

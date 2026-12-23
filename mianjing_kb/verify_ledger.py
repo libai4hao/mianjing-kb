@@ -411,15 +411,64 @@ def g3_topic(out_conn) -> dict:
 
 
 # ---------------- G4 索引一致性 ----------------
+G4_FTS_PROBE_N = 256
+
+
+def _fts_content_probe(out_conn, qids: list[int], sample_n: int = G4_FTS_PROBE_N) -> dict:
+    """抽样核对 FTS 索引词项与 questions 现行正文一致（纯只读）。
+
+    2026-12-23 复核补强：external content 下 MATCH 走索引、列值读 questions；若直接
+    UPDATE questions.q_text/a_text 而未重建索引，docsize 行集仍相等，FTS5 的
+    integrity-check 也只校验索引自身结构、不重算外部正文词项——搜索会静默继续用旧词项。
+    按 qid 均匀抽样至多 `sample_n` 条，从当前 q_text（无词元时退 a_text）取一个 ≥3 字的
+    词元，要求 `MATCH 该词元 AND rowid=qid` 能命中：命中说明该行现行正文确实在索引里。
+    """
+    n = len(qids)
+    if n == 0:
+        return {"checked": 0, "misses": []}
+    qcols = {r[1] for r in out_conn.execute("PRAGMA table_info(questions)")}
+    text_cols = [c for c in ("q_text", "a_text") if c in qcols]
+    if not text_cols:
+        return {"checked": 0, "misses": [], "skipped": "questions 无 q_text/a_text 列"}
+    k = min(max(1, int(sample_n)), n)
+    sample = list(qids) if k == n else [
+        qids[i * (n - 1) // (k - 1)] for i in range(k)]
+    misses: list[dict] = []
+    checked = 0
+    for qid in sample:
+        row = out_conn.execute(
+            f"SELECT {','.join(text_cols)} FROM questions WHERE qid=?", (qid,)).fetchone()
+        if row is None:
+            continue
+        probe = ""
+        for text in row:
+            m = re.search(r"\w{3,}", text or "")
+            if m:
+                probe = m.group(0)[:8]
+                break
+        if not probe:
+            continue
+        checked += 1
+        hit = out_conn.execute(
+            "SELECT 1 FROM questions_fts WHERE questions_fts MATCH ? AND rowid=? LIMIT 1",
+            ('"' + probe.replace('"', '""') + '"', qid)).fetchone()
+        if not hit:
+            misses.append({"qid": qid, "probe": probe})
+    return {"checked": checked, "misses": misses}
+
+
 def g4_index(out_conn) -> dict:
     """vec_questions / questions_fts 与 questions 行数与 qid 集合一致。
 
-    T1 起 vec0 还须带 topic/qtype/difficulty 元数据，并与 questions 同行一致；
+    T1 起 vec0 还须带 topic/qtype/difficulty/q_key 元数据，并与 questions 同行一致；
     旧表只有 embedding 时判 FAIL——带过滤的 KNN 会静默退化成后过滤。
+    2026-12-23：FTS 行集查 `questions_fts_docsize`，并抽样做 MATCH+rowid 正文探针
+    （见 `_fts_content_probe`）。
     """
     sql = ("SELECT COUNT(*) FROM questions; SELECT COUNT(*) FROM vec_questions; "
            "SELECT rowid FROM vec_questions; SELECT id FROM questions_fts_docsize; "
-           "vec0 metadata: topic/qtype/difficulty 与 questions 逐行相等")
+           "vec0 metadata: topic/qtype/difficulty 与 questions 逐行相等; "
+           "FTS 内容抽样 256 条: 现行题干/答案词元 MATCH + rowid 命中")
     # 2026-12-23（性能评审 P2-1）：questions_fts 改 external content（content='questions'）后，
     # `SELECT rowid FROM questions_fts` 直接读 questions 表本身，行数/集合比对恒相等（空检查）。
     # 改为查 FTS5 的影子表 `questions_fts_docsize`（索引里真实存在的文档 id；普通 FTS 表也有此表）。
@@ -483,10 +532,26 @@ def g4_index(out_conn) -> dict:
     if n_fts != n_q or fts_ids != q_ids:
         fails.append({"kind": "fts_mismatch", "questions": n_q, "fts": n_fts,
                       "rowid_diff": len(q_ids ^ fts_ids)})
+    probe: dict | None = None
+    if n_fts == n_q and fts_ids == q_ids:
+        # 行集只证明"索引里有这个 qid"，不证明索引词项是现行正文；抽样 MATCH 补上内容维度。
+        probe = _fts_content_probe(out_conn, sorted(q_ids))
+        if probe["misses"]:
+            fails.append({"kind": "fts_content_mismatch",
+                          "checked": probe["checked"],
+                          "misses": len(probe["misses"]),
+                          "samples": probe["misses"][:5],
+                          "note": "抽样 qid 的现行题干/答案词元在 FTS 索引中查不到："
+                                  "正文已改但索引未重建，需重建检索库"})
     state = "PASS" if not fails else "FAIL"
-    return _gate("G4", "索引一致性", "硬", state, fails,
-                 {"questions": n_q, "vec": n_vec, "fts": n_fts,
-                  "vec_metadata": sorted(need & cols)}, sql)
+    detail = {"questions": n_q, "vec": n_vec, "fts": n_fts,
+              "vec_metadata": sorted(need & cols)}
+    if probe is not None:
+        detail["fts_probe_checked"] = probe["checked"]
+        detail["fts_probe_misses"] = len(probe["misses"])
+        if probe.get("skipped"):
+            detail["fts_probe_skipped"] = probe["skipped"]
+    return _gate("G4", "索引一致性", "硬", state, fails, detail, sql)
 
 
 # ---------------- G5 台账-磁盘一致 ----------------
