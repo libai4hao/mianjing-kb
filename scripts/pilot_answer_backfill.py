@@ -1,7 +1,7 @@
 """补答 pilot（docs/48 §6）：抽 N 条空答案题，用本地模型作答，产出人工复核表。
 
 用法（先设 `KB_CORPUS_ROOT` / `KB_BUILD_DIR`）：
-    python scripts/pilot_answer_backfill.py --gap 30 --no-source 20 --model qwen3-8b
+    python scripts/pilot_answer_backfill.py --gap 30 --no-source 20 --model qwen3.5:9b
 
 产物：`<BUILD_DIR>/pilot-answer-50/answers.jsonl`（机器读）与 `review.md`（人工判定）。
 只读库，不写 `questions`；用途是"要不要全量补答"的决策证据，不是入库工具。

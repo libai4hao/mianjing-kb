@@ -17,7 +17,7 @@
     $env:SCNET_KEY="sk-..."    # 或用 --key
     python -m mianjing_kb.probe_provider --provider scnet --model <控制台id>
     python -m mianjing_kb.probe_provider --provider deepseek --model deepseek-flash
-    python -m mianjing_kb.probe_provider --provider local --model qwen3-4b      # 本地 ollama
+    python -m mianjing_kb.probe_provider --provider local --model qwen3.5:4b    # 本地 ollama
 """
 from __future__ import annotations
 

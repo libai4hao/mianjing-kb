@@ -59,7 +59,7 @@ DEFAULTS = {
         "base": "http://127.0.0.1:11434/v1",
         # ollama 实际模型名（连字符）。2026-12-12 换代 qwen3-4b → qwen3.5:4b：
         # 50 题同库对照 qtype_acc 0.66 vs 0.70（差 2 题）、json_ok 均 1.00、
-        # T1 5.78→8.52s、答案 454→788 字。回滚只需 LLM_MODEL=qwen3-4b。
+        # T1 5.78→8.52s、答案 454→788 字。旧模型 qwen3-4b 已于 2026-12-25 从 Ollama 库清理，回滚需先重新拉取。
         "model": "qwen3.5:4b",
         "concurrency": 1,
         "timeout": 300.0,          # 本地小模型慢
